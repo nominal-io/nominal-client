@@ -21,6 +21,7 @@ from nominal.core.channel import (
     ChannelDataType,
     CreateChannelRequest,
     filter_channels_with_data,
+    LastValue,
 )
 from nominal.core.checklist import Checklist
 from nominal.core.client import NominalClient, WorkspaceSearchType
@@ -134,6 +135,7 @@ __all__ = [
     "IntegrationDetails",
     "KeepForever",
     "KeepUntilExpiry",
+    "LatestValue",
     "LinkDict",
     "LogPoint",
     "LogStream",
