@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import enum
 import logging
+import warnings
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from io import TextIOBase
@@ -241,6 +242,12 @@ class NominalClient:
             NominalConfigError: If the base URL is malformed, contains user information, or uses HTTP
                 without a literal loopback IP. This prevents client construction even for HTTP-only usage.
         """
+        if workspace_rid is None:
+            warnings.warn(
+                "NominalClient will soon require a workspace RID. Any client which doesn't have a workspace RID specified will fail.",
+                UserWarning,
+                stacklevel=2,
+            )
         trust_store_path = certifi.where() if trust_store_path is None else trust_store_path
         timeout_seconds = connect_timeout.total_seconds() if isinstance(connect_timeout, timedelta) else connect_timeout
         cfg = ServiceConfiguration(
