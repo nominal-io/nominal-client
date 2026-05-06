@@ -135,7 +135,7 @@ __all__ = [
     "IntegrationDetails",
     "KeepForever",
     "KeepUntilExpiry",
-    "LatestValue",
+    "LastValue",
     "LinkDict",
     "LogPoint",
     "LogStream",
