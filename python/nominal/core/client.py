@@ -200,6 +200,13 @@ class NominalClient:
         """
         config = NominalConfig.from_yaml()
         prof = config.get_profile(profile)
+        if prof.workspace_rid is None:
+            warnings.warn(
+                "NominalClient will soon require a workspace RID. "
+                "Any client which doesn't have a workspace RID specified will fail.",
+                UserWarning,
+                stacklevel=2,
+            )
         client = cls.from_token(
             prof.token,
             prof.base_url,
@@ -208,6 +215,7 @@ class NominalClient:
             connect_timeout=connect_timeout,
             extra_headers=extra_headers,
             _profile=profile,
+            _workspace_warning_emitted=True,
         )
         return client
 
@@ -301,13 +309,20 @@ class NominalClient:
         """
         if token is None:
             token = _config.get_token(base_url)
+        if workspace_rid is None:
+            warnings.warn(
+                "NominalClient will soon require a workspace RID. "
+                "Any client which doesn't have a workspace RID specified will fail.",
+                UserWarning,
+                stacklevel=2,
+            )
         return cls.from_token(
             token,
             base_url,
             trust_store_path=trust_store_path,
             connect_timeout=connect_timeout,
             workspace_rid=workspace_rid,
-            extra_headers=extra_headers,
+import warnings
         )
 
     def __repr__(self) -> str:
