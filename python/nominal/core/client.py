@@ -322,7 +322,8 @@ class NominalClient:
             trust_store_path=trust_store_path,
             connect_timeout=connect_timeout,
             workspace_rid=workspace_rid,
-import warnings
+            extra_headers=extra_headers,
+            _workspace_warning_emitted=True,
         )
 
     def __repr__(self) -> str:
