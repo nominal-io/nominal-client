@@ -200,13 +200,6 @@ class NominalClient:
         """
         config = NominalConfig.from_yaml()
         prof = config.get_profile(profile)
-        if prof.workspace_rid is None:
-            warnings.warn(
-                "NominalClient will soon require a workspace RID. "
-                "Any client which doesn't have a workspace RID specified will fail.",
-                UserWarning,
-                stacklevel=2,
-            )
         client = cls.from_token(
             prof.token,
             prof.base_url,
@@ -215,7 +208,6 @@ class NominalClient:
             connect_timeout=connect_timeout,
             extra_headers=extra_headers,
             _profile=profile,
-            _workspace_warning_emitted=True,
         )
         return client
 
@@ -250,13 +242,6 @@ class NominalClient:
             NominalConfigError: If the base URL is malformed, contains user information, or uses HTTP
                 without a literal loopback IP. This prevents client construction even for HTTP-only usage.
         """
-        if workspace_rid is None:
-            warnings.warn(
-                "NominalClient will soon require a workspace RID. "
-                "Any client which doesn't have a workspace RID specified will fail.",
-                UserWarning,
-                stacklevel=2,
-            )
         trust_store_path = certifi.where() if trust_store_path is None else trust_store_path
         timeout_seconds = connect_timeout.total_seconds() if isinstance(connect_timeout, timedelta) else connect_timeout
         cfg = ServiceConfiguration(
@@ -265,7 +250,7 @@ class NominalClient:
             connect_timeout=timeout_seconds,
         )
         agent = construct_user_agent_string()
-        return cls(
+        client = cls(
             _clients=ClientsBunch.from_config(
                 cfg,
                 base_url,
@@ -276,6 +261,14 @@ class NominalClient:
             ),
             _profile=_profile,
         )
+        if workspace_rid is None:
+            warnings.warn(
+                "NominalClient will soon require a workspace RID. "
+                "Any client which doesn't have a workspace RID specified will fail.",
+                UserWarning,
+                stacklevel=2,
+            )
+        return client
 
     @classmethod
     def create(
@@ -309,13 +302,6 @@ class NominalClient:
         """
         if token is None:
             token = _config.get_token(base_url)
-        if workspace_rid is None:
-            warnings.warn(
-                "NominalClient will soon require a workspace RID. "
-                "Any client which doesn't have a workspace RID specified will fail.",
-                UserWarning,
-                stacklevel=2,
-            )
         return cls.from_token(
             token,
             base_url,
@@ -323,7 +309,6 @@ class NominalClient:
             connect_timeout=connect_timeout,
             workspace_rid=workspace_rid,
             extra_headers=extra_headers,
-            _workspace_warning_emitted=True,
         )
 
     def __repr__(self) -> str:
