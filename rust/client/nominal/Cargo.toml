@@ -9,6 +9,7 @@ homepage = "https://nominal.io"
 
 [features]
 unstable = []
+smartcard = ["dep:cryptoki", "dep:rpassword", "dep:x509-cert", "dep:p256", "dep:p384", "dep:zeroize"]
 
 [dependencies]
 bytes = "1"
@@ -43,6 +44,15 @@ tokio = { version = "1", features = [
 ] }
 tokio-util = { version = "0.7", features = ["io"] }
 tracing = "0.1"
+
+# Smartcard (CAC/PIV mTLS) dependencies; compiled only with the `smartcard` feature.
+cryptoki = { version = "0.12", optional = true }
+rpassword = { version = "7", optional = true }
+x509-cert = { version = "0.2", optional = true }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa-core"], optional = true }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa-core"], optional = true }
+zeroize = { version = "1", optional = true }
+
 [target.'cfg(any())'.dependencies]
 # Resolver-only version floors for the TLS root bundles pulled in by conjure-runtime,
 # since releases before 1.0.11 bundle the distrusted eMudhra emSign roots.
@@ -53,6 +63,8 @@ webpki-roots = "1.0.11"
 wiremock = "=0.6.5"
 
 [package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 # Only build docs for the default target (x86_64-unknown-linux-gnu).
 targets = []
 # The nominal-api crates are very large, so build serially to stay under the
