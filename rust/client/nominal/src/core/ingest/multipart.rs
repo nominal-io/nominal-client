@@ -36,6 +36,7 @@ pub(crate) async fn upload_file(
     filename: String,
     mimetype: String,
     options: UploadOptions,
+    tls_resolver: Option<Arc<dyn ResolvesClientCert>>,
 ) -> Result<String> {
     Ok(upload_file_to(
         conjure_client,
@@ -88,6 +89,7 @@ pub(crate) async fn upload_file_to(
         filename,
         mimetype,
         options,
+        tls_resolver,
     )
     .await
 }
@@ -151,12 +153,7 @@ where
         total_parts,
     });
 
-    let http = reqwest::Client::builder()
-        .pool_max_idle_per_host(options.max_concurrency)
-        .build()
-        .map_err(|e| Error::Upload {
-            details: format!("failed to build HTTP client: {e}"),
-        })?;
+    let http = build_http_client(&options, tls_resolver)?;
 
     let ctx = PartCtx {
         upload_service: &upload_service,
@@ -196,6 +193,23 @@ where
             Err(e)
         }
     }
+}
+
+fn build_http_client(
+    options: &UploadOptions,
+    tls_resolver: Option<Arc<dyn ResolvesClientCert>>,
+) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder().pool_max_idle_per_host(options.max_concurrency);
+    if let Some(resolver) = tls_resolver {
+        let tls =
+            crate::core::smartcard::build_s3_tls_config(resolver).map_err(|e| Error::Upload {
+                details: format!("failed to configure mTLS for S3: {e}"),
+            })?;
+        builder = builder.use_preconfigured_tls(tls);
+    }
+    builder.build().map_err(|e| Error::Upload {
+        details: format!("failed to build HTTP client: {e}"),
+    })
 }
 
 /// Everything needed to sign and PUT an individual part.
