@@ -19,7 +19,7 @@ http-body-util = "0.1"
 conjure-error = "5.18"
 conjure-http = "5.18"
 conjure-object = "5.18"
-conjure-runtime = { package = "conjure-runtime-rustls-platform-verifier", version = "0.2" }
+conjure-runtime = { package = "conjure-runtime-rustls-platform-verifier", version = "0.2.1" }
 dirs = "7"
 nominal-api = "0.1551.0"
 nominal-streaming = "0.12.0"
