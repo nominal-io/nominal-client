@@ -1,3 +1,4 @@
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![recursion_limit = "256"]
 
 /// AI coding agent detection, shared with nominal-streaming so every Nominal client reports the
@@ -6,6 +7,9 @@ pub use nominal_streaming::ai_agent;
 pub mod config;
 pub mod core;
 pub mod error;
+#[cfg(feature = "smartcard")]
+#[cfg_attr(docsrs, doc(cfg(feature = "smartcard")))]
+pub mod smartcard;
 
 pub use config::{CONFIG_VERSION, Config, Profile, default_config_path};
 pub use core::{NominalClient, NominalClientBuilder, User, Workspace};
