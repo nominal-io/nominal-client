@@ -393,11 +393,7 @@ mod tests {
         #[derive(Debug)]
         struct MockResolver;
         impl ResolvesClientCert for MockResolver {
-            fn resolve(
-                &self,
-                _: &[&[u8]],
-                _: &[SignatureScheme],
-            ) -> Option<Arc<CertifiedKey>> {
+            fn resolve(&self, _: &[&[u8]], _: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
                 None
             }
             fn has_certs(&self) -> bool {
