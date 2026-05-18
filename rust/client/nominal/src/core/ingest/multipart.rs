@@ -201,14 +201,15 @@ fn build_http_client(
 ) -> Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder().pool_max_idle_per_host(options.max_concurrency);
     if let Some(resolver) = tls_resolver {
-        let mut root_store = rustls::RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let tls = rustls::ClientConfig::builder_with_provider(ring_crypto_provider().clone())
             .with_safe_default_protocol_versions()
             .map_err(|e| Error::Tls {
                 details: format!("TLS protocol-version config: {e}"),
             })?
-            .with_root_certificates(root_store)
+            .with_platform_verifier()
+            .map_err(|e| Error::Tls {
+                details: format!("platform verifier: {e}"),
+            })?
             .with_client_cert_resolver(resolver);
         builder = builder.use_preconfigured_tls(tls);
     }
