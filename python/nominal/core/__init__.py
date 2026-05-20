@@ -20,8 +20,8 @@ from nominal.core.channel import (
     Channel,
     ChannelDataType,
     CreateChannelRequest,
-    filter_channels_with_data,
     LastValue,
+    filter_channels_with_data,
 )
 from nominal.core.checklist import Checklist
 from nominal.core.client import NominalClient, WorkspaceSearchType

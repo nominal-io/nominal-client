@@ -25,7 +25,7 @@ def _ns(ts: datetime) -> int:
 @pytest.fixture
 def mock_clients():
     clients = MagicMock()
-    clients.compute = MagicMock()
+    clients.compute_conjure = MagicMock()
     return clients
 
 
@@ -62,7 +62,7 @@ def test_get_last_value_returns_value(
     """A single-point response is returned as a LastValue with the correctly-typed value."""
     mock_channel.data_type = data_type
     ts = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
-    mock_clients.compute.compute.return_value = _make_response(value, ts)
+    mock_clients.compute_conjure.compute.return_value = _make_response(value, ts)
 
     result = mock_channel.get_last_value()
 
@@ -80,7 +80,7 @@ def test_get_last_value_empty_window_returns_none(mock_channel: Channel, mock_cl
             scout_compute_api.ComputeNodeResponse,
         )
 
-    mock_clients.compute.compute.side_effect = _decode_empty_singlepoint
+    mock_clients.compute_conjure.compute.side_effect = _decode_empty_singlepoint
 
     result = mock_channel.get_last_value()
 
@@ -89,7 +89,7 @@ def test_get_last_value_empty_window_returns_none(mock_channel: Channel, mock_cl
 
 def test_get_last_value_unrelated_value_error_propagates(mock_channel: Channel, mock_clients: MagicMock):
     """ValueErrors with a different message are not swallowed by the empty-window guard."""
-    mock_clients.compute.compute.side_effect = ValueError("some other validation error")
+    mock_clients.compute_conjure.compute.side_effect = ValueError("some other validation error")
 
     with pytest.raises(ValueError, match="some other validation error"):
         mock_channel.get_last_value()
@@ -103,11 +103,11 @@ def test_get_last_value_request_fields(mock_channel: Channel, mock_clients: Magi
     """
     start = datetime(2026, 1, 2, 2, 54, 5, 123456, tzinfo=timezone.utc)
     end = datetime(2026, 1, 2, 3, 4, 5, 789012, tzinfo=timezone.utc)
-    mock_clients.compute.compute.return_value = _make_response(scout_compute_api.Value(float64_value=1.0), end)
+    mock_clients.compute_conjure.compute.return_value = _make_response(scout_compute_api.Value(float64_value=1.0), end)
 
     mock_channel.get_last_value(start=start, end=end, tags={"a": "b"})
 
-    _, request = mock_clients.compute.compute.call_args[0]
+    _, request = mock_clients.compute_conjure.compute.call_args[0]
     assert request.start.seconds == int(start.timestamp())
     assert request.start.nanos == start.microsecond * 1000
     assert request.end.seconds == int(end.timestamp())
@@ -125,11 +125,11 @@ def test_get_last_value_request_fields(mock_channel: Channel, mock_clients: Magi
 def test_get_last_value_default_window_is_one_hour(mock_channel: Channel, mock_clients: MagicMock):
     """Omitting `start` falls back to `end - 1hr` (anchored to the provided end, not wall-clock now)."""
     end = datetime(2026, 1, 2, 0, 0, 0, tzinfo=timezone.utc)
-    mock_clients.compute.compute.return_value = _make_response(scout_compute_api.Value(float64_value=1.0), end)
+    mock_clients.compute_conjure.compute.return_value = _make_response(scout_compute_api.Value(float64_value=1.0), end)
 
     mock_channel.get_last_value(end=end)
 
-    _, request = mock_clients.compute.compute.call_args[0]
+    _, request = mock_clients.compute_conjure.compute.call_args[0]
     expected_start = _SecondsNanos.from_flexible(end - timedelta(hours=1)).to_api()
     assert request.start.seconds == expected_start.seconds
     assert request.start.nanos == expected_start.nanos
@@ -143,7 +143,7 @@ def test_get_last_value_start_after_end_raises(mock_channel: Channel, mock_clien
     with pytest.raises(ValueError, match="start .* must be at or before end"):
         mock_channel.get_last_value(start=start, end=end)
 
-    mock_clients.compute.compute.assert_not_called()
+    mock_clients.compute_conjure.compute.assert_not_called()
 
 
 def test_get_last_value_unsupported_data_type_raises(mock_channel: Channel, mock_clients: MagicMock):
@@ -153,12 +153,12 @@ def test_get_last_value_unsupported_data_type_raises(mock_channel: Channel, mock
     with pytest.raises(TypeError, match="get_last_value only supports numeric"):
         mock_channel.get_last_value()
 
-    mock_clients.compute.compute.assert_not_called()
+    mock_clients.compute_conjure.compute.assert_not_called()
 
 
 def test_get_last_value_missing_single_point_raises(mock_channel: Channel, mock_clients: MagicMock):
     """A response without `single_point` set should not be silently accepted."""
-    mock_clients.compute.compute.return_value = scout_compute_api.ComputeNodeResponse(
+    mock_clients.compute_conjure.compute.return_value = scout_compute_api.ComputeNodeResponse(
         numeric=scout_compute_api.NumericPlot(timestamps=[], values=[]),
     )
 
@@ -170,7 +170,7 @@ def test_get_last_value_unhandled_value_variant_raises(mock_channel: Channel, mo
     """A Value carrying an unhandled variant (array/struct) raises rather than returning junk."""
     ts = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
     api_ts = api.Timestamp(seconds=int(ts.timestamp()), nanos=0)
-    mock_clients.compute.compute.return_value = scout_compute_api.ComputeNodeResponse(
+    mock_clients.compute_conjure.compute.return_value = scout_compute_api.ComputeNodeResponse(
         single_point=scout_compute_api.SinglePoint(
             precision_loss=False,
             timestamp=api_ts,

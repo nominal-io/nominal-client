@@ -6,7 +6,19 @@ import functools
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import BinaryIO, Iterable, Iterator, Mapping, NamedTuple, Protocol, Self, Sequence, assert_never, cast, overload
+from typing import (
+    BinaryIO,
+    Iterable,
+    Iterator,
+    Mapping,
+    NamedTuple,
+    Protocol,
+    Self,
+    Sequence,
+    assert_never,
+    cast,
+    overload,
+)
 
 from google.protobuf.field_mask_pb2 import FieldMask
 from nominal_api import (
@@ -186,6 +198,8 @@ class Channel(RefreshableGrpcMixin[channel_metadata_pb2.ChannelMetadata]):
         def dataexport(self) -> scout_dataexport_api.DataExportService: ...
         @property
         def compute(self) -> compute_pb2_grpc.ComputeServiceStub: ...
+        @property
+        def compute_conjure(self) -> scout_compute_api.ComputeService: ...
         @property
         def channel_metadata(self) -> channel_metadata_pb2_grpc.ChannelMetadataServiceStub: ...
         # Reads the dataset's time span for the channel's notebook display.
@@ -428,7 +442,7 @@ class Channel(RefreshableGrpcMixin[channel_metadata_pb2.ChannelMetadata]):
         end: _InferrableTimestampType | None = None,
         tags: Mapping[str, str] | None = None,
     ) -> LastValue | None:
-        """Return the most recent ``(timestamp, value)`` for this channel within ``[start, end]``.
+        """Return the last ``(timestamp, value)`` for this channel within ``[start, end]``.
 
         Args:
             start: Lower bound of the search window. Defaults to one hour before ``end``;
@@ -465,10 +479,10 @@ class Channel(RefreshableGrpcMixin[channel_metadata_pb2.ChannelMetadata]):
             node=scout_compute_api.ComputableNode(
                 value=scout_compute_api.SelectValue(last_value_point=self._to_compute_series(tags=tags)),
             ),
-            context=scout_compute_api.Context(frame_references={}, variables={}, function_variables={}),
+            context=scout_compute_api.Context(dataset_references={}, variables={}, function_variables={}),
         )
         try:
-            response = self._clients.compute.compute(self._clients.auth_header, request)
+            response = self._clients.compute_conjure.compute(self._clients.auth_header, request)
         except ValueError as e:
             # TODO(palantir/conjure-python#1050): empty single-point responses raise here
             # instead of returning None. Match exactly so we don't swallow unrelated
