@@ -13,3 +13,4 @@ pub use error::{Error, Result};
 pub use error::{FileStoreError, TransportError, UnexpectedError};
 pub use nominal_streaming as streaming;
 pub use rustls::client::ResolvesClientCert;
+pub use nominal_streaming as streaming;
