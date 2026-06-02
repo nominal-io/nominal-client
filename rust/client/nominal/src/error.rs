@@ -71,6 +71,9 @@ pub enum Error {
     #[error("Workspace not provided, but there is no default workspace for the user.")]
     NoDefaultWorkspace,
 
+    #[error("profile '{name}' is missing workspace_rid in config")]
+    MissingProfileWorkspace { name: String },
+
     #[error("RID conversion error: invalid RID '{rid}': {reason}")]
     Rid { rid: String, reason: String },
 

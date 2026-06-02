@@ -24,7 +24,7 @@ pub struct NominalClient {
     client: ConjureClient,
     runtime: Arc<ConjureRuntime>,
     token: BearerToken,
-    workspace_rid: Option<WorkspaceRid>,
+    workspace_rid: WorkspaceRid,
     base_url: String,
     grpc: crate::core::grpc::GrpcConnection,
 }
@@ -39,8 +39,28 @@ impl std::fmt::Debug for NominalClient {
 }
 
 impl NominalClient {
-    pub fn builder(token: impl Into<String>) -> NominalClientBuilder {
-        NominalClientBuilder::new(token)
+    pub fn builder(
+        token: impl Into<String>,
+        workspace_rid: impl Into<String>,
+    ) -> NominalClientBuilder {
+        NominalClientBuilder::new(token, workspace_rid)
+    }
+
+    /// List accessible workspaces before selecting one for a new profile.
+    pub async fn list_workspaces(base_url: &str, token: &str) -> Result<Vec<crate::Workspace>> {
+        let agent =
+            ProductAgent::new(SDK_USER_AGENT_NAME, SDK_USER_AGENT_VERSION).map_err(|e| {
+                Error::InvalidUserAgent {
+                    reason: e.to_string(),
+                }
+            })?;
+        WorkspacesClient::new(
+            create_client(base_url, &agent)?,
+            &Arc::new(ConjureRuntime::default()),
+            create_bearer_token(token)?,
+        )
+        .list_workspaces()
+        .await
     }
 
     pub fn from_profile(name: &str) -> Result<Self> {
@@ -70,8 +90,8 @@ impl NominalClient {
         &self.base_url
     }
 
-    pub fn workspace_rid(&self) -> Option<&str> {
-        self.workspace_rid.as_ref().map(|w| w.0.as_str())
+    pub fn workspace_rid(&self) -> &str {
+        self.workspace_rid.0.as_str()
     }
 
     /// Access run operations.
@@ -80,7 +100,7 @@ impl NominalClient {
             self.client.clone(),
             &self.runtime,
             self.token.clone(),
-            self.workspace_rid.clone(),
+            Some(self.workspace_rid.clone()),
             api_base_url_to_app_base_url(&self.base_url),
         )
     }
@@ -91,7 +111,7 @@ impl NominalClient {
             self.client.clone(),
             &self.runtime,
             self.token.clone(),
-            self.workspace_rid.clone(),
+            Some(self.workspace_rid.clone()),
             api_base_url_to_app_base_url(&self.base_url),
         )
     }
@@ -112,7 +132,7 @@ impl NominalClient {
             self.client.clone(),
             &self.runtime,
             self.token.clone(),
-            self.workspace_rid.clone(),
+            Some(self.workspace_rid.clone()),
             api_base_url_to_app_base_url(&self.base_url),
         )
     }
@@ -133,7 +153,7 @@ impl NominalClient {
             self.client.clone(),
             &self.runtime,
             self.token.clone(),
-            self.workspace_rid.clone(),
+            Some(self.workspace_rid.clone()),
             api_base_url_to_app_base_url(&self.base_url),
         )
     }
@@ -144,14 +164,14 @@ impl NominalClient {
             self.client.clone(),
             &self.runtime,
             self.token.clone(),
-            self.workspace_rid.clone(),
+            Some(self.workspace_rid.clone()),
             api_base_url_to_app_base_url(&self.base_url),
         )
     }
 
     /// Access drive operations in the Nominal file store.
     pub fn drives(&self) -> crate::core::fs::DrivesClient {
-        crate::core::fs::DrivesClient::new(&self.grpc, self.workspace_rid.clone())
+        crate::core::fs::DrivesClient::new(&self.grpc, Some(self.workspace_rid.clone()))
     }
 
     /// Access file operations scoped to `drive_rid` in the Nominal file store.
@@ -161,7 +181,7 @@ impl NominalClient {
             self.client.clone(),
             self.runtime.clone(),
             self.token.clone(),
-            self.workspace_rid.clone(),
+            Some(self.workspace_rid.clone()),
             drive_rid,
         )
     }
@@ -172,7 +192,7 @@ impl NominalClient {
             self.client.clone(),
             &self.runtime,
             self.token.clone(),
-            self.workspace_rid.clone(),
+            Some(self.workspace_rid.clone()),
         )
     }
 }
@@ -184,26 +204,24 @@ impl NominalClient {
 pub struct NominalClientBuilder {
     base_url: String,
     token: String,
-    workspace_rid: Option<String>,
+    workspace_rid: String,
     user_agent_name: String,
     user_agent_version: String,
 }
 
 impl NominalClientBuilder {
-    fn new(token: impl Into<String>) -> Self {
+    fn new(token: impl Into<String>, workspace_rid: impl Into<String>) -> Self {
         Self {
             base_url: DEFAULT_BASE_URL.to_string(),
             token: token.into(),
-            workspace_rid: None,
+            workspace_rid: workspace_rid.into(),
             user_agent_name: SDK_USER_AGENT_NAME.to_string(),
             user_agent_version: SDK_USER_AGENT_VERSION.to_string(),
         }
     }
 
     pub fn from_profile_config(profile: &Profile) -> Self {
-        Self::new(profile.token())
-            .base_url(profile.base_url())
-            .workspace_rid(profile.workspace_rid().map(ToString::to_string))
+        Self::new(profile.token(), profile.workspace_rid()).base_url(profile.base_url())
     }
 
     /// Override the default base URL.
@@ -212,8 +230,8 @@ impl NominalClientBuilder {
         self
     }
 
-    pub fn workspace_rid(mut self, workspace_rid: Option<String>) -> Self {
-        self.workspace_rid = workspace_rid;
+    pub fn workspace_rid(mut self, workspace_rid: impl Into<String>) -> Self {
+        self.workspace_rid = workspace_rid.into();
         self
     }
 
@@ -239,11 +257,7 @@ impl NominalClientBuilder {
             &bearer_token,
             &user_agent,
         )?;
-        let workspace_rid = self
-            .workspace_rid
-            .as_deref()
-            .map(parse_rid::<WorkspaceRid>)
-            .transpose()?;
+        let workspace_rid = parse_rid::<WorkspaceRid>(&self.workspace_rid)?;
         Ok(NominalClient {
             client,
             runtime: Arc::new(ConjureRuntime::default()),
@@ -303,11 +317,14 @@ mod tests {
             .respond_with(ResponseTemplate::new(404))
             .mount(&server)
             .await;
-        let client = NominalClient::builder("token")
-            .base_url(format!("{}/api", server.uri()))
-            .user_agent("nominal-cli", "1.2.3")
-            .build()
-            .unwrap();
+        let client = NominalClient::builder(
+            "token",
+            "ri.security.example.workspace.00000000-0000-0000-0000-000000000001",
+        )
+        .base_url(format!("{}/api", server.uri()))
+        .user_agent("nominal-cli", "1.2.3")
+        .build()
+        .unwrap();
 
         assert!(client.users().who_am_i().await.is_err());
 
@@ -330,25 +347,34 @@ mod tests {
 
     #[test]
     fn build_rejects_invalid_user_agent_name() {
-        let result = NominalClientBuilder::new("token")
-            .user_agent("nominal_cli", "1.2.3")
-            .build();
+        let result = NominalClientBuilder::new(
+            "token",
+            "ri.security.example.workspace.00000000-0000-0000-0000-000000000001",
+        )
+        .user_agent("nominal_cli", "1.2.3")
+        .build();
 
         assert!(matches!(result, Err(Error::InvalidUserAgent { .. })));
     }
 
     #[test]
     fn build_rejects_invalid_user_agent_version() {
-        let result = NominalClientBuilder::new("token")
-            .user_agent("nominal-cli", "1.2.3-beta.1")
-            .build();
+        let result = NominalClientBuilder::new(
+            "token",
+            "ri.security.example.workspace.00000000-0000-0000-0000-000000000001",
+        )
+        .user_agent("nominal-cli", "1.2.3-beta.1")
+        .build();
 
         assert!(matches!(result, Err(Error::InvalidUserAgent { .. })));
     }
 
     #[test]
     fn builder_defaults_base_url() {
-        let builder = NominalClientBuilder::new("token");
+        let builder = NominalClientBuilder::new(
+            "token",
+            "ri.security.example.workspace.00000000-0000-0000-0000-000000000001",
+        );
 
         assert_eq!(builder.base_url, DEFAULT_BASE_URL);
     }

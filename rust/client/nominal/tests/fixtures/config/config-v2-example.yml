@@ -3,6 +3,7 @@ profiles:
   default:
     base_url: https://api.example.com/api
     token: example-token-not-a-real-secret
+    workspace_rid: ri.security.example.workspace.00000000-0000-0000-0000-000000000002
   staging:
     base_url: https://api-staging.example.com/api
     token: example-token-staging

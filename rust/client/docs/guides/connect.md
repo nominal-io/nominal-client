@@ -23,18 +23,13 @@ This scopes requests to the workspace associated with the profile. To work in an
 If you prefer to store API keys in a different way, pass your API key to the client builder as shown below. [API Keys Setup](../api-keys-setup.md) explains how to generate and retrieve your API key and workspace.
 
 ```rust
-let client = nominal::NominalClient::builder("<api key>") // DO NOT COMMIT THIS
+let client = nominal::NominalClient::builder("<api key>", "<workspace RID>") // DO NOT COMMIT THIS
     .base_url("<base url>") // defaults to https://api.gov.nominal.io/api
-    .workspace_rid(Some("<ri.security.instance.workspace.identifier>".to_string()))
     .build()?;
 ```
 
 :::{note}
-When building the `NominalClient` as shown, the workspace is optional but recommended for most functionality. Specific features, like [Drives](drives.md), require it.
-
-With no workspace specified, entities such as datasets, assets, and runs will be created in the default workspace for your organization, which may not be the workspace you intend.
-
-Leaving workspace unspecified can be useful for searching across multiple workspaces as a `NominalClient` with no workspace specified will search all workspaces the user has access to.
+Every client and saved profile requires a workspace RID. Use `NominalClient::list_workspaces` to find the workspaces your API key can access.
 :::
 
 ## Check the connection
