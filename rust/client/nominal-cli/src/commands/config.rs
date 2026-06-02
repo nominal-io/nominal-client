@@ -134,8 +134,8 @@ fn list_profiles() -> anyhow::Result<()> {
     profiles.sort_by_key(|(name, _)| *name);
     for (profile_name, profile) in profiles {
         let mut tags: Vec<&str> = Vec::new();
-        if profile.workspace_rid().is_some() {
-            tags.push("workspace");
+        if let Some(workspace_rid) = profile.workspace_rid() {
+            tags.push(workspace_rid);
         }
         if profile.token().is_empty() {
             tags.push("missing token");
