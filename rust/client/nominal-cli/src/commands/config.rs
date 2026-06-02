@@ -133,7 +133,7 @@ fn list_profiles() -> anyhow::Result<()> {
     let mut profiles: Vec<_> = config.profiles().iter().collect();
     profiles.sort_by_key(|(name, _)| *name);
     for (profile_name, profile) in profiles {
-        let mut tags = vec!["workspace"];
+        let mut tags = vec![profile.workspace_rid()];
         if profile.token().is_empty() {
             tags.push("missing token");
         }
