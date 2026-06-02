@@ -1,4 +1,5 @@
 pub(crate) mod asset;
+pub(crate) mod attachment;
 pub(crate) mod catalog;
 pub(crate) mod checklist;
 pub(crate) mod client;
@@ -16,6 +17,7 @@ pub(crate) mod workbook;
 pub(crate) mod workspace;
 
 pub use asset::{Asset, AssetCreate, AssetQuery, AssetUpdate, AssetsClient};
+pub use attachment::{Attachment, AttachmentCreate, AttachmentsClient};
 pub use catalog::{
     CatalogClient, Channel, ChannelDataType, ChannelQuery, ChannelUpdate, Connection,
     ConnectionUpdate, Dataset, DatasetCreate, DatasetQuery, DatasetUpdate, Video, VideoCreate,
