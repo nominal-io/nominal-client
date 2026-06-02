@@ -130,6 +130,9 @@ pub enum Error {
     #[error("ingest error: {details}")]
     Ingest { details: String },
 
+    #[error("streaming error: {details}")]
+    Streaming { details: String },
+
     #[error("unexpected API response: missing required field '{field}'")]
     UnexpectedResponse { field: &'static str },
 
