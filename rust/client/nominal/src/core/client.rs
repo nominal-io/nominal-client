@@ -174,7 +174,6 @@ impl NominalClient {
             &self.runtime,
             self.token.clone(),
             self.workspace_rid.clone(),
-            self.tls_resolver.clone(),
         )
     }
 }
@@ -233,9 +232,12 @@ impl NominalClientBuilder {
 
     /// Provide a custom TLS client-certificate resolver for mTLS connections.
     ///
-    /// When set, every connection (both to the Nominal API via conjure-runtime
-    /// and to S3 during multipart uploads) will present the resolved client
-    /// certificate during TLS handshakes that request one.
+    /// When set, connections to the Nominal API (via conjure-runtime) present
+    /// the resolved client certificate during TLS handshakes that request one.
+    ///
+    /// This does **not** apply to S3 multipart part uploads: those go to
+    /// presigned object-store URLs authenticated by AWS SigV4 query parameters,
+    /// so no client certificate is sent (matching the Python client).
     pub fn client_cert_resolver(mut self, resolver: Arc<dyn ResolvesClientCert>) -> Self {
         self.tls_resolver = Some(resolver);
         self
