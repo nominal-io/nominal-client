@@ -59,7 +59,6 @@ impl IngestClient {
             runtime: runtime.clone(),
             token,
             workspace_rid,
-            tls_resolver,
         }
     }
 
@@ -98,7 +97,6 @@ impl IngestClient {
             filename,
             file_type.mime_type().to_string(),
             upload_options,
-            self.tls_resolver.clone(),
         )
         .await?;
 
@@ -134,7 +132,6 @@ impl IngestClient {
             filename,
             file_type.mime_type().to_string(),
             upload_options,
-            self.tls_resolver.clone(),
         )
         .await?;
 
@@ -165,7 +162,6 @@ impl IngestClient {
             filename,
             file_type.mime_type().to_string(),
             upload_options,
-            self.tls_resolver.clone(),
         )
         .await?;
 
@@ -199,7 +195,6 @@ impl IngestClient {
             filename,
             file_type.mime_type().to_string(),
             upload_options,
-            self.tls_resolver.clone(),
         )
         .await?;
 
@@ -229,7 +224,6 @@ impl IngestClient {
             filename,
             file_type.mime_type().to_string(),
             upload_options,
-            self.tls_resolver.clone(),
         )
         .await?;
 
@@ -260,7 +254,6 @@ impl IngestClient {
             filename,
             file_type.mime_type().to_string(),
             upload_options,
-            self.tls_resolver.clone(),
         )
         .await?;
 
@@ -301,7 +294,6 @@ impl IngestClient {
             filename,
             file_type.mime_type().to_string(),
             upload_options,
-            self.tls_resolver.clone(),
         )
         .await?;
 
