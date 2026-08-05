@@ -103,7 +103,9 @@ def test_export_sql_with_explicit_workspace() -> None:
 
     export_sql(client, "SELECT COUNT(*) FROM datasets", workspace_rid="ri.workspace.explicit")
 
-    clients.sql_rest.export.assert_called_once_with("Bearer token", "ri.workspace.explicit", "SELECT COUNT(*) FROM datasets")
+    clients.sql_rest.export.assert_called_once_with(
+        "Bearer token", "ri.workspace.explicit", "SELECT COUNT(*) FROM datasets"
+    )
     clients.resolve_default_workspace_rid.assert_not_called()
 
 
