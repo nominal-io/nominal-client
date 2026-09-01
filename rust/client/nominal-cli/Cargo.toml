@@ -12,6 +12,8 @@ name = "nomctl"
 path = "src/main.rs"
 
 [features]
+default = ["fs-tui"]
+fs-tui = ["dep:crossterm", "dep:ratatui"]
 unstable = []
 
 [dependencies]
@@ -21,12 +23,14 @@ chrono = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 clap_complete = { workspace = true }
 conjure-object = { workspace = true }
+crossterm = { workspace = true, optional = true }
 dirs = { workspace = true }
 inquire = { workspace = true }
 nominal = { workspace = true }
 nominal-api = { workspace = true }
 once_cell = { workspace = true }
 prost-reflect = { workspace = true, features = ["serde"] }
+ratatui = { workspace = true, optional = true }
 reqwest = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
