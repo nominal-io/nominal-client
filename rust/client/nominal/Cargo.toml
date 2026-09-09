@@ -50,6 +50,7 @@ webpki-root-certs = { workspace = true }
 webpki-roots = { workspace = true }
 
 [dev-dependencies]
+prost = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 wiremock = { workspace = true }
 

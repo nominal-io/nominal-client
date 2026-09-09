@@ -28,6 +28,7 @@ nominal-api = { workspace = true }
 once_cell = { workspace = true }
 prost-reflect = { workspace = true, features = ["serde"] }
 reqwest = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
