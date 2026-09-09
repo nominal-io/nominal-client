@@ -37,6 +37,7 @@ guides/channels
 guides/upload
 guides/stream
 guides/drives
+extractor
 ```
 
 ```{toctree}

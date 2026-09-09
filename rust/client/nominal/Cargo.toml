@@ -12,7 +12,7 @@ unstable = []
 
 [dependencies]
 bytes = { workspace = true }
-chrono = { workspace = true, features = ["clock", "std"] }
+chrono = { workspace = true, features = ["clock", "std", "serde"] }
 conjure-error = { workspace = true }
 conjure-http = { workspace = true }
 conjure-object = { workspace = true }
@@ -29,6 +29,7 @@ reqwest = { workspace = true, features = ["stream"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = [
   "fs",
@@ -49,6 +50,7 @@ webpki-root-certs = { workspace = true }
 webpki-roots = { workspace = true }
 
 [dev-dependencies]
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 wiremock = { workspace = true }
 
 [package.metadata.docs.rs]
