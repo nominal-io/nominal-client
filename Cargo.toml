@@ -41,6 +41,8 @@ gstreamer-video = "0.23"
 gstreamer-webrtc = "0.23"
 http = "1"
 http-body-util = "0.1"
+hyper = "1"
+hyper-util = "0.1"
 inquire = "0.9"
 log = "0.4"
 nominal = { path = "rust/client/nominal", version = "0.8.2" }
