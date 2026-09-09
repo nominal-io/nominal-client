@@ -52,6 +52,7 @@ webpki-roots = "1.0.11"
 
 [dev-dependencies]
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+prost = "0.13"
 wiremock = "=0.6.5"
 
 [package.metadata.docs.rs]
