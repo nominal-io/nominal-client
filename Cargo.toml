@@ -18,6 +18,7 @@ resolver = "2"
 rust-version = "1.91"
 
 [workspace.dependencies]
+ahash = "0.8"
 anyhow = "1"
 apache-avro = "0.17.0"
 async-channel = "2.5.0"
