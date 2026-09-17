@@ -15,6 +15,7 @@ logging = ["tracing-subscriber"]
 instrument = []
 
 [dependencies]
+ahash = { workspace = true }
 apache-avro = { workspace = true, features = ["snappy"] }
 async-channel = { workspace = true }
 chrono = { workspace = true }
