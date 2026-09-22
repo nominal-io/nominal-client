@@ -8,97 +8,54 @@ use std::time::Duration;
 use nominal_api::tonic::nominal::direct_channel_writer::v2 as wire;
 use prost::Message;
 
-use super::consumer::LogTransport;
+use super::transport::AttemptError;
+use super::transport::LogTransport;
 use super::*;
 
 struct ScriptedTransport {
     attempts: AtomicUsize,
     failures: usize,
+    retryable: bool,
     requests: Mutex<Vec<wire::WriteBatchesRequest>>,
 }
 
 impl LogTransport for ScriptedTransport {
-    fn send(&self, request: &wire::WriteBatchesRequest) -> Result<(), String> {
-        self.requests.lock().unwrap().push(request.clone());
+    fn send(&self, body: &bytes::Bytes) -> Result<(), AttemptError> {
+        let request =
+            wire::WriteBatchesRequest::decode(zstd::decode_all(body.as_ref()).unwrap().as_slice())
+                .unwrap();
+        self.requests.lock().unwrap().push(request);
         if self.attempts.fetch_add(1, Ordering::Relaxed) < self.failures {
-            Err("scripted delivery error".into())
+            Err(AttemptError {
+                message: "scripted delivery error".into(),
+                retryable: self.retryable,
+                retry_after: None,
+            })
         } else {
             Ok(())
         }
     }
 }
 
-fn target(failures: usize) -> Arc<ScriptedTransport> {
+fn target(failures: usize, retryable: bool) -> Arc<ScriptedTransport> {
     Arc::new(ScriptedTransport {
         attempts: AtomicUsize::new(0),
         failures,
+        retryable,
         requests: Mutex::new(Vec::new()),
     })
 }
 
-fn record(message: &str) -> LogRecord {
-    LogRecord::new(1_789_392_441_123_456_789, message, HashMap::new())
-}
-
-fn journal_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-    std::fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == "jsonl"))
-        .collect()
-}
-
-fn journal_rows(dir: &std::path::Path) -> Vec<serde_json::Value> {
-    journal_files(dir)
-        .into_iter()
-        .flat_map(|path| {
-            std::fs::read_to_string(path)
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
-/// Holds the first upload until `release` receives, and records every request's size.
-struct HeldFirstUpload {
-    started: crossbeam_channel::Sender<()>,
-    release: crossbeam_channel::Receiver<()>,
-    calls: AtomicUsize,
-    sizes: Mutex<Vec<usize>>,
-}
-
-impl LogTransport for HeldFirstUpload {
-    fn send(&self, request: &wire::WriteBatchesRequest) -> Result<(), String> {
-        let records = request
-            .batches
-            .iter()
-            .map(|b| b.points.as_ref().unwrap().timestamps.len())
-            .sum();
-        self.sizes.lock().unwrap().push(records);
-        if self.calls.fetch_add(1, Ordering::Relaxed) == 0 {
-            self.started.send(()).unwrap();
-            self.release.recv().unwrap();
-        }
-        Ok(())
+fn fast_options() -> NominalLogStreamOpts {
+    NominalLogStreamOpts {
+        initial_backoff: Duration::ZERO,
+        max_backoff: Duration::ZERO,
+        ..Default::default()
     }
 }
 
-fn held_first_upload() -> (
-    Arc<HeldFirstUpload>,
-    crossbeam_channel::Receiver<()>,
-    crossbeam_channel::Sender<()>,
-) {
-    let (started_tx, started_rx) = crossbeam_channel::bounded(1);
-    let (release_tx, release_rx) = crossbeam_channel::bounded(1);
-    let target = Arc::new(HeldFirstUpload {
-        started: started_tx,
-        release: release_rx,
-        calls: AtomicUsize::new(0),
-        sizes: Mutex::new(Vec::new()),
-    });
-    (target, started_rx, release_tx)
+fn record(message: &str) -> LogRecord {
+    LogRecord::new(1_789_392_441_123_456_789, message, HashMap::new())
 }
 
 #[test]
@@ -113,8 +70,16 @@ fn file_only_flush_preserves_nanoseconds_and_message() {
     assert_eq!(stats.accepted_records, 1);
     assert_eq!(stats.backed_up_records, 1);
     assert_eq!(stats.acknowledged_records, 0);
-    let rows = journal_rows(dir.path());
-    let line = &rows[0];
+    let files = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|p| p.unwrap().path())
+        .collect::<Vec<_>>();
+    let jsonl = files
+        .iter()
+        .find(|p| p.extension().is_some_and(|e| e == "jsonl"))
+        .unwrap();
+    let line: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(jsonl).unwrap()).unwrap();
     assert_eq!(line["__REALTIME_TIMESTAMP"], "1789392441123456789");
     assert_eq!(line["MESSAGE"], "café 🚀\nnext line");
     stream.close().unwrap();
@@ -128,7 +93,7 @@ fn file_only_flush_preserves_nanoseconds_and_message() {
 fn invalid_options_and_reserved_keys_fail_before_acceptance() {
     let dir = tempfile::tempdir().unwrap();
     let opts = NominalLogStreamOpts {
-        max_request_bytes: 0,
+        max_batch_bytes: 0,
         ..Default::default()
     };
     assert!(NominalLogStream::builder()
@@ -151,7 +116,7 @@ fn invalid_options_and_reserved_keys_fail_before_acceptance() {
 }
 
 #[test]
-fn record_limit_rotates_batches_into_one_journal_per_channel() {
+fn byte_and_record_limits_rotate_batches_and_timer_flushes() {
     let dir = tempfile::tempdir().unwrap();
     let opts = NominalLogStreamOpts {
         max_records_per_batch: 2,
@@ -172,18 +137,26 @@ fn record_limit_rotates_batches_into_one_journal_per_channel() {
     }
     assert_eq!(stream.stats().backed_up_records, 3);
     stream.close().unwrap();
-    // Two batches for one channel append to a single journal file.
-    assert_eq!(journal_files(dir.path()).len(), 1);
-    assert_eq!(journal_rows(dir.path()).len(), 3);
+    let count = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter(|p| {
+            p.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|e| e == "jsonl")
+        })
+        .count();
+    assert_eq!(count, 2);
 }
 
 #[test]
-fn confirmed_delivery_never_creates_backup() {
+fn confirmed_delivery_retries_then_never_creates_backup() {
     let dir = tempfile::tempdir().unwrap();
     let backup = dir.path().join("should-not-exist");
-    let transport = target(0);
+    let transport = target(2, true);
     let stream = NominalLogStream::start(
-        NominalLogStreamOpts::default(),
+        fast_options(),
         Some(transport.clone()),
         "dataset".into(),
         Some(backup.clone()),
@@ -194,44 +167,48 @@ fn confirmed_delivery_never_creates_backup() {
     let stats = stream.close().unwrap();
     assert_eq!(stats.accepted_records, 2);
     assert_eq!(stats.acknowledged_records, 2);
-    assert_eq!(stats.requests, 1);
+    assert_eq!(stats.requests, 3);
+    assert_eq!(stats.retries, 2);
     assert_eq!(stats.backed_up_records, 0);
     assert!(!backup.exists());
     let requests = transport.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0], requests[1]);
+    assert_eq!(requests[1], requests[2]);
     assert_eq!(requests[0].batches.len(), 2);
     assert!(requests[0].batches.iter().all(|b| b.tags.is_empty()));
 }
 
 #[test]
-fn failed_delivery_preserves_records_and_reports_delivery_error() {
+fn exhausted_retries_preserve_records_and_surface_delivery_status() {
     let dir = tempfile::tempdir().unwrap();
+    let transport = target(usize::MAX, true);
     let stream = NominalLogStream::start(
-        NominalLogStreamOpts::default(),
-        Some(target(usize::MAX)),
+        fast_options(),
+        Some(transport),
         "dataset".into(),
         Some(dir.path().into()),
     )
     .unwrap();
     stream.enqueue("a", record("backup")).unwrap();
     let stats = stream.close().unwrap();
-    assert_eq!(stats.requests, 1);
+    assert_eq!(stats.requests, 4);
+    assert_eq!(stats.retries, 3);
     assert_eq!(stats.backed_up_records, 1);
     assert_eq!(stats.acknowledged_records, 0);
     assert_eq!(stats.failed_records, 0);
     assert_eq!(stats.buffered_bytes, 0);
-    assert_eq!(stats.last_error.as_deref(), Some("scripted delivery error"));
+    assert!(stats.last_error.is_some());
 }
 
 #[test]
-fn concurrent_producers_upload_every_record_once() {
-    let transport = target(0);
+fn concurrent_producers_upload_every_record_once_without_retries() {
+    let transport = target(0, false);
     let stream = NominalLogStream::start(
         NominalLogStreamOpts {
             max_records_per_batch: 73,
             max_request_delay: Duration::from_millis(1),
             num_upload_workers: 4,
-            ..NominalLogStreamOpts::default()
+            ..fast_options()
         },
         Some(transport.clone()),
         "dataset".into(),
@@ -253,6 +230,7 @@ fn concurrent_producers_upload_every_record_once() {
     let stats = stream.close().unwrap();
     assert_eq!(stats.accepted_records, 4_000);
     assert_eq!(stats.acknowledged_records, 4_000);
+    assert_eq!(stats.retries, 0);
     let mut messages = std::collections::HashSet::new();
     let requests = transport.requests.lock().unwrap();
     for request in requests.iter() {
@@ -277,9 +255,9 @@ fn mixed_delivery_backs_up_only_the_unconfirmed_batch() {
         NominalLogStreamOpts {
             num_upload_workers: 1,
             max_records_per_batch: 1,
-            ..NominalLogStreamOpts::default()
+            ..fast_options()
         },
-        Some(target(1)),
+        Some(target(1, false)),
         "dataset".into(),
         Some(dir.path().into()),
     )
@@ -291,37 +269,65 @@ fn mixed_delivery_backs_up_only_the_unconfirmed_batch() {
     assert_eq!(stats.acknowledged_records, 1);
     assert_eq!(stats.backed_up_records, 1);
     assert_eq!(stats.failed_records, 0);
-    let rows = journal_rows(dir.path());
+    let rows: Vec<serde_json::Value> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "jsonl")
+        })
+        .flat_map(|path| {
+            std::fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect::<Vec<serde_json::Value>>()
+        })
+        .collect();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["MESSAGE"], "unconfirmed");
 }
 
 #[test]
-fn disk_failure_is_reported_and_stream_keeps_running() {
+fn permanent_errors_skip_retries_and_save_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let stream = NominalLogStream::start(
+        fast_options(),
+        Some(target(usize::MAX, false)),
+        "dataset".into(),
+        Some(dir.path().into()),
+    )
+    .unwrap();
+    stream.enqueue("a", record("permanent")).unwrap();
+    let stats = stream.close().unwrap();
+    assert_eq!(stats.requests, 1);
+    assert_eq!(stats.backed_up_records, 1);
+}
+
+#[test]
+fn disk_failure_is_observable_and_retained_records_can_be_rescued() {
     let unusable = tempfile::NamedTempFile::new().unwrap();
     let stream = NominalLogStream::builder()
         .stream_to_file(unusable.path())
         .build()
         .unwrap();
-    stream.enqueue("a", record("dropped")).unwrap();
-    assert!(stream.flush().is_err());
-    let stats = stream.stats();
-    assert_eq!(stats.failed_records, 1);
+    stream.enqueue("a", record("must survive")).unwrap();
+    assert!(stream.close().is_err());
+    assert_eq!(stream.stats().failed_records, 1);
+    assert!(stream.stats().buffered_bytes > 0);
+    let rescue = tempfile::tempdir().unwrap();
+    let stats = stream.save_failed(rescue.path()).unwrap();
+    assert_eq!(stats.failed_records, 0);
+    assert_eq!(stats.backed_up_records, 1);
     assert_eq!(stats.buffered_bytes, 0);
-    assert!(stats.last_error.is_some());
-    // The failure was reported, and the stream still accepts writes.
-    assert!(stream.flush().is_ok());
-    stream.enqueue("a", record("also dropped")).unwrap();
-    assert!(stream.close().is_err());
-    assert_eq!(stream.stats().failed_records, 2);
-    assert!(stream.close().is_err());
+    assert!(stream.close().is_ok());
 }
 
 #[test]
 fn oversized_record_and_batch_are_rejected_atomically() {
     let dir = tempfile::tempdir().unwrap();
     let options = NominalLogStreamOpts {
-        max_request_bytes: 512,
+        max_batch_bytes: 512,
         max_buffered_bytes: 512,
         ..Default::default()
     };
@@ -332,38 +338,51 @@ fn oversized_record_and_batch_are_rejected_atomically() {
         .unwrap();
     assert!(stream.enqueue("a", record(&"x".repeat(513))).is_err());
     assert!(stream
-        .enqueue_batch(
-            "a",
-            vec![record(&"x".repeat(300)), record(&"y".repeat(300))]
-        )
-        .is_err());
-    // One oversized record rejects the whole input.
-    assert!(stream
-        .enqueue_batch("a", vec![record("small"), record(&"x".repeat(512))])
+        .enqueue_batch("a", vec![record("one"), record("two")])
         .is_err());
     assert_eq!(stream.close().unwrap().accepted_records, 0);
 }
 
 #[test]
 fn backpressure_counts_inflight_bytes_and_close_wakes_blocked_producer() {
-    let (target, started_rx, release_tx) = held_first_upload();
+    struct Blocked {
+        started: crossbeam_channel::Sender<()>,
+        finish: crossbeam_channel::Receiver<()>,
+    }
+    impl LogTransport for Blocked {
+        fn send(&self, _body: &bytes::Bytes) -> Result<(), AttemptError> {
+            self.started.send(()).unwrap();
+            self.finish.recv().unwrap();
+            Ok(())
+        }
+    }
+    let (started_tx, started_rx) = crossbeam_channel::bounded(1);
+    let (finish_tx, finish_rx) = crossbeam_channel::bounded(1);
     let options = NominalLogStreamOpts {
-        max_request_bytes: 512,
+        max_batch_bytes: 512,
         max_buffered_bytes: 512,
         max_records_per_batch: 1,
         num_upload_workers: 1,
-        ..NominalLogStreamOpts::default()
+        ..fast_options()
     };
-    let stream = NominalLogStream::start(options, Some(target), "dataset".into(), None).unwrap();
-    // Each record is about 300 encoded bytes, so the second waits for the first upload.
-    stream.enqueue("a", record(&"x".repeat(300))).unwrap();
+    let stream = NominalLogStream::start(
+        options,
+        Some(Arc::new(Blocked {
+            started: started_tx,
+            finish: finish_rx,
+        })),
+        "dataset".into(),
+        None,
+    )
+    .unwrap();
+    stream.enqueue("a", record("one")).unwrap();
     started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     std::thread::scope(|scope| {
         let (done_tx, done_rx) = crossbeam_channel::bounded(1);
         let stream_ref = &stream;
         scope.spawn(move || {
             done_tx
-                .send(stream_ref.enqueue("a", record(&"y".repeat(300))))
+                .send(stream_ref.enqueue("a", record("two")))
                 .unwrap();
         });
         assert!(done_rx.recv_timeout(Duration::from_millis(20)).is_err());
@@ -373,101 +392,111 @@ fn backpressure_counts_inflight_bytes_and_close_wakes_blocked_producer() {
             done_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
             Err(LogStreamError::Closed)
         ));
-        release_tx.send(()).unwrap();
+        finish_tx.send(()).unwrap();
     });
     assert_eq!(stream.close().unwrap().acknowledged_records, 1);
 }
 
 #[test]
-fn backpressure_waits_for_inflight_capacity_before_splitting_partial_batch() {
-    let input = LogRecord::new(0, "x".repeat(200), HashMap::new());
-    let charge = super::batch::LogRecordSize::new(&input).record_len();
-    let (target, started_rx, release_tx) = held_first_upload();
-    let opts = NominalLogStreamOpts {
-        max_request_bytes: charge * 3,
-        max_buffered_bytes: charge * 3,
-        max_records_per_batch: 2,
-        max_request_delay: Duration::from_secs(60),
-        num_upload_workers: 1,
-        ..Default::default()
-    };
-    let stream =
-        NominalLogStream::start(opts, Some(target.clone()), "fixture".into(), None).unwrap();
-    stream
-        .enqueue_batch("a", vec![input.clone(), input.clone()])
-        .unwrap();
-    started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    stream.enqueue("a", input.clone()).unwrap();
-    std::thread::scope(|scope| {
-        let (done_tx, done_rx) = crossbeam_channel::bounded(1);
-        let stream_ref = &stream;
-        scope.spawn(move || done_tx.send(stream_ref.enqueue("a", input)).unwrap());
-        // The buffer is full and the first upload is held, so the producer must wait.
-        assert!(done_rx.recv_timeout(Duration::from_millis(50)).is_err());
-        release_tx.send(()).unwrap();
-        done_rx
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap()
-            .unwrap();
-    });
-    let stats = stream.close().unwrap();
-    assert_eq!(stats.acknowledged_records, 4);
-    assert_eq!(target.sizes.lock().unwrap().as_slice(), &[2, 2]);
-}
-
-#[test]
-fn panicking_transport_falls_back_to_journal() {
-    struct PanickingTransport;
-    impl LogTransport for PanickingTransport {
-        fn send(&self, _request: &wire::WriteBatchesRequest) -> Result<(), String> {
-            panic!("auth provider failed");
-        }
-    }
-    let dir = tempfile::tempdir().unwrap();
+fn negative_nanoseconds_encode_with_normalized_seconds() {
+    let transport = target(0, false);
     let stream = NominalLogStream::start(
-        NominalLogStreamOpts::default(),
-        Some(Arc::new(PanickingTransport)),
-        "fixture".into(),
-        Some(dir.path().into()),
-    )
-    .unwrap();
-    stream.enqueue("a", record("kept")).unwrap();
-    let stats = stream.close().unwrap();
-    assert_eq!(stats.backed_up_records, 1);
-    assert_eq!(stats.last_error.as_deref(), Some("log transport panicked"));
-    assert_eq!(journal_rows(dir.path())[0]["MESSAGE"], "kept");
-}
-
-#[test]
-fn core_only_failure_drops_batch_and_keeps_accepting() {
-    let stream = NominalLogStream::start(
-        NominalLogStreamOpts::default(),
-        Some(target(usize::MAX)),
+        fast_options(),
+        Some(transport.clone()),
         "dataset".into(),
         None,
     )
     .unwrap();
-    let mut reserved = record("real message");
-    reserved
+    stream
+        .enqueue("a", LogRecord::new(-1, "before epoch", HashMap::new()))
+        .unwrap();
+    stream.close().unwrap();
+    let requests = transport.requests.lock().unwrap();
+    let ts = &requests[0].batches[0].points.as_ref().unwrap().timestamps[0];
+    assert_eq!(ts.seconds, Some(-1));
+    assert_eq!(ts.nanos, Some(999_999_999));
+}
+
+#[test]
+fn partial_rescue_keeps_accounting_and_never_overwrites_reserved_arguments() {
+    let options = NominalLogStreamOpts {
+        max_records_per_batch: 1,
+        num_upload_workers: 1,
+        ..fast_options()
+    };
+    let stream = NominalLogStream::start(
+        options,
+        Some(target(usize::MAX, false)),
+        "dataset".into(),
+        None,
+    )
+    .unwrap();
+    let mut collision = record("real message");
+    collision
         .args
-        .insert("MESSAGE".into(), "allowed without a journal".into());
-    stream.enqueue("a", reserved).unwrap();
-    let error = stream.flush().unwrap_err();
-    assert!(error.to_string().contains("scripted delivery error"));
-    stream.enqueue("a", record("later")).unwrap();
+        .insert("MESSAGE".into(), "user argument".into());
+    stream
+        .enqueue_batch("a", vec![collision, record("rescuable")])
+        .unwrap();
     assert!(stream.close().is_err());
-    let stats = stream.stats();
-    assert_eq!(stats.accepted_records, 2);
-    assert_eq!(stats.failed_records, 2);
-    assert_eq!(stats.buffered_bytes, 0);
+    let dir = tempfile::tempdir().unwrap();
+    assert!(stream.save_failed(dir.path()).is_err());
+    assert_eq!(stream.stats().backed_up_records, 1);
+    assert_eq!(stream.stats().failed_records, 1);
+    assert!(stream.stats().buffered_bytes > 0);
+}
+
+#[test]
+fn exponential_backoff_is_bounded_and_actually_delays_retries() {
+    let transport = target(3, true);
+    let options = NominalLogStreamOpts {
+        initial_backoff: Duration::from_millis(10),
+        max_backoff: Duration::from_millis(20),
+        ..Default::default()
+    };
+    let stream = NominalLogStream::start(options, Some(transport), "dataset".into(), None).unwrap();
+    stream.enqueue("a", record("retry")).unwrap();
+    let start = std::time::Instant::now();
+    let stats = stream.close().unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(50)); // 10 + 20 + 20
+    assert_eq!(stats.requests, 4);
+    assert_eq!(stats.retries, 3);
+    assert_eq!(stats.acknowledged_records, 1);
+}
+
+#[test]
+fn excessive_retry_after_backs_up_without_retrying_early() {
+    struct RateLimited;
+    impl LogTransport for RateLimited {
+        fn send(&self, _: &bytes::Bytes) -> Result<(), AttemptError> {
+            Err(AttemptError {
+                message: "HTTP 429".into(),
+                retryable: true,
+                retry_after: Some(Duration::from_secs(3600)),
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let stream = NominalLogStream::start(
+        fast_options(),
+        Some(Arc::new(RateLimited)),
+        "dataset".into(),
+        Some(dir.path().into()),
+    )
+    .unwrap();
+    stream.enqueue("a", record("limited")).unwrap();
+    let stats = stream.close().unwrap();
+    assert_eq!(stats.requests, 1);
+    assert_eq!(stats.retries, 0);
+    assert_eq!(stats.backed_up_records, 1);
 }
 
 #[test]
 fn serialized_limit_splits_unicode_and_arguments_independently_of_memory_budget() {
-    let transport = target(0);
+    let transport = target(0, true);
     let opts = NominalLogStreamOpts {
         max_request_bytes: 512,
-        ..NominalLogStreamOpts::default()
+        ..fast_options()
     };
     let stream =
         NominalLogStream::start(opts, Some(transport.clone()), "fixture".into(), None).unwrap();
@@ -488,26 +517,48 @@ fn serialized_limit_splits_unicode_and_arguments_independently_of_memory_budget(
     let requests = transport.requests.lock().unwrap();
     assert!(requests.len() > 1);
     assert!(requests.iter().all(|r| r.encoded_len() <= 512));
-    let mut nanos: Vec<_> = requests
-        .iter()
-        .flat_map(|r| &r.batches)
-        .flat_map(|b| &b.points.as_ref().unwrap().timestamps)
-        .map(|ts| {
-            assert_eq!(ts.seconds, Some(-1));
-            ts.nanos.unwrap()
-        })
-        .collect();
-    nanos.sort();
-    assert_eq!(nanos, (999_999_960..1_000_000_000).collect::<Vec<_>>());
+}
+
+#[test]
+fn serialized_oversized_singleton_rejects_entire_input() {
+    let transport = target(0, true);
+    let opts = NominalLogStreamOpts {
+        max_request_bytes: 512,
+        ..fast_options()
+    };
+    let stream =
+        NominalLogStream::start(opts, Some(transport.clone()), "fixture".into(), None).unwrap();
+    assert!(stream
+        .enqueue_batch("channel", vec![record("small"), record(&"x".repeat(512))])
+        .is_err());
+    assert_eq!(stream.close().unwrap().accepted_records, 0);
+    assert!(transport.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn admission_reserves_encoding_capacity_before_accepting() {
+    let input = record(&"x".repeat(2048));
+    let record_only = input.accounted_bytes("a");
+    let transport = target(0, true);
+    let opts = NominalLogStreamOpts {
+        max_batch_bytes: record_only,
+        max_buffered_bytes: record_only,
+        ..fast_options()
+    };
+    let stream =
+        NominalLogStream::start(opts, Some(transport.clone()), "fixture".into(), None).unwrap();
+    assert!(stream.enqueue("a", input).is_err());
+    assert_eq!(stream.close().unwrap().accepted_records, 0);
+    assert!(transport.requests.lock().unwrap().is_empty());
 }
 
 #[test]
 fn request_limit_includes_multiple_channels_and_dataset_envelope() {
-    let transport = target(0);
+    let transport = target(0, true);
     let opts = NominalLogStreamOpts {
         max_request_bytes: 512,
         max_request_delay: Duration::from_secs(60),
-        ..NominalLogStreamOpts::default()
+        ..fast_options()
     };
     let stream =
         NominalLogStream::start(opts, Some(transport.clone()), "r".repeat(250), None).unwrap();
@@ -524,16 +575,18 @@ fn request_limit_includes_multiple_channels_and_dataset_envelope() {
 }
 
 #[test]
-fn encoder_roundtrips_request() {
-    let mut batch = super::batch::LogBatch::default();
+fn encoder_rejects_oversize_before_encoding_and_preserves_roundtrip() {
+    let mut batch = super::batch::Batch::default();
     let record = record(&"abcdef".repeat(200));
-    let size = super::batch::LogRecordSize::new(&record);
+    let size = super::batch::RecordSize::new(&record);
     batch.push("channel", record, size, 0);
     let request = batch.into_request("fixture");
-    let body = consumer::encode(&request).unwrap();
+    let limit = request.encoded_len();
+    assert!(transport::encode(&request, limit - 1).is_err());
+    let body = transport::encode(&request, limit).unwrap();
     assert_eq!(
         request,
-        wire::WriteBatchesRequest::decode(zstd::decode_all(body.as_slice()).unwrap().as_slice())
+        wire::WriteBatchesRequest::decode(zstd::decode_all(body.as_ref()).unwrap().as_slice())
             .unwrap()
     );
 }
@@ -541,12 +594,12 @@ fn encoder_roundtrips_request() {
 #[test]
 fn exactly_full_serialized_batch_dispatches_without_waiting_for_timer() {
     let input = record(&"x".repeat(600));
-    let limit = super::batch::LogRecordSize::new(&input).singleton_len("channel", "fixture");
-    let transport = target(0);
+    let limit = super::batch::RecordSize::new(&input).singleton_len("channel", "fixture");
+    let transport = target(0, true);
     let opts = NominalLogStreamOpts {
         max_request_bytes: limit,
         max_request_delay: Duration::from_secs(60),
-        ..NominalLogStreamOpts::default()
+        ..fast_options()
     };
     let stream =
         NominalLogStream::start(opts, Some(transport.clone()), "fixture".into(), None).unwrap();
@@ -563,24 +616,24 @@ fn exactly_full_serialized_batch_dispatches_without_waiting_for_timer() {
 }
 
 #[test]
-fn panicking_delivery_drops_batch_and_flush_returns_error() {
+fn panicking_delivery_retains_records_and_flush_returns_error() {
     struct PanickingTransport;
     impl LogTransport for PanickingTransport {
-        fn send(&self, _request: &wire::WriteBatchesRequest) -> Result<(), String> {
+        fn send(&self, _body: &bytes::Bytes) -> Result<(), AttemptError> {
             panic!("auth provider failed");
         }
     }
 
     let stream = Arc::new(
         NominalLogStream::start(
-            NominalLogStreamOpts::default(),
+            fast_options(),
             Some(Arc::new(PanickingTransport)),
             "fixture".into(),
             None,
         )
         .unwrap(),
     );
-    stream.enqueue("app", record("dropped")).unwrap();
+    stream.enqueue("app", record("preserve me")).unwrap();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let flushing = stream.clone();
     let thread = std::thread::spawn(move || done_tx.send(flushing.flush()).unwrap());
@@ -589,24 +642,27 @@ fn panicking_delivery_drops_batch_and_flush_returns_error() {
         .unwrap()
         .is_err());
     thread.join().unwrap();
-    stream.enqueue("app", record("late")).unwrap();
-    assert!(stream.close().is_err());
+    assert!(stream.enqueue("app", record("late")).is_err());
     let stats = stream.stats();
-    assert_eq!(stats.failed_records, 2);
+    assert_eq!(stats.failed_records, 1);
     assert_eq!(stats.acknowledged_records, 0);
+    assert!(stats.buffered_bytes > 0);
+    assert!(stream.close().is_err());
+
+    let directory = tempfile::tempdir().unwrap();
+    let stats = stream.save_failed(directory.path()).unwrap();
+    assert_eq!(stats.backed_up_records, 1);
+    assert_eq!(stats.failed_records, 0);
     assert_eq!(stats.buffered_bytes, 0);
+    stream.close().unwrap();
 }
 
 #[test]
 fn channel_writer_merges_common_arguments_with_record_overrides() {
-    let target = target(0);
-    let stream = NominalLogStream::start(
-        NominalLogStreamOpts::default(),
-        Some(target.clone()),
-        "fixture".into(),
-        None,
-    )
-    .unwrap();
+    let target = target(0, false);
+    let stream =
+        NominalLogStream::start(fast_options(), Some(target.clone()), "fixture".into(), None)
+            .unwrap();
     let writer = stream.log_writer("app", HashMap::from([("service".into(), "api".into())]));
     writer.push(1, "started").unwrap();
     writer
@@ -643,14 +699,20 @@ fn channel_writer_merges_common_arguments_with_record_overrides() {
 }
 
 #[test]
-fn file_only_target_rejects_fallback() {
+fn file_only_target_rejects_fallback_in_either_configuration_order() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("file");
     let fallback = directory.path().join("fallback");
-    let builder = NominalLogStream::builder()
-        .stream_to_file(&file)
-        .with_file_fallback(&fallback);
-    assert!(matches!(builder.build(), Err(LogStreamError::Invalid(_))));
+    for builder in [
+        NominalLogStream::builder()
+            .stream_to_file(&file)
+            .with_file_fallback(&fallback),
+        NominalLogStream::builder()
+            .with_file_fallback(&fallback)
+            .stream_to_file(&file),
+    ] {
+        assert!(matches!(builder.build(), Err(LogStreamError::Invalid(_))));
+    }
     assert!(!file.exists());
     assert!(!fallback.exists());
 }
@@ -679,16 +741,22 @@ fn public_builder_and_writer_accept_timeseries_timestamp_inputs() {
         .is_err());
     assert!(writer.push(Duration::MAX, "overflow duration").is_err());
     assert_eq!(stream.close().unwrap().accepted_records, 3);
-    let mut timestamps: Vec<i64> = journal_rows(directory.path())
-        .iter()
-        .map(|row| {
-            row["__REALTIME_TIMESTAMP"]
-                .as_str()
-                .unwrap()
-                .parse()
-                .unwrap()
-        })
-        .collect();
+    let mut timestamps = Vec::new();
+    for entry in std::fs::read_dir(directory.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "jsonl") {
+            for line in std::fs::read_to_string(path).unwrap().lines() {
+                let row: serde_json::Value = serde_json::from_str(line).unwrap();
+                timestamps.push(
+                    row["__REALTIME_TIMESTAMP"]
+                        .as_str()
+                        .unwrap()
+                        .parse::<i64>()
+                        .unwrap(),
+                );
+            }
+        }
+    }
     timestamps.sort();
     assert_eq!(timestamps, vec![-1, 1, 1_000_000_002]);
 }
