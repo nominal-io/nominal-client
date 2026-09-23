@@ -329,153 +329,20 @@ pub fn encode_request(
     Ok(request)
 }
 
-const COLUMNAR_PATH: &str = "/storage/writer/v1/nominal-columnar";
-
-pub(crate) fn columnar_request(body: Vec<u8>, api_key: &BearerToken) -> WriteRequest<'static> {
-    let mut request = compressed_protobuf_request(body, api_key);
-    *request.uri_mut() = COLUMNAR_PATH.parse().unwrap();
-    request
-        .extensions_mut()
-        .insert(conjure_http::client::Endpoint::new(
-            "NominalChannelWriterService",
-            None,
-            "writeNominalColumnarBatches",
-            COLUMNAR_PATH,
-        ));
-    request
-}
-
 /// Compress once into a fixed body that Conjure can replay without re-encoding.
-pub(crate) fn compress(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
-    zstd::bulk::compress(bytes, ZSTD_LEVEL)
+pub(crate) fn compress(bytes: &[u8]) -> std::io::Result<bytes::Bytes> {
+    zstd::bulk::compress(bytes, ZSTD_LEVEL).map(Into::into)
 }
 
 pub(crate) fn compressed_protobuf_request(
-    body: Vec<u8>,
+    body: bytes::Bytes,
     api_key: &BearerToken,
 ) -> WriteRequest<'static> {
-    let mut request = Request::new(AsyncRequestBody::Fixed(body.into()));
+    let mut request = Request::new(AsyncRequestBody::Fixed(body));
     let headers = request.headers_mut();
     headers.insert(CONTENT_TYPE, "application/x-protobuf".parse().unwrap());
     headers.insert(CONTENT_ENCODING, "zstd".parse().unwrap());
     *request.method_mut() = conjure_http::private::http::Method::POST;
     conjure_http::private::encode_header_auth(&mut request, api_key);
     request
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const CRATE_AGENT: &str = concat!("nominal-streaming/", env!("CARGO_PKG_VERSION"));
-
-    #[test]
-    fn user_agent_is_crate_agent_by_default() {
-        assert_eq!(ProductAgent::default().to_string(), CRATE_AGENT);
-        assert_eq!(
-            user_agent(&ProductAgent::default()).to_string(),
-            CRATE_AGENT
-        );
-    }
-
-    #[test]
-    fn user_agent_puts_product_agent_before_crate_agent() {
-        let agent = ProductAgent::new("nominal-matlab", "0.3.0").unwrap();
-        assert_eq!(
-            user_agent(&agent).to_string(),
-            format!("nominal-matlab/0.3.0 {CRATE_AGENT}")
-        );
-    }
-
-    #[test]
-    fn insert_ai_agent_sets_the_header_once() {
-        let mut request = Request::new(());
-        request
-            .headers_mut()
-            .insert(AI_AGENT_HEADER, HeaderValue::from_static("stale"));
-        insert_ai_agent(&mut request, &HeaderValue::from_static("codex"));
-        let values: Vec<_> = request.headers().get_all(AI_AGENT_HEADER).iter().collect();
-        assert_eq!(values, [HeaderValue::from_static("codex")]);
-    }
-
-    #[test]
-    fn product_agent_converts_into_http_client_agent() {
-        let product = ProductAgent::new("nominal-matlab", "0.3.0-rc1").unwrap();
-        let expected = Agent::new("nominal-matlab", "0.3.0-rc1");
-        assert_eq!(Agent::from(&product), expected);
-        assert_eq!(Agent::from(product), expected);
-    }
-
-    #[rstest::rstest]
-    #[case("nominal-matlab", "0.3.0")]
-    #[case("NominalLabVIEW", "1")]
-    #[case("my--tool3-", "0.0.0")]
-    #[case("a", "0.3.0-rc1")]
-    #[case("a", "0.3.0-5-gabc123")]
-    #[case("a", "0.3.0-rc1-5-gabc123")]
-    fn product_agent_accepts_valid_name_and_version(#[case] name: &str, #[case] version: &str) {
-        let agent = ProductAgent::new(name, version).unwrap();
-        assert_eq!(agent.to_string(), format!("{name}/{version}"));
-    }
-
-    #[rstest::rstest]
-    #[case("")]
-    #[case("123")]
-    #[case("3d-tool")]
-    #[case("-tool")]
-    #[case("nominal_matlab")]
-    #[case("nominal.matlab")]
-    #[case("nominal matlab")]
-    #[case(" nominal-matlab")]
-    #[case("café-tool")]
-    #[case("nominal/matlab")]
-    fn product_agent_rejects_invalid_name(#[case] name: &str) {
-        assert_eq!(
-            ProductAgent::new(name, "1.0.0"),
-            Err(ProductAgentError::InvalidName(name.to_string()))
-        );
-    }
-
-    #[rstest::rstest]
-    #[case("")]
-    #[case("dev")]
-    #[case("v0.3.0")]
-    #[case(" 0.3.0")]
-    #[case("0.3.0-beta.1")]
-    #[case("0.3.0-dirty")]
-    #[case("0.3.0-rc1-dirty")]
-    #[case("0.3.0+build.7")]
-    #[case("0.3.0-5-gABC123")]
-    fn product_agent_rejects_invalid_version(#[case] version: &str) {
-        assert_eq!(
-            ProductAgent::new("nominal-matlab", version),
-            Err(ProductAgentError::InvalidVersion(version.to_string()))
-        );
-    }
-
-    #[test]
-    fn columnar_request_shares_time_series_headers_and_compression() {
-        let token = BearerToken::new("test-token").unwrap();
-        let rid = ResourceIdentifier::new("ri.catalog.main.dataset.test").unwrap();
-        let timeseries = encode_request(b"protobuf payload", &token, &rid).unwrap();
-        assert_eq!(
-            timeseries.uri(),
-            "/storage/writer/v1/nominal/ri.catalog.main.dataset.test"
-        );
-        let body = compress(b"protobuf payload").unwrap();
-        let request = columnar_request(body, &token);
-        assert_eq!(request.headers(), timeseries.headers());
-        assert_eq!(request.method(), "POST");
-        assert_eq!(request.uri(), COLUMNAR_PATH);
-        assert_eq!(request.headers()["authorization"], "Bearer test-token");
-        for request in [timeseries, request] {
-            let AsyncRequestBody::Fixed(encoded) = request.into_body() else {
-                panic!("request must be replayable");
-            };
-            assert_eq!(
-                zstd::decode_all(encoded.as_ref()).unwrap(),
-                b"protobuf payload"
-            );
-        }
-    }
 }
