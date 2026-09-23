@@ -557,3 +557,21 @@ mod options_tests {
         .is_err());
     }
 }
+
+/// Compress once into a fixed body that Conjure can replay without re-encoding.
+pub(crate) fn compress(bytes: &[u8]) -> std::io::Result<bytes::Bytes> {
+    zstd::bulk::compress(bytes, ZSTD_LEVEL).map(Into::into)
+}
+
+pub(crate) fn compressed_protobuf_request(
+    body: bytes::Bytes,
+    api_key: &BearerToken,
+) -> WriteRequest<'static> {
+    let mut request = Request::new(AsyncRequestBody::Fixed(body));
+    let headers = request.headers_mut();
+    headers.insert(CONTENT_TYPE, "application/x-protobuf".parse().unwrap());
+    headers.insert(CONTENT_ENCODING, "zstd".parse().unwrap());
+    *request.method_mut() = conjure_http::private::http::Method::POST;
+    conjure_http::private::encode_header_auth(&mut request, api_key);
+    request
+}
