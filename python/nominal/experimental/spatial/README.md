@@ -1,149 +1,146 @@
-# Nominal Spatials
+# Spatial data
 
-Spatials hold 3D data — today, point clouds — and line them up against the rest of a run or asset on a
-timeline. This package is experimental: the shape of the API is still moving, so it lives outside
-`nominal.core` and nothing here is covered by the stability guarantees the core namespace carries.
+Upload 3D point clouds and align them with a run or asset on a timeline.
 
-## Creating a spatial and adding a point cloud
+A spatial holds 3D data. Create one empty with {py:func}`~nominal.experimental.spatial.create_point_cloud_spatial`, then fill it from
+a CSV with {py:meth}`~nominal.experimental.spatial.Spatial.add_point_cloud_csv`.
 
-A spatial is created empty and then filled. Creating it reserves the model that will hold the data;
-adding a CSV uploads the file and submits it to the import pipeline.
+This package is experimental. It lives outside `nominal.core` and is not covered by the stability
+guarantees of the core namespace.
+
+## CSV format
+
+- `x`, `y`, `z` columns are required and are matched case-insensitively. Every other column becomes
+  an attribute.
+- Column names given as `rgb_column` and `timestamp_column` are matched exactly.
+- Quoted fields are rejected anywhere in the file, including the header. Rows are split on raw
+  commas, so a quoted field shifts the position of every column after it. Every row is checked.
+- Coordinates must be in a single cartesian frame. Latitude and longitude in `x`/`y` render as a
+  near-flat sheet; project to a local metric frame and carry lat/lon as attribute columns.
+
+## Column types
+
+A column's type determines its reductions, and an attribute can drive colour or filtering only
+through its reductions.
+
+| Type | Assigned when | Reductions | Ramp colour | Range filter |
+| --- | --- | --- | --- | --- |
+| `real` | every sampled value is numeric | Min, Max, Mean | yes | yes |
+| `int` | requested with `column_types` | Min, Max | yes | yes |
+| `string` | any sampled value is non-numeric | none | no | no |
+| colour | named with `rgb_column` | Mean | is the colour | no |
+
+Types are inferred from the first 1000 data rows. `int` is never inferred, because an int-typed
+attribute truncates every float in the column; request it with `column_types={"ring": "int"}`. A
+column with no values in the sample is typed `string`.
+
+Attribute order follows the type walk -- real, then int, then string, then colour -- not the order of
+the columns in the header.
+
+## Choosing attributes
+
+A cloud renders in a single flat colour unless it carries at least one attribute that can drive
+colour: a `real` or `int` column whose values vary, or a colour column.
+
+Suitable attributes include intensity, reflectivity, range, return number, ring or laser id typed as
+`int`, radial velocity, per-point time, and semantic class encoded as an integer rather than a text
+label. A `string` column cannot colour or filter. A column holding one value across the whole scan
+colours uniformly; bucket or normalise a value with an extreme distribution before uploading it.
+
+## Colour
+
+`rgb_column` names one column whose cells are exactly six hexadecimal digits, `rrggbb`, with no
+leading `#`. Cells in any other form are not readable as colour and render black. Three separate
+0-255 columns cannot drive colour.
+
+## Per-point time
+
+Naming a time column records the cloud's extent on the spatial, which is what lets a workbook's
+playhead drive it. Without it the whole cloud renders at once.
 
 ```py
+from datetime import datetime, timezone
+from nominal.ts import Relative
+
+job = spatial.add_point_cloud_csv(
+    "scan.csv",
+    timestamp_column="t_s",
+    timestamp_type=Relative("seconds", start=datetime(2026, 3, 4, 9, 30, tzinfo=timezone.utc)),
+)
+```
+
+`timestamp_column` and `timestamp_type` must be given together.
+
+`timestamp_type` must be `Relative`. Filtering runs on the GPU in f32, where the spacing between
+representable values at epoch magnitude exceeds two minutes, so absolute timestamps cannot be used.
+The unit must be `nanoseconds`, `microseconds`, `milliseconds` or `seconds`.
+
+`Relative.start` is the instant at which the column reads zero, not the instant of its first value.
+A column running 9..180 begins nine seconds after its start.
+
+## Example
+
+```py
+from datetime import timedelta
+
 from nominal.core import NominalClient
-from nominal.experimental.spatial import PointCloudMetadata, ScanPattern, create_point_cloud_spatial
+from nominal.experimental.spatial import (
+    PointCloudMetadata,
+    ScanPattern,
+    add_spatial_to_asset,
+    create_point_cloud_spatial,
+)
 
 client = NominalClient.from_profile("my-profile")
+asset = client.create_asset("downtown-survey")
 
 spatial = create_point_cloud_spatial(
     client,
     "downtown-scan",
     metadata=PointCloudMetadata(
-        sensor_model="Ouster OS1-128",
+        sensor_model="OS1-128",
         coordinate_system="ENU",
         resolution_mm=10.0,
         scan_pattern=ScanPattern.ROTATING,
     ),
 )
 
-job = spatial.add_point_cloud_csv("scan.csv")
-```
-
-The CSV needs `x`, `y`, `z` columns (matched case-insensitively). Every other column becomes an
-attribute you can colour or filter by in a workbook's 3D panel.
-
-The import runs asynchronously, so `add_point_cloud_csv` returns as soon as the ingest is *accepted*.
-Poll the job to wait for it:
-
-```py
-import time
-
-from nominal.core.ingestion_job import IngestionJobStatus
-
-while job.status not in (IngestionJobStatus.COMPLETED, IngestionJobStatus.FAILED):
-    time.sleep(2)
-    job = job.refresh()
-```
-
-`status` is the only signal the job carries. A point-cloud import writes into the spatial's own model
-rather than the catalog, so `job.dataset_rid`, `job.produced_file_count` and `job.dataset_files()` stay
-empty — an empty `as_files_ingested()` means there is no catalog entry, not that there are no points.
-
-## Column types
-
-Columns are classified by sampling the first ~1000 data rows. Anything numeric becomes a `real`
-attribute; anything else becomes `string`.
-
-`int` is never inferred, deliberately. A sample that looks integral is no evidence the rest of the
-column is, and an integer-typed attribute silently truncates every float the importer reads into it
-— for the whole file. Ask for it explicitly when you know a column holds integers:
-
-```py
-job = spatial.add_point_cloud_csv("scan.csv", column_types={"ring": "int", "gear": "int"})
-```
-
-Quoted CSVs are rejected rather than parsed. The importer splits rows on raw commas with no quote
-handling, so honouring quotes here would compute column indices it never reads, shifting every
-attribute after the quoted field. Every row is checked, not just the sampled ones.
-
-## Per-point colour
-
-Colour comes from **one** column holding a six-character hex string — `rrggbb`, no leading `#`:
-
-```py
 job = spatial.add_point_cloud_csv("scan.csv", rgb_column="color")
+
+## Blocks until the import finishes, raises if it failed, and times out rather than hanging. An empty
+## result means no catalog entry was produced, not that no points were ingested.
+list(job.as_files_ingested(timeout=timedelta(minutes=30)))
+
+add_spatial_to_asset(asset, "point_cloud", spatial)
 ```
 
-Three separate 0–255 columns will not work. The importer reads the cell as three 2-character hex
-slices and skips it entirely unless it is exactly six characters, so every point ends up black
-without an error.
+Use the same data scope name for the same kind of spatial across assets. Checklists and templates
+address data by scope name.
 
-## Point clouds captured over time
+## Troubleshooting
 
-A cloud built or captured over time can be driven from a workbook's playhead, but only if the spatial
-knows where its data sits on the wall clock. Name the column holding per-point time and say how to
-read it:
+| Symptom | Cause | Resolution |
+| --- | --- | --- |
+| Every point is black | colour cells are not six hex digits | use one `rrggbb` column, no `#` |
+| Cloud renders in one flat colour | attribute has no reductions, or does not vary | add a varying `real`/`int` column |
+| Cloud renders as a flat sheet | latitude/longitude used as `x`/`y` | project to a local metric frame |
+| Whole cloud renders at once | ingested without a time column | re-ingest into a new spatial |
+| Job does not finish | poll loop ends only on completed or failed | use `job.as_files_ingested(timeout=...)` |
+| Points are duplicated | an ingest was retried | create a new spatial |
+| Playhead sweeps the wrong range | `Relative.start` given the first value | pass the instant it reads zero |
+| Properties missing after an update | `update(properties=...)` replaces the map | read, merge, then write |
+| Spatial visible to the whole workspace | no `markings` set at creation | recreate with `markings=[...]` |
+| `list_data_scopes()` omits the spatial | it returns only core scope kinds | use {py:func}`~nominal.experimental.spatial.list_spatials_in_asset` |
 
-```py
-from datetime import UTC, datetime
-from nominal.ts import Relative
+## Limitations
 
-job = spatial.add_point_cloud_csv(
-    "scan.csv",
-    timestamp_column="t_s",
-    timestamp_type=Relative("seconds", start=datetime(2026, 3, 4, 9, 30, tzinfo=UTC)),
-)
-```
-
-Only `Relative` is accepted: per-point time has to be an offset from a start instant. Filtering happens
-on the GPU in f32, where the spacing between representable values at epoch magnitude is over two
-minutes — absolute timestamps cannot survive it.
-
-The unit must be one of `nanoseconds`, `microseconds`, `milliseconds` or `seconds`. The 3D panel
-re-reads the raw column values in a unit chosen at view time and offers only those four, so a coarser
-or finer one is rejected rather than converted into a range nothing can line up against the values.
-
-`timestamp_column` and `timestamp_type` go together; passing one without the other is an error. Reading
-the column costs one extra pass over the file, so it is only read when you name it. Without it, the
-panel has no way to map playhead position onto per-point time and renders the whole cloud at once.
-
-## Attaching to runs and assets
-
-`Asset` and `Run` do not know about spatials — the type is experimental — so these are functions taking
-the resource rather than methods on it:
-
-```py
-from nominal.experimental.spatial import (
-    add_spatial_to_asset,
-    get_spatial_from_asset,
-    list_spatials_in_asset,
-)
-
-add_spatial_to_asset(asset, "cloud", spatial)
-
-same = get_spatial_from_asset(asset, "cloud")
-for data_scope_name, attached in list_spatials_in_asset(asset):
-    print(data_scope_name, attached.rid)
-```
-
-`add_spatial_to_run`, `get_spatial_from_run` and `list_spatials_in_run` are the same three for a run,
-keyed by ref name instead of data scope name.
-
-Note that `Asset.list_data_scopes()` does **not** include spatials: its return type covers only the
-scope kinds core knows about. Use `list_spatials_in_asset` alongside it.
-
-## Reading and updating
-
-```py
-from nominal.experimental.spatial import get_spatial
-
-spatial = get_spatial(client, "ri.scout.my-stack.spatial.<uuid>")
-
-spatial.update(name="renamed-scan", labels=["lidar"], properties={"site": "downtown"})
-
-spatial.archive()    # hides it from search; reversible
-spatial.unarchive()
-```
-
-`update` replaces only the fields you pass and leaves the rest untouched. Archiving is a
-search-visibility flag rather than a write lock — an archived spatial still accepts an ingest.
+- Point clouds are ingested from CSV only.
+- An ingest is additive and cannot be undone. Retrying after a partial failure duplicates every
+  point rather than resuming it.
+- Points cannot be replaced or removed once ingested.
+- The time range cannot be set or corrected after an ingest. If recording it fails, the failure is
+  logged and the range is left unset.
+- `markings` can only be set when the spatial is created.
+- `PointCloudMetadata.coordinate_system` is a free-form label. It is not validated, and no
+  transform is applied to the points.
+- Removing a spatial from an asset requires its rid, passed to `Asset.remove_data_scopes`.
