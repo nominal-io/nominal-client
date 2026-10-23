@@ -77,13 +77,10 @@ check-format-notebooks:
 fix-format-notebooks:
     uv run --group docs jupytext --from myst --pipe-fmt ipynb --pipe "ruff format --line-length 85 --stdin-filename python/docs/src/examples/notebook.ipynb -" $(grep -l '^kernelspec:' python/docs/src/examples/*.md)
 
-# open the docs notebooks in JupyterLab; open one with Open With → Jupytext Notebook
-# `--with jupyterlab` runs Jupyter from a separate environment, which doesn't see the Jupytext extensions installed in
-# .venv, so the Jupyter paths point there too.
+# Open the docs example notebooks in JupyterLab with the MyST notebook viewer.
 notebook *args:
-    JUPYTER_PATH="{{ justfile_directory() }}/.venv/share/jupyter" \
-    JUPYTER_CONFIG_PATH="{{ justfile_directory() }}/.venv/etc/jupyter" \
-        uv run --all-packages --all-extras --group docs --with jupyterlab jupyter lab python/docs/src/examples "$@"
+    uv run --all-packages --all-extras --group docs --group notebook \
+        jupyter lab python/docs/src/examples --LabApp.app_settings_dir="{{ justfile_directory() }}/python/docs/.jupyterlab" "$@"
 
 # run all tests and checks, except e2e tests
 verify: install test check
