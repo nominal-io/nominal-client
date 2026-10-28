@@ -39,6 +39,7 @@ from nominal.protos.datareview.v2 import data_review_pb2_grpc
 from nominal.protos.event.v2 import event_pb2_grpc
 from nominal.protos.file_store.v1 import drives_pb2_grpc, files_pb2_grpc
 from nominal.protos.ingest.v2 import containerized_extractor_pb2_grpc, ingest_service_pb2_grpc
+from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2_grpc
 from nominal.protos.integrations.v1 import integrations_pb2_grpc
 from nominal.protos.nova.v1 import app_pb2_grpc, app_version_pb2_grpc
 from nominal.protos.registry.v2 import registry_pb2_grpc
@@ -162,6 +163,7 @@ class ClientsBunch:
     api_keys: api_keys_pb2_grpc.ApiKeyServiceStub
     upload: uploads_pb2_grpc.UploadServiceStub
     app_version: app_version_pb2_grpc.AppVersionServiceStub
+    grpc_ingest_jobs: ingest_jobs_pb2_grpc.IngestJobServiceStub
     assets: asset_pb2_grpc.AssetServiceStub
     attachment: attachments_pb2_grpc.AttachmentServiceStub
     channel_metadata: channel_metadata_pb2_grpc.ChannelMetadataServiceStub
@@ -354,6 +356,7 @@ class ClientsBunch:
             api_keys=grpc_factory(api_keys_pb2_grpc.ApiKeyServiceStub),
             upload=grpc_factory(uploads_pb2_grpc.UploadServiceStub),
             app_version=grpc_factory(app_version_pb2_grpc.AppVersionServiceStub),
+            grpc_ingest_jobs=grpc_factory(ingest_jobs_pb2_grpc.IngestJobServiceStub),
             assets=grpc_factory(asset_pb2_grpc.AssetServiceStub),
             attachment=grpc_factory(attachments_pb2_grpc.AttachmentServiceStub),
             channel_metadata=grpc_factory(channel_metadata_pb2_grpc.ChannelMetadataServiceStub),
