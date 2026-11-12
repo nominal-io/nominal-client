@@ -320,8 +320,9 @@ class ClientsBunch:
         *,
         header_provider: HeaderProvider | None = None,
         grpc_channel_factory: GrpcChannelFactory | None = None,
+        allow_insecure_http: bool = False,
     ) -> Self:
-        validate_api_base_url(base_url)
+        validate_api_base_url(base_url, allow_insecure_http=allow_insecure_http)
         grpc_channel_factory = grpc_channel_factory or create_grpc_channel
         app_base_url = api_base_url_to_app_base_url(base_url)
 
@@ -348,6 +349,7 @@ class ClientsBunch:
                 ("nominal.skills.v1.SkillsService", "CreateSkill"),
                 ("nominal.skills.v1.SkillsService", "UpdateSkill"),
             ),
+            allow_insecure_http=allow_insecure_http,
         )
 
         def grpc_factory(stub_class: GRPCStub[TStub]) -> TStub:
