@@ -197,13 +197,27 @@ impl TryFrom<proto::FileRevision> for FileRevision {
     type Error = crate::Error;
 
     fn try_from(revision: proto::FileRevision) -> Result<Self> {
+        let Some(proto::file_revision_ref::Reference::Managed(revision_ref)) =
+            revision.r#ref.and_then(|r| r.reference)
+        else {
+            return Err(crate::Error::UnexpectedResponse {
+                field: "FileRevision.ref.managed",
+            });
+        };
+        let Some(proto::logical_file_identity::Identity::Managed(identity)) =
+            revision.identity.and_then(|i| i.identity)
+        else {
+            return Err(crate::Error::UnexpectedResponse {
+                field: "FileRevision.identity.managed",
+            });
+        };
         let path = revision.path.required("FileRevision.path")?.path;
         // Older servers send the creation attribution at wire field 5, now named observed.
         #[allow(deprecated)]
         let (created_at, created_by) = attribution_parts(revision.created.or(revision.observed));
         Ok(Self {
-            file_revision_rid: revision.file_revision_rid,
-            file_rid: revision.file_rid,
+            file_revision_rid: revision_ref.file_revision_rid,
+            file_rid: identity.file_rid,
             path,
             size_bytes: revision.size_bytes,
             created_at,
@@ -562,12 +576,11 @@ mod tests {
     #[allow(deprecated)]
     fn revision_attribution_on_both_wire_formats() {
         let mut msg = proto::FileRevision {
-            path: Some(proto::LogicalPath::default()),
             observed: Some(proto::Attribution {
                 user_rid: "ri.user.1".into(),
                 ..Default::default()
             }),
-            ..Default::default()
+            ..managed_revision()
         };
         let revision = FileRevision::try_from(msg.clone()).unwrap();
         assert_eq!(revision.created_by(), Some("ri.user.1"));
@@ -654,5 +667,52 @@ mod tests {
         };
         assert_eq!(file.path(), "telemetry/flight.csv");
         assert_eq!(file.managed_file_rid(), None);
+    }
+
+    fn managed_revision() -> proto::FileRevision {
+        proto::FileRevision {
+            r#ref: Some(proto::FileRevisionRef {
+                reference: Some(proto::file_revision_ref::Reference::Managed(
+                    proto::ManagedFileRevisionRef {
+                        file_revision_rid: "ri.file-revision.1".to_string(),
+                    },
+                )),
+            }),
+            identity: Some(proto::LogicalFileIdentity {
+                identity: Some(proto::logical_file_identity::Identity::Managed(
+                    proto::ManagedFileIdentity {
+                        file_rid: "ri.file.1".to_string(),
+                    },
+                )),
+            }),
+            path: Some(proto::LogicalPath {
+                path: "a/b.csv".to_string(),
+            }),
+            size_bytes: 7,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn file_revision_reads_ref_and_identity() {
+        let revision = FileRevision::try_from(managed_revision()).unwrap();
+        assert_eq!(revision.file_revision_rid(), "ri.file-revision.1");
+        assert_eq!(revision.file_rid(), "ri.file.1");
+        assert_eq!(revision.path(), "a/b.csv");
+        assert_eq!(revision.size_bytes(), 7);
+    }
+
+    #[test]
+    fn file_revision_requires_managed_ref() {
+        let revision = proto::FileRevision {
+            r#ref: None,
+            ..managed_revision()
+        };
+        assert!(matches!(
+            FileRevision::try_from(revision),
+            Err(crate::Error::UnexpectedResponse {
+                field: "FileRevision.ref.managed"
+            })
+        ));
     }
 }
