@@ -6,7 +6,9 @@ use conjure_object::BearerToken;
 use futures::Stream;
 use nominal_api::clients::scout::{AsyncRunService, AsyncRunServiceClient};
 use nominal_api::objects::api::rids::WorkspaceRid;
-use nominal_api::objects::api::{Label, PropertyName, PropertyValue, SetOperator};
+use nominal_api::objects::api::{
+    Label, PropertyName, PropertyValue as ApiPropertyValue, SetOperator,
+};
 use nominal_api::objects::scout::rids::api::AssetRid;
 use nominal_api::objects::scout::rids::api::{LabelsFilter, PropertiesFilter};
 use nominal_api::objects::scout::run::api::{
@@ -20,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::core::{
     datasource::DataSource,
     datetime::{NominalDateTime, api_timestamp_to_utc_or_panic},
+    properties::{PropertyValue, collect_properties, properties_from_api, typed_properties_to_api},
     rid::{parse_rid, rid_to_string},
     utils::paginate_stream,
 };
@@ -35,7 +38,7 @@ pub struct Run {
     rid: String,
     name: String,
     description: String,
-    properties: HashMap<String, String>,
+    properties: HashMap<String, PropertyValue>,
     labels: Vec<String>,
     start: DateTime<Utc>,
     end: Option<DateTime<Utc>>,
@@ -59,7 +62,7 @@ impl Run {
         &self.description
     }
 
-    pub fn properties(&self) -> &HashMap<String, String> {
+    pub fn properties(&self) -> &HashMap<String, PropertyValue> {
         &self.properties
     }
 
@@ -115,12 +118,7 @@ impl Run {
             rid: rid_to_string(run.rid()),
             name: run.title().to_string(),
             description: run.description().to_string(),
-            #[allow(deprecated)]
-            properties: run
-                .properties()
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
+            properties: properties_from_api(run.typed_properties()),
             labels: run.labels().iter().map(|l| l.to_string()).collect(),
             start: api_timestamp_to_utc_or_panic(run.start_time()),
             end: run.end_time().map(api_timestamp_to_utc_or_panic),
@@ -137,7 +135,7 @@ impl Run {
 pub struct RunUpdate {
     name: Option<String>,
     description: Option<String>,
-    properties: Option<HashMap<String, String>>,
+    properties: Option<HashMap<String, PropertyValue>>,
     labels: Option<Vec<String>>,
     start: Option<DateTime<Utc>>,
     end: Option<DateTime<Utc>>,
@@ -166,14 +164,9 @@ impl RunUpdate {
     where
         I: IntoIterator<Item = (K, V)>,
         K: Into<String>,
-        V: Into<String>,
+        V: Into<PropertyValue>,
     {
-        self.properties = Some(
-            value
-                .into_iter()
-                .map(|(k, v)| (k.into(), v.into()))
-                .collect(),
-        );
+        self.properties = Some(collect_properties(value));
         self
     }
 
@@ -217,11 +210,7 @@ impl RunUpdate {
             b = b.description(d);
         }
         if let Some(p) = properties {
-            let props = p
-                .into_iter()
-                .map(|(k, v)| (k.into(), v.into()))
-                .collect::<BTreeMap<_, _>>();
-            b = b.properties(props);
+            b = b.typed_properties(typed_properties_to_api(p));
         }
         if let Some(l) = labels {
             b = b.labels(l.into_iter().map(|s| s.into()).collect::<BTreeSet<_>>());
@@ -244,7 +233,7 @@ pub struct RunCreate {
     description: Option<String>,
     start: DateTime<Utc>,
     end: Option<DateTime<Utc>>,
-    properties: Option<HashMap<String, String>>,
+    properties: Option<HashMap<String, PropertyValue>>,
     labels: Option<Vec<String>>,
     assets: Option<Vec<String>>,
 }
@@ -280,14 +269,9 @@ impl RunCreate {
     where
         I: IntoIterator<Item = (K, V)>,
         K: Into<String>,
-        V: Into<String>,
+        V: Into<PropertyValue>,
     {
-        self.properties = Some(
-            value
-                .into_iter()
-                .map(|(k, v)| (k.into(), v.into()))
-                .collect(),
-        );
+        self.properties = Some(collect_properties(value));
         self
     }
 
@@ -337,11 +321,7 @@ impl RunCreate {
             b = b.end_time(Some(NominalDateTime::try_from(e)?.into()));
         }
         if let Some(p) = properties {
-            b = b.properties(
-                p.into_iter()
-                    .map(|(k, v)| (PropertyName(k), PropertyValue(v)))
-                    .collect::<BTreeMap<_, _>>(),
-            );
+            b = b.typed_properties(typed_properties_to_api(p));
         }
         if let Some(l) = labels {
             b = b.labels(l.into_iter().map(Label).collect::<BTreeSet<_>>());
@@ -458,7 +438,7 @@ impl RunQuery {
             Self::Property(k, v) => SearchQuery::Properties(
                 PropertiesFilter::builder()
                     .name(PropertyName(k))
-                    .extend_values([PropertyValue(v)])
+                    .extend_values([ApiPropertyValue(v)])
                     .build(),
             ),
             Self::RunNumber(n) => SearchQuery::RunNumber(
@@ -951,12 +931,11 @@ mod tests {
     // --- RunUpdate::into_request ---
 
     #[test]
-    #[allow(deprecated)]
     fn update_empty_request_has_no_optional_fields() {
         let req = RunUpdate::new().into_request().unwrap();
         assert!(req.title().is_none());
         assert!(req.description().is_none());
-        assert!(req.properties().is_none());
+        assert!(req.typed_properties().is_none());
         assert!(req.labels().is_none());
         assert!(req.start_time().is_none());
         assert!(req.end_time().is_none());
@@ -974,17 +953,18 @@ mod tests {
     }
 
     #[test]
-    #[allow(deprecated)]
     fn update_properties() {
         let req = RunUpdate::new()
             .properties([("k", "v")])
             .into_request()
             .unwrap();
-        let props = req.properties().expect("properties should be set");
+        let props = req.typed_properties().expect("properties should be set");
         assert_eq!(props.len(), 1);
         assert_eq!(
             props.get(&nominal_api::objects::api::PropertyName("k".into())),
-            Some(&nominal_api::objects::api::PropertyValue("v".into()))
+            Some(&nominal_api::objects::api::TypedPropertyValue::StringValue(
+                nominal_api::objects::api::PropertyValue("v".into())
+            ))
         );
     }
 
@@ -1018,14 +998,28 @@ mod tests {
     // --- RunCreate::into_request ---
 
     #[test]
-    #[allow(deprecated)]
+    fn create_sends_numeric_properties() {
+        let start = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
+        let req = RunCreate::new("my-run", start)
+            .properties([("mass_kg", PropertyValue::from(12.5))])
+            .into_request(None)
+            .unwrap();
+
+        assert_eq!(
+            req.typed_properties()
+                .get(&nominal_api::objects::api::PropertyName("mass_kg".into())),
+            Some(&nominal_api::objects::api::TypedPropertyValue::NumericValue(12.5))
+        );
+    }
+
+    #[test]
     fn create_minimal_request() {
         let start = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
         let req = RunCreate::new("my-run", start).into_request(None).unwrap();
         assert_eq!(req.title(), "my-run");
         assert_eq!(req.description(), "");
         assert!(req.end_time().is_none());
-        assert!(req.properties().is_empty());
+        assert!(req.typed_properties().is_empty());
         assert!(req.labels().is_empty());
         assert!(req.assets().is_empty());
         assert!(req.workspace().is_none());
@@ -1036,7 +1030,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(deprecated)]
     fn create_full_request() {
         let start = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
         let end = Utc.timestamp_opt(1_700_003_600, 0).single().unwrap();
@@ -1052,7 +1045,7 @@ mod tests {
         assert_eq!(req.description(), "desc");
         // labels deduplicated by BTreeSet
         assert_eq!(req.labels().len(), 2);
-        assert_eq!(req.properties().len(), 1);
+        assert_eq!(req.typed_properties().len(), 1);
 
         use crate::core::datetime::api_timestamp_to_utc;
         assert_eq!(api_timestamp_to_utc(req.start_time()).unwrap(), start);
