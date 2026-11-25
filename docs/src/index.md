@@ -197,6 +197,7 @@ ref/experimental/compute
 ref/experimental/compute-as-code
 ref/experimental/derived_datasets
 ref/experimental/extractors
+ref/experimental/generative_apps
 ref/experimental/drives
 ref/experimental/ingest
 ref/experimental/migration
