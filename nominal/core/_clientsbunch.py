@@ -40,6 +40,7 @@ from nominal.protos.event.v2 import event_pb2_grpc
 from nominal.protos.file_store.v1 import drives_pb2_grpc, files_pb2_grpc
 from nominal.protos.ingest.v2 import containerized_extractor_pb2_grpc, ingest_service_pb2_grpc
 from nominal.protos.integrations.v1 import integrations_pb2_grpc
+from nominal.protos.nova.v1 import app_pb2_grpc, app_version_pb2_grpc
 from nominal.protos.registry.v2 import registry_pb2_grpc
 from nominal.protos.run.v1 import run_service_pb2_grpc
 from nominal.protos.sandbox.v1 import sandbox_workspace_pb2_grpc
@@ -168,6 +169,8 @@ class ClientsBunch:
     datareview: data_review_pb2_grpc.DataReviewServiceStub
     dataset_retention: dataset_retention_pb2_grpc.DatasetRetentionServiceStub
     event: event_pb2_grpc.EventServiceStub
+    generative_apps: app_pb2_grpc.NovaServiceStub
+    generative_app_versions: app_version_pb2_grpc.AppVersionServiceStub
     drive_files: files_pb2_grpc.FilesServiceStub
     drives: drives_pb2_grpc.DrivesServiceStub
     ingest_v2: ingest_service_pb2_grpc.IngestServiceStub
@@ -309,9 +312,11 @@ class ClientsBunch:
             user_agent=agent,
             auth_header=f"Bearer {token}",
             header_provider=header_provider,
-            # A replay can mask a committed write with a refusal and trigger incorrect skill-file cleanup.
+            # A replay can mask a committed write with a refusal, such as a taken app version tag, and trigger
+            # incorrect skill-file cleanup.
             no_retry_methods=(
                 ("nominal.file_store.v1.FilesService", "ApplyFileChanges"),
+                ("nominal.nova.v1.AppVersionService", "CreateAppVersion"),
                 ("nominal.skills.v1.SkillsService", "CreateSkill"),
                 ("nominal.skills.v1.SkillsService", "UpdateSkill"),
             ),
@@ -356,6 +361,8 @@ class ClientsBunch:
             datareview=grpc_factory(data_review_pb2_grpc.DataReviewServiceStub),
             dataset_retention=grpc_factory(dataset_retention_pb2_grpc.DatasetRetentionServiceStub),
             event=grpc_factory(event_pb2_grpc.EventServiceStub),
+            generative_apps=grpc_factory(app_pb2_grpc.NovaServiceStub),
+            generative_app_versions=grpc_factory(app_version_pb2_grpc.AppVersionServiceStub),
             drive_files=grpc_factory(files_pb2_grpc.FilesServiceStub),
             drives=grpc_factory(drives_pb2_grpc.DrivesServiceStub),
             ingest_v2=grpc_factory(ingest_service_pb2_grpc.IngestServiceStub),

@@ -11,6 +11,7 @@ These modules provide experimental client functionality. Their APIs may change b
 - {doc}`compute-as-code`
 - {doc}`derived_datasets`
 - {doc}`extractors`
+- {doc}`generative_apps`
 - {doc}`drives`
 - {doc}`ingest`
 - {doc}`migration`

@@ -13,6 +13,7 @@
    nominal.experimental.compute_as_code
    nominal.experimental.compute.dsl.exprs
    nominal.experimental.derived_datasets
+   nominal.experimental.generative_apps
    nominal.experimental.spatial
    nominal.experimental.drives
    nominal.experimental.ingest
