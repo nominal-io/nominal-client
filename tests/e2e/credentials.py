@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Callable
 from uuid import uuid4
 
 import pytest
@@ -11,8 +12,14 @@ from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.protos.authorization.apikeys.v1 import api_keys_pb2
 
 
-def with_temporary_api_key(client: NominalClient, request: pytest.FixtureRequest) -> NominalClient:
-    """Opt into a one-day key, registering revocation before any subsequent setup can fail."""
+def with_temporary_api_key(connect: Callable[[], NominalClient], request: pytest.FixtureRequest) -> NominalClient:
+    """Opt into a one-day key, registering revocation before any subsequent setup can fail.
+
+    ``connect`` builds a client on the configured credential. Revocation calls it again instead of reusing
+    the client that created the key: that client's connection sits idle for the whole session, and a call
+    on a connection idle that long can hang until the default deadline.
+    """
+    client = connect()
     if not request.config.getoption("temporary_api_key"):
         return client
 
@@ -25,7 +32,7 @@ def with_temporary_api_key(client: NominalClient, request: pytest.FixtureRequest
 
     def revoke_key() -> None:
         with translate_grpc_errors():
-            client._clients.api_keys.DeleteApiKey(api_keys_pb2.DeleteApiKeyRequest(api_key_rid=key.api_key.rid))
+            connect()._clients.api_keys.DeleteApiKey(api_keys_pb2.DeleteApiKeyRequest(api_key_rid=key.api_key.rid))
 
     request.addfinalizer(revoke_key)
 

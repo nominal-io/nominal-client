@@ -69,13 +69,13 @@ def client(pytestconfig, request: pytest.FixtureRequest) -> NominalClient:
     profile = pytestconfig.getoption("profile")
     if profile is not None:
         print(f"Using NominalClient.from_profile({profile!r})")
-        return with_temporary_api_key(NominalClient.from_profile(profile), request)
+        return with_temporary_api_key(lambda: NominalClient.from_profile(profile), request)
     auth_token = pytestconfig.getoption("auth_token")
     if auth_token is None:
         raise pytest.UsageError("Either --profile or --auth-token must be provided")
     base_url = pytestconfig.getoption("base_url")
     print(f"Using NominalClient.create(base_url={base_url!r})")
-    return with_temporary_api_key(NominalClient.create(base_url=base_url, token=auth_token), request)
+    return with_temporary_api_key(lambda: NominalClient.create(base_url=base_url, token=auth_token), request)
 
 
 @pytest.fixture

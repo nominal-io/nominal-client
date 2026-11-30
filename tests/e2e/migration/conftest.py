@@ -99,7 +99,7 @@ def source_client(pytestconfig, request: pytest.FixtureRequest) -> NominalClient
     profile = pytestconfig.getoption("source_profile")
     if profile is not None:
         print(f"Using source NominalClient.from_profile({profile!r})")
-        return with_temporary_api_key(NominalClient.from_profile(profile), request)
+        return with_temporary_api_key(lambda: NominalClient.from_profile(profile), request)
     auth_token = pytestconfig.getoption("source_auth_token")
     if auth_token is None:
         raise pytest.UsageError(
@@ -107,7 +107,7 @@ def source_client(pytestconfig, request: pytest.FixtureRequest) -> NominalClient
         )
     base_url = pytestconfig.getoption("source_base_url")
     print(f"Using source NominalClient.create(base_url={base_url!r})")
-    return with_temporary_api_key(NominalClient.create(base_url=base_url, token=auth_token), request)
+    return with_temporary_api_key(lambda: NominalClient.create(base_url=base_url, token=auth_token), request)
 
 
 @pytest.fixture(scope="session")
@@ -120,7 +120,7 @@ def dest_client(pytestconfig, request: pytest.FixtureRequest) -> NominalClient:
     profile = pytestconfig.getoption("dest_profile") or pytestconfig.getoption("profile")
     if profile is not None:
         print(f"Using dest NominalClient.from_profile({profile!r})")
-        return with_temporary_api_key(NominalClient.from_profile(profile), request)
+        return with_temporary_api_key(lambda: NominalClient.from_profile(profile), request)
     auth_token = pytestconfig.getoption("dest_auth_token") or pytestconfig.getoption("auth_token")
     if auth_token is None:
         raise pytest.UsageError(
@@ -128,7 +128,7 @@ def dest_client(pytestconfig, request: pytest.FixtureRequest) -> NominalClient:
         )
     base_url = pytestconfig.getoption("dest_base_url") or pytestconfig.getoption("base_url")
     print(f"Using dest NominalClient.create(base_url={base_url!r})")
-    return with_temporary_api_key(NominalClient.create(base_url=base_url, token=auth_token), request)
+    return with_temporary_api_key(lambda: NominalClient.create(base_url=base_url, token=auth_token), request)
 
 
 @pytest.fixture

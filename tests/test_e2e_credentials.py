@@ -35,7 +35,7 @@ def test_default_keeps_original_client(credential_setup) -> None:
     """Without opt-in, the helper preserves the original client and creates no credential."""
     parent, service, request, _ = credential_setup
     request.config.getoption.return_value = False
-    assert credentials.with_temporary_api_key(parent, request) is parent
+    assert credentials.with_temporary_api_key(lambda: parent, request) is parent
     service.CreateApiKey.assert_not_called()
     request.addfinalizer.assert_not_called()
 
@@ -43,7 +43,7 @@ def test_default_keeps_original_client(credential_setup) -> None:
 def test_temporary_client_preserves_configuration_and_revokes(credential_setup) -> None:
     """The child preserves connection settings and its one-day key is revoked with the parent credential."""
     parent, service, request, cleanup = credential_setup
-    child = credentials.with_temporary_api_key(parent, request)
+    child = credentials.with_temporary_api_key(lambda: parent, request)
     assert child._clients.auth_header == "Bearer child-key"
     assert child._clients.api_base_url == parent._clients.api_base_url
     assert child._clients.workspace_rid == parent._clients.workspace_rid
@@ -59,12 +59,23 @@ def test_temporary_client_preserves_configuration_and_revokes(credential_setup) 
     service.DeleteApiKey.assert_called_once_with(api_keys_pb2.DeleteApiKeyRequest(api_key_rid="key-rid"))
 
 
+def test_revocation_uses_a_newly_built_client(credential_setup) -> None:
+    """The key is revoked by a client built at teardown, not the one left idle since it created the key."""
+    parent, service, request, cleanup = credential_setup
+    teardown_service = MagicMock()
+    clients = iter([parent, replace(parent, _clients=replace(parent._clients, api_keys=teardown_service))])
+    credentials.with_temporary_api_key(lambda: next(clients), request)
+    cleanup.close()
+    service.DeleteApiKey.assert_not_called()
+    teardown_service.DeleteApiKey.assert_called_once_with(api_keys_pb2.DeleteApiKeyRequest(api_key_rid="key-rid"))
+
+
 def test_failed_client_setup_still_revokes(credential_setup, monkeypatch) -> None:
     """Construction failure after minting cannot bypass the already-registered revocation."""
     parent, service, request, cleanup = credential_setup
     monkeypatch.setattr(credentials.NominalClient, "from_token", MagicMock(side_effect=RuntimeError("setup failed")))
     with pytest.raises(RuntimeError, match="setup failed"):
-        credentials.with_temporary_api_key(parent, request)
+        credentials.with_temporary_api_key(lambda: parent, request)
     cleanup.close()
     service.DeleteApiKey.assert_called_once_with(api_keys_pb2.DeleteApiKeyRequest(api_key_rid="key-rid"))
 
@@ -74,14 +85,14 @@ def test_creation_failure_does_not_fall_back(credential_setup) -> None:
     parent, service, request, _ = credential_setup
     service.CreateApiKey.side_effect = RuntimeError("creation failed")
     with pytest.raises(RuntimeError, match="creation failed"):
-        credentials.with_temporary_api_key(parent, request)
+        credentials.with_temporary_api_key(lambda: parent, request)
     request.addfinalizer.assert_not_called()
 
 
 def test_credentials_are_not_printed(credential_setup, capsys) -> None:
     """Creating and revoking a credential produces no token-bearing console output."""
     parent, _, request, cleanup = credential_setup
-    child = credentials.with_temporary_api_key(parent, request)
+    child = credentials.with_temporary_api_key(lambda: parent, request)
     cleanup.close()
     captured = capsys.readouterr()
     assert captured.out == captured.err == ""
@@ -92,7 +103,7 @@ def test_workspace_override_keeps_temporary_credential(credential_setup) -> None
     """Changing a workspace pin keeps the active key instead of reloading a profile's parent credential."""
     parent, _, request, _ = credential_setup
     parent = replace(parent, _profile="original-profile")
-    child = credentials.with_temporary_api_key(parent, request)
+    child = credentials.with_temporary_api_key(lambda: parent, request)
     unpinned = _client_with_workspace_override(child, workspace_rid=None)
     assert unpinned._clients.workspace_rid is None
     assert unpinned._clients.auth_header == "Bearer child-key"
@@ -107,7 +118,7 @@ def test_creation_rpc_failure_is_translated(credential_setup, fake_rpc_error) ->
     error = fake_rpc_error(grpc.StatusCode.PERMISSION_DENIED)
     service.CreateApiKey.side_effect = error
     with pytest.raises(NominalPermissionDeniedError) as caught:
-        credentials.with_temporary_api_key(parent, request)
+        credentials.with_temporary_api_key(lambda: parent, request)
     request.addfinalizer.assert_not_called()
     assert caught.value.__cause__ is error
 
@@ -115,7 +126,7 @@ def test_creation_rpc_failure_is_translated(credential_setup, fake_rpc_error) ->
 def test_revocation_rpc_failure_is_translated(credential_setup, fake_rpc_error) -> None:
     """Cleanup reports an SDK error while retaining the original RPC failure."""
     parent, service, request, cleanup = credential_setup
-    credentials.with_temporary_api_key(parent, request)
+    credentials.with_temporary_api_key(lambda: parent, request)
     error = fake_rpc_error(grpc.StatusCode.PERMISSION_DENIED)
     service.DeleteApiKey.side_effect = error
     with pytest.raises(NominalPermissionDeniedError) as caught:
