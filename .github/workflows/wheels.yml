@@ -28,8 +28,11 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
-       ((github.event.action == 'labeled' && github.event.label.name == 'ci:release-rehearsal') ||
-        (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'ci:release-rehearsal')))) ||
+       ((github.event.action == 'labeled' &&
+         contains(fromJSON('["ci:release-rehearsal","ci:rehearse-wheels"]'), github.event.label.name)) ||
+        (github.event.action == 'synchronize' &&
+         (contains(github.event.pull_request.labels.*.name, 'ci:release-rehearsal') ||
+          contains(github.event.pull_request.labels.*.name, 'ci:rehearse-wheels'))))) ||
       (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'streaming-v') &&
        !github.event.release.prerelease && github.repository == 'nominal-io/nominal-client' &&
        vars.SDK_RUST_RELEASES_ENABLED == 'true')

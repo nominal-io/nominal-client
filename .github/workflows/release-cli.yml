@@ -16,8 +16,11 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
-       ((github.event.action == 'labeled' && github.event.label.name == 'ci:release-rehearsal') ||
-        (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'ci:release-rehearsal')))) ||
+       ((github.event.action == 'labeled' &&
+         contains(fromJSON('["ci:release-rehearsal","ci:rehearse-cli"]'), github.event.label.name)) ||
+        (github.event.action == 'synchronize' &&
+         (contains(github.event.pull_request.labels.*.name, 'ci:release-rehearsal') ||
+          contains(github.event.pull_request.labels.*.name, 'ci:rehearse-cli'))))) ||
       (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'nominal-v') &&
        !github.event.release.prerelease && github.repository == 'nominal-io/nominal-client' &&
        vars.SDK_RUST_RELEASES_ENABLED == 'true')
@@ -99,9 +102,12 @@ jobs:
           Copy-Item "target/${{ matrix.target }}/release/nomctl.exe" "dist/$name/"
           Copy-Item rust/client/nominal-cli/README.md "dist/$name/README.md"
           Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
-          Expand-Archive "dist/$name.zip" -DestinationPath "$env:RUNNER_TEMP/verify"
-          if (!(Test-Path "$env:RUNNER_TEMP/verify/nomctl.exe" -PathType Leaf)) { throw "Incomplete CLI archive" }
           "ASSET=dist/$name.zip" | Out-File -Encoding ascii -Append $env:GITHUB_ENV
+
+      - name: Install and run the staged Windows archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: ./.github/release/test-install.ps1
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
