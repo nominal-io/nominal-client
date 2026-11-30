@@ -110,7 +110,8 @@ Docs live in `docs/`: Markdown pages and an API reference generated from docstri
 ## Rehearsing a release
 
 Add the `ci:release-rehearsal` label to a same-repository PR to stage all three release
-workflows against its head commit. Later pushes repeat the rehearsal while the label remains.
+workflows against its head commit. Use `ci:rehearse-cli` or `ci:rehearse-wheels` to stage
+just the relevant platform matrix. Later pushes repeat the rehearsal while the label remains.
 After the workflows reach the default branch, each also accepts a read-only manual dispatch.
 Run **Rust releases** to inspect
 the version groups and packaged crates, **Streaming wheels** to build the eight platforms,
