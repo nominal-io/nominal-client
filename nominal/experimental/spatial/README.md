@@ -171,7 +171,8 @@ No new server import fields or local native helper are required. This is one ini
 not an append to an already published model.
 
 The call waits for indexing, publication, and a readback check before returning a `FrameIngestResult`.
-It creates intermediate frame spatials with the target's markings, then archives those metadata
+It resolves the target's actual workspace through the resource-access API and creates intermediate
+frame spatials in that workspace with the target's markings, then archives those metadata
 records after final publication and metadata updates succeed. Archiving does not delete their
 partition objects. Failed imports retain intermediate records for diagnosis. Imports are sequential,
 so this approach makes one indexing request per frame and is intended for bounded recordings.

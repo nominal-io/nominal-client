@@ -31,6 +31,7 @@ from nominal.protos.attachments.v2 import attachments_pb2_grpc
 from nominal.protos.authentication.users.v1 import users_pb2_grpc
 from nominal.protos.authorization.apikeys.v1 import api_keys_pb2_grpc
 from nominal.protos.authorization.markings.v1 import markings_pb2_grpc
+from nominal.protos.authorization.resources.v1 import resource_access_pb2_grpc
 from nominal.protos.authorization.roles.v1 import roles_pb2_grpc
 from nominal.protos.channelmetadata.v1 import channel_metadata_pb2_grpc
 from nominal.protos.comments.v1 import comments_pb2_grpc
@@ -173,6 +174,7 @@ class ClientsBunch:
     ingest_v2: ingest_service_pb2_grpc.IngestServiceStub
     integrations: integrations_pb2_grpc.IntegrationsServiceStub
     markings: markings_pb2_grpc.MarkingServiceStub
+    resource_access: resource_access_pb2_grpc.ResourceAccessServiceStub
     registry: registry_pb2_grpc.RegistryServiceStub
     roles: roles_pb2_grpc.RoleServiceStub
     run: run_service_pb2_grpc.RunServiceStub
@@ -361,6 +363,7 @@ class ClientsBunch:
             ingest_v2=grpc_factory(ingest_service_pb2_grpc.IngestServiceStub),
             integrations=grpc_factory(integrations_pb2_grpc.IntegrationsServiceStub),
             markings=grpc_factory(markings_pb2_grpc.MarkingServiceStub),
+            resource_access=grpc_factory(resource_access_pb2_grpc.ResourceAccessServiceStub),
             registry=grpc_factory(registry_pb2_grpc.RegistryServiceStub),
             roles=grpc_factory(roles_pb2_grpc.RoleServiceStub),
             run=grpc_factory(run_service_pb2_grpc.RunServiceStub),
@@ -376,6 +379,9 @@ class ClientsBunch:
 
 
 class HasScoutParams(Protocol):
+    @property
+    def resource_access(self) -> resource_access_pb2_grpc.ResourceAccessServiceStub: ...
+
     @property
     def trust_store_path(self) -> str | None: ...
 
