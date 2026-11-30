@@ -1495,8 +1495,8 @@ requires-dist = [
     { name = "click", specifier = ">=8,<9" },
     { name = "conjure-python-client", specifier = ">=3.1.0,<4" },
     { name = "ffmpeg-python", specifier = ">=0.2.0" },
-    { name = "nominal-api", specifier = "==0.1542.0" },
-    { name = "nominal-api-protos", specifier = "==0.1542.0" },
+    { name = "nominal-api", specifier = "==0.1557.0" },
+    { name = "nominal-api-protos", specifier = "==0.1557.0" },
     { name = "nominal-compute", marker = "(platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin' and extra == 'compute') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'compute') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'compute') or (platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32' and extra == 'compute')", specifier = "==0.1542.0" },
     { name = "nominal-ibis", marker = "extra == 'ibis'", editable = "packages/nominal-ibis" },
     { name = "nominal-streaming", marker = "(platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'armv7l' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32')", specifier = "==0.11.0" },
@@ -1549,19 +1549,19 @@ docs = [
 
 [[package]]
 name = "nominal-api"
-version = "0.1542.0"
+version = "0.1557.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "conjure-python-client" },
     { name = "requests" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0a/37/dd51b4b2a45997b00da1770643ac37335daa8a30fe1a523f7aee9033330f/nominal_api-0.1542.0-py3-none-any.whl", hash = "sha256:c6864df57dd4fa0f889297c616e260648cb0f9220b7e834ef135fa11fc45d514", size = 1218280, upload-time = "2026-11-18T20:56:03.505Z" },
+    { url = "https://files.pythonhosted.org/packages/cf/21/2d415947d63f22e3f94cee6b1ef34cd3fa58241a7804eac049fd523e2056/nominal_api-0.1557.0-py3-none-any.whl", hash = "sha256:b661f4aa46f5b794076504751a2153202a4115e57bdd862cb3ada889d273f4f2", size = 1230527, upload-time = "2026-11-30T16:06:31.969Z" },
 ]
 
 [[package]]
 name = "nominal-api-protos"
-version = "0.1542.0"
+version = "0.1557.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "googleapis-common-protos" },
@@ -1569,7 +1569,7 @@ dependencies = [
     { name = "protobuf" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3f/40/1daba2109a4daddb5fce0bbd5b1adec059d82f9dce47ce6965797c06d1be/nominal_api_protos-0.1542.0-py3-none-any.whl", hash = "sha256:abde8cc2ec843fe4d5c61a3959ab6828ce80be873448d33612fb57ab36b66980", size = 1625844, upload-time = "2026-11-18T20:56:05.657Z" },
+    { url = "https://files.pythonhosted.org/packages/4f/11/bb84cb141ca00d4aba70eeb22955ee9363f930a244504740492b3b421ec8/nominal_api_protos-0.1557.0-py3-none-any.whl", hash = "sha256:40dd450bb5f794ff1b683abed681205d41030c3883ea0d2afc68e95926eebc63", size = 1699435, upload-time = "2026-11-30T16:06:34.38Z" },
 ]
 
 [[package]]
