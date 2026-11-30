@@ -13,7 +13,7 @@ request for reviewers to repeat formatter diagnostics or normalize untouched fil
   your newest local interpreter does not establish compatibility. Use the existing
   `typing_extensions` backport where needed; do not introduce newer syntax or
   standard-library APIs without a compatible path. For example, the local
-  [batched helper](../../nominal/_utils/iterator_tools.py) supports the older floor.
+  [batched helper](../../python/nominal/_utils/iterator_tools.py) supports the older floor.
 - Prefer descriptive names, explicit control flow, and small cohesive functions. A reader
   should be able to follow inputs, side effects, and results without tracing a framework.
   Name intermediate request/result values when nested construction hides those stages.
@@ -36,12 +36,12 @@ request for reviewers to repeat formatter diagnostics or normalize untouched fil
 
 ## Ownership and library behavior
 
-- Keep generic Python utilities in [nominal/_utils](../../nominal/_utils/README.md) and
-  transport/API helpers in [nominal/core/_utils](../../nominal/core/_utils/README.md).
+- Keep generic Python utilities in [python/nominal/_utils](../../python/nominal/_utils/README.md) and
+  transport/API helpers in [python/nominal/core/_utils](../../python/nominal/core/_utils/README.md).
   Feature-specific helpers stay with their feature until actual callers justify sharing.
 - `nominal` is a namespace shared by multiple distributions, including generated
-  `nominal.protos` and the [TDMS extension](../../packages/nominal-tdms/pyproject.toml).
-  Do not add `nominal/__init__.py`. Add dependencies to the owning distribution and
+  `nominal.protos` and the [TDMS extension](../../python/packages/nominal-tdms/pyproject.toml).
+  Do not add `python/nominal/__init__.py`. Add dependencies to the owning distribution and
   preserve platform/extra guards; an optional integration must not make unrelated imports
   fail. Do not promote experimental APIs or dependencies into the core as incidental cleanup.
 - Justify new runtime dependencies by the capability they provide and their installation,
@@ -50,7 +50,7 @@ request for reviewers to repeat formatter diagnostics or normalize untouched fil
   required features and compatibility, and explain exact runtime pins. Reproducible tool
   locks and generated-binding compatibility constraints serve different purposes.
 - Export public APIs from the appropriate package, following
-  [nominal/core/__init__.py](../../nominal/core/__init__.py). Use leading underscores for
+  [python/nominal/core/__init__.py](../../python/nominal/core/__init__.py). Use leading underscores for
   implementation privacy, not new per-module export inventories. Preserve public import
   paths and object identity when moving implementations or adding compatibility aliases.
 - Library code uses module loggers; CLI/application setup owns handlers, verbosity, and
@@ -67,12 +67,12 @@ request for reviewers to repeat formatter diagnostics or normalize untouched fil
   data before tuning syntax. Avoid repeated lookups or per-item network calls when a
   compatible batch operation exists. Preserve ordering, laziness, and public return types;
   replacing a list result with a generator is an API change, not a free optimization.
-- Reuse [pagination helpers](../../nominal/core/_utils/pagination_tools.py) and existing
+- Reuse [pagination helpers](../../python/nominal/core/_utils/pagination_tools.py) and existing
   batching. Do not materialize an entire stream merely to count or partition it. Count
   buffered items/bytes and pending futures as well as active workers: a fixed worker count
   alone does not bound memory. Keep explicit unbounded modes deliberate and documented.
-- Trace retry ownership through [HTTP](../../nominal/core/_utils/networking.py),
-  [gRPC](../../nominal/core/_utils/grpc_tools.py), and the operation's existing retry layer
+- Trace retry ownership through [HTTP](../../python/nominal/core/_utils/networking.py),
+  [gRPC](../../python/nominal/core/_utils/grpc_tools.py), and the operation's existing retry layer
   before adding another loop. Budget total attempts and time, distinguish transient errors
   from permanent failures, and establish replay safety. Upload/migration layers may need
   additional recovery; "the transport retries" is not proof that every failure is covered.
@@ -87,7 +87,7 @@ request for reviewers to repeat formatter diagnostics or normalize untouched fil
   future failures to the caller and stop producers before closing the executors they submit to.
 - Cache only with a defined lifetime, invalidation policy, and concurrency contract.
   Frozen resource wrappers can refresh in place. The default-workspace cache in
-  [ClientsBunch](../../nominal/core/_clientsbunch.py) is deliberately client-scoped;
+  [ClientsBunch](../../python/nominal/core/_clientsbunch.py) is deliberately client-scoped;
   do not replace it with a global cache or add redundant resolution to each resource.
 - For performance claims, compare equivalent inputs and outputs and measure the relevant
   cost (requests, peak memory, throughput, or latency). Keep deterministic correctness tests

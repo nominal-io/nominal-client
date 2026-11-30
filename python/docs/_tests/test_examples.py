@@ -16,7 +16,7 @@ kernelspec:
 
 def test_gallery_lists_notebooks_beside_the_index(tmp_path, build_docs):
     """Notebooks get a card; other pages in the folder do not. The root toctree lists them all."""
-    docs = tmp_path / "docs"
+    docs = tmp_path / "python/docs"
     source = docs / "src"
     examples = source / "examples"
     examples.mkdir(parents=True)

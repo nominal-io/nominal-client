@@ -68,9 +68,9 @@ jobs:
         # included, runs past three minutes. The test carries on; the dump is there so a run cut
         # off by the job timeout still shows which wait it was stuck in.
         run: |
-          uv run pytest tests/e2e \
-            --ignore=tests/e2e/migration \
-            --ignore=tests/e2e/test_file_upload.py \
+          uv run pytest python/tests/e2e \
+            --ignore=python/tests/e2e/migration \
+            --ignore=python/tests/e2e/test_file_upload.py \
             --profile staging-e2e \
             --temporary-api-key \
             --no-cov \
@@ -144,7 +144,7 @@ jobs:
           # own user inside the test; only the destination user RID needs configuring.
           IMPERSONATION_DEST_USER_RID: ${{ secrets.E2E_IMPERSONATION_DEST_USER_RID }}
         run: |
-          uv run pytest tests/e2e/migration \
+          uv run pytest python/tests/e2e/migration \
             --dest-profile staging-e2e \
             --source-profile production-e2e \
             --impersonation-dest-user-rid "${IMPERSONATION_DEST_USER_RID}" \
@@ -216,7 +216,7 @@ jobs:
 
       - name: Run file upload e2e tests
         run: |
-          uv run pytest tests/e2e/test_file_upload.py \
+          uv run pytest python/tests/e2e/test_file_upload.py \
             --profile file-upload-e2e \
             --temporary-api-key \
             --no-cov \
