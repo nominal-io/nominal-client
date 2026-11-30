@@ -103,11 +103,11 @@ verify: verify-python verify-rust test-streaming-integration
 
 # Build the Rust SDK and CLI reference site.
 build-rust-docs:
-    just --justfile rust/client/justfile build-docs
+    rustup run 1.98.1 just --justfile rust/client/justfile build-docs
 
 # Build the Rust streaming and Python binding reference site.
 build-streaming-docs:
-    just --justfile rust/streaming/justfile build-docs
+    rustup run 1.98.1 just --justfile rust/streaming/justfile build-docs
 
 # run all tests and checks, including e2e tests
 verify-e2e profile: install check test (test-e2e profile)

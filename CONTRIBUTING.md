@@ -19,8 +19,8 @@ root workspace. Install Rust, protoc, uv and just to work across both languages.
 | Run both language suites and the cross-language check | `just verify` |
 | Build the Python, Rust SDK, or streaming docs | `just build-docs`, `just build-rust-docs`, or `just build-streaming-docs` |
 
-The native reference generators use Rust 1.98.1. Use `RUSTUP_TOOLCHAIN=1.98.1 just build-rust-docs`
-or set the same environment variable for streaming docs. The Linux CI job builds the ABI3
+The native reference generators use Rust 1.98.1. Install it once with
+`rustup toolchain install 1.98.1`. Both native docs recipes select it automatically. The Linux CI job builds the ABI3
 wheel once and passes that file to the binding tests and the SDK consumer. A local run checks
 the current platform. Staging E2E suites require a named Nominal profile (`just verify-e2e <profile>`).
 
