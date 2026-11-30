@@ -26,15 +26,15 @@ test-streaming-integration *wheel:
 
 # run e2e tests using a named Nominal profile (preferred)
 test-e2e profile:
-    uv run pytest tests/e2e --profile {{ profile }} --no-cov -v
+    uv run pytest python/tests/e2e --profile {{ profile }} --no-cov -v
 
 # run e2e tests using a raw auth token
 test-e2e-token token:
-    uv run pytest tests/e2e --auth-token {{ token }} --no-cov -v
+    uv run pytest python/tests/e2e --auth-token {{ token }} --no-cov -v
 
 # run migration e2e tests using named Nominal profiles (source is prod, dest is staging)
 test-e2e-migration source-profile dest-profile:
-    uv run pytest tests/e2e/migration \
+    uv run pytest python/tests/e2e/migration \
         --source-profile {{ source-profile }} \
         --dest-profile {{ dest-profile }} \
         --no-cov -v
@@ -75,11 +75,11 @@ fix: fix-format fix-imports
 
 # check the code in docs notebooks with ruff format | fix with `just fix-format-notebooks`
 check-format-notebooks:
-    uv run --group docs jupytext --from myst --pipe-fmt ipynb --check "ruff format --line-length 85 --check --stdin-filename docs/src/examples/notebook.ipynb -" $(grep -l '^kernelspec:' docs/src/examples/*.md)
+    uv run --group docs jupytext --from myst --pipe-fmt ipynb --check "ruff format --line-length 85 --check --stdin-filename python/docs/src/examples/notebook.ipynb -" $(grep -l '^kernelspec:' python/docs/src/examples/*.md)
 
 # format the code in docs notebooks with ruff format (note: mutates the notebooks)
 fix-format-notebooks:
-    uv run --group docs jupytext --from myst --pipe-fmt ipynb --pipe "ruff format --line-length 85 --stdin-filename docs/src/examples/notebook.ipynb -" $(grep -l '^kernelspec:' docs/src/examples/*.md)
+    uv run --group docs jupytext --from myst --pipe-fmt ipynb --pipe "ruff format --line-length 85 --stdin-filename python/docs/src/examples/notebook.ipynb -" $(grep -l '^kernelspec:' python/docs/src/examples/*.md)
 
 # open the docs notebooks in JupyterLab; open one with Open With → Jupytext Notebook
 # `--with jupyterlab` runs Jupyter from a separate environment, which doesn't see the Jupytext extensions installed in
@@ -87,7 +87,7 @@ fix-format-notebooks:
 notebook *args:
     JUPYTER_PATH="{{ justfile_directory() }}/.venv/share/jupyter" \
     JUPYTER_CONFIG_PATH="{{ justfile_directory() }}/.venv/etc/jupyter" \
-        uv run --all-packages --all-extras --group docs --with jupyterlab jupyter lab docs/src/examples "$@"
+        uv run --all-packages --all-extras --group docs --with jupyterlab jupyter lab python/docs/src/examples "$@"
 
 # Verify the Python SDK and extension packages.
 verify-python: install test check
@@ -122,20 +122,20 @@ clean:
 
 # Generated documentation pages and HTML are disposable.
 _clean-docs:
-    rm -rf docs/src/ref/_summaries docs/src/ref/generated docs/src/ref/exceptions.rst docs/_build/dirhtml
+    rm -rf python/docs/src/ref/_summaries python/docs/src/ref/generated python/docs/src/ref/exceptions.rst python/docs/_build/dirhtml
 
 # Build the docs into folder-style URLs; warnings fail the build.
 build-docs: _clean-docs
-    uv run --all-packages --all-extras --group docs sphinx-build -E -W --keep-going -j auto -b dirhtml -c docs docs/src docs/_build/dirhtml
+    uv run --all-packages --all-extras --group docs sphinx-build -E -W --keep-going -j auto -b dirhtml -c python/docs python/docs/src python/docs/_build/dirhtml
 
 # Live preview on http://127.0.0.1:8000; rebuilds only pages affected by a change.
 serve-docs: _clean-docs
     uv run --all-packages --all-extras --group docs \
-        sphinx-autobuild -j auto -b dirhtml -c docs docs/src docs/_build/dirhtml \
-        --watch docs --watch nominal --watch packages --watch CHANGELOG.md --watch CONTRIBUTING.md --watch LICENSE \
-        --ignore docs/_build --ignore docs/_tests --ignore "**/__pycache__/**" \
-        --ignore docs/src/_nominal_snippets --ignore docs/src/ref/_summaries --ignore docs/src/ref/generated \
-        --ignore docs/src/ref/exceptions.rst \
+        sphinx-autobuild -j auto -b dirhtml -c python/docs python/docs/src python/docs/_build/dirhtml \
+        --watch python/docs --watch python/nominal --watch python/packages --watch CHANGELOG.md --watch CONTRIBUTING.md --watch LICENSE \
+        --ignore python/docs/_build --ignore python/docs/_tests --ignore "**/__pycache__/**" \
+        --ignore python/docs/src/_nominal_snippets --ignore python/docs/src/ref/_summaries --ignore python/docs/src/ref/generated \
+        --ignore python/docs/src/ref/exceptions.rst \
         --re-ignore '(~|/\.?#[^/]*)$'
 
 # Run affected checks locally. Pass --explain to see path decisions or --base REF for a stacked PR.

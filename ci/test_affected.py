@@ -20,11 +20,11 @@ class SelectionTests(unittest.TestCase):
     def test_docs_and_python_consumer(self) -> None:
         """Docs-only edits avoid builds while the Python wrapper consumes the candidate wheel."""
         self.assertEqual(affected("rust/client/docs/ref/cli.md"), {"client-docs"})
-        self.assertEqual(affected("docs/conf.py"), {"python-docs"})
-        self.assertTrue({"consumer", "python", "wheel"} <= affected("nominal/core/_stream/factory.py"))
-        self.assertNotIn("wheel-tests", affected("nominal/core/_stream/factory.py"))
+        self.assertEqual(affected("python/docs/conf.py"), {"python-docs"})
+        self.assertTrue({"consumer", "python", "wheel"} <= affected("python/nominal/core/_stream/factory.py"))
+        self.assertNotIn("wheel-tests", affected("python/nominal/core/_stream/factory.py"))
         self.assertEqual(affected("integration/test_streaming_close.py"), {"wheel", "consumer"})
-        self.assertNotIn("wheel", affected("nominal/core/run.py"))
+        self.assertNotIn("wheel", affected("python/nominal/core/run.py"))
 
     def test_guidance_changes(self) -> None:
         """Guidance changes need only static validation outside the shadow period."""
@@ -60,9 +60,9 @@ class SelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             subprocess.run(["git", "init", "-q", tmp], check=True)
-            old = repo / "docs/guide.md"
+            old = repo / "python/docs/guide.md"
             new = repo / "rust/client/docs/guide.md"
-            old.parent.mkdir()
+            old.parent.mkdir(parents=True)
             new.parent.mkdir(parents=True)
             old.write_text("guide")
             subprocess.run(["git", "add", "."], cwd=repo, check=True)
