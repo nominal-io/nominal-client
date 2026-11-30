@@ -84,8 +84,8 @@ jobs:
             For a binding change, check its stub, ABI and SDK adapter. For a CLI-only change,
             assess command behavior and crate contracts. Apply Python-specific policies only
             where Python code or a Python caller's behavior is affected.
-            For Python SDK docstring or rendering changes, also read and pass docs/AGENTS.md and
-            docs/conf.py even when no docs/ files changed. Apply the documentation policy's
+            For Python SDK docstring or rendering changes, also read and pass python/docs/AGENTS.md and
+            python/docs/conf.py even when no python/docs/ files changed. Apply the documentation policy's
             authoring and generator guidance to the changed scope; do not request unrelated
             docstring normalization or infer rendering defects from syntax alone.
             These linked policies are explicit repository requirements. Their concrete quality, testing, wrapper, and docstring requirements are

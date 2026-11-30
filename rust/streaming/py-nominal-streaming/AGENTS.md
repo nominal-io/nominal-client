@@ -2,7 +2,7 @@
 
 Trace an exported change through its PyO3 method in `src/`, its signature in
 `python/nominal_streaming/_nominal_streaming.pyi`, the Python wrapper, and the
-[SDK adapter](../../../nominal/core/_stream/rust_write_stream.py).
+[SDK adapter](../../../python/nominal/core/_stream/rust_write_stream.py).
 Keep defaults, accepted values, and exception types consistent with the public entry point.
 
 Check who owns any Python references while Rust is running detached from the

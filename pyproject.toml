@@ -62,7 +62,7 @@ Repository = "https://github.com/nominal-io/nominal-client"
 default-groups = ["dev"]
 
 [tool.uv.workspace]
-members = ["packages/*"]
+members = ["python/packages/*"]
 
 [dependency-groups]
 dev = [
@@ -126,19 +126,25 @@ nom-migrate = 'nominal.experimental.migration.migration_cli:migrate_cmd'
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+# Keep the installed package and source archive at nominal/ after moving the checkout sources.
+[tool.hatch.build]
+sources = ["python"]
+dev-mode-dirs = ["python"]
+
 [tool.hatch.build.targets.sdist]
-include = ["README.md", "LICENSE", "NOTICE", "CHANGELOG.md", "nominal/*"]
-exclude = ["packages/**", "/rust/**"]
+include = ["README.md", "LICENSE", "NOTICE", "CHANGELOG.md", "/python/nominal/*", "/nominal/*"]
+exclude = ["/python/packages/**", "/rust/**"]
 
 [tool.hatch.build.targets.wheel]
-include = ["README.md", "LICENSE", "NOTICE", "CHANGELOG.md", "nominal/*"]
-exclude = ["packages/**", "/rust/**"]
+include = ["README.md", "LICENSE", "NOTICE", "CHANGELOG.md", "/python/nominal/*", "/nominal/*"]
+exclude = ["/python/packages/**", "/rust/**"]
 
 [tool.ruff]
+src = ["python"]
 line-length = 120
 # The imported workspaces run Ruff with their own configuration.
 extend-exclude = ["rust"]
-include = ["nominal/**/*.py", "packages/**/*.py", "tests/**/*.py", "docs/src/examples/**/*.py", "docs/src/guides/_snippets/code/**/*.py", "docs/conf.py", "docs/_ext/*.py", "docs/_tests/*.py"]
+include = ["python/nominal/**/*.py", "python/packages/**/*.py", "python/tests/**/*.py", "python/docs/src/examples/**/*.py", "python/docs/src/guides/_snippets/code/**/*.py", "python/docs/conf.py", "python/docs/_ext/*.py", "python/docs/_tests/*.py"]
 
 [tool.ruff.lint.isort]
 # Group every nominal.* import as first party, including those from other distributions.
@@ -192,8 +198,8 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 # Guide fragments share imports and names across steps.
-"docs/src/guides/_snippets/code/**" = ["D", "E501", "E731", "F401", "F821", "NPY002", "PLW2901"]
-"nominal/core/dataset.py" = [
+"python/docs/src/guides/_snippets/code/**" = ["D", "E501", "E731", "F401", "F821", "NPY002", "PLW2901"]
+"python/nominal/core/dataset.py" = [
     "E501", # allow long lines for avro schema in docstring
 ]
 
@@ -251,13 +257,13 @@ filterwarnings = [
     # on purpose to keep covering it. Scoped to that one migration by warning class.
     "ignore::nominal.exceptions.LegacyVideoDeprecationWarning",
 ]
-testpaths = ["tests"]
-# make tests/e2e opt-in (they require a Nominal instance)
-norecursedirs = ["tests/e2e"]
+testpaths = ["python/tests"]
+# make python/tests/e2e opt-in (they require a Nominal instance)
+norecursedirs = ["python/tests/e2e"]
 addopts = "--cov=nominal --cov-branch --cov-report=html --cov-report=term"
 
 [tool.coverage.run]
-omit = ["tests/*", "*__init__*", "nominal/__main__.py"]
+omit = ["python/tests/*", "*__init__*", "python/nominal/__main__.py"]
 
 [tool.pyright]
 typeCheckingMode = "off"
