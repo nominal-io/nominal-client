@@ -56,7 +56,9 @@ def test_temporary_client_preserves_configuration_and_revokes(credential_setup) 
     assert create_request.api_key.display_name.startswith("e2e-")
     service.DeleteApiKey.assert_not_called()
     cleanup.close()
-    service.DeleteApiKey.assert_called_once_with(api_keys_pb2.DeleteApiKeyRequest(api_key_rid="key-rid"))
+    service.DeleteApiKey.assert_called_once_with(
+        api_keys_pb2.DeleteApiKeyRequest(api_key_rid="key-rid"), timeout=credentials.REVOKE_TIMEOUT_SECONDS
+    )
 
 
 def test_revocation_uses_a_newly_built_client(credential_setup) -> None:
@@ -67,7 +69,9 @@ def test_revocation_uses_a_newly_built_client(credential_setup) -> None:
     credentials.with_temporary_api_key(lambda: next(clients), request)
     cleanup.close()
     service.DeleteApiKey.assert_not_called()
-    teardown_service.DeleteApiKey.assert_called_once_with(api_keys_pb2.DeleteApiKeyRequest(api_key_rid="key-rid"))
+    teardown_service.DeleteApiKey.assert_called_once_with(
+        api_keys_pb2.DeleteApiKeyRequest(api_key_rid="key-rid"), timeout=credentials.REVOKE_TIMEOUT_SECONDS
+    )
 
 
 def test_failed_client_setup_still_revokes(credential_setup, monkeypatch) -> None:
@@ -77,7 +81,9 @@ def test_failed_client_setup_still_revokes(credential_setup, monkeypatch) -> Non
     with pytest.raises(RuntimeError, match="setup failed"):
         credentials.with_temporary_api_key(lambda: parent, request)
     cleanup.close()
-    service.DeleteApiKey.assert_called_once_with(api_keys_pb2.DeleteApiKeyRequest(api_key_rid="key-rid"))
+    service.DeleteApiKey.assert_called_once_with(
+        api_keys_pb2.DeleteApiKeyRequest(api_key_rid="key-rid"), timeout=credentials.REVOKE_TIMEOUT_SECONDS
+    )
 
 
 def test_creation_failure_does_not_fall_back(credential_setup) -> None:

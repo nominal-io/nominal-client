@@ -11,6 +11,9 @@ from nominal.core import NominalClient
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.protos.authorization.apikeys.v1 import api_keys_pb2
 
+# A revoke that gets no answer would otherwise hold the job for the client's default deadline of five minutes.
+REVOKE_TIMEOUT_SECONDS = 30
+
 
 def with_temporary_api_key(connect: Callable[[], NominalClient], request: pytest.FixtureRequest) -> NominalClient:
     """Opt into a one-day key, registering revocation before any subsequent setup can fail.
@@ -32,7 +35,9 @@ def with_temporary_api_key(connect: Callable[[], NominalClient], request: pytest
 
     def revoke_key() -> None:
         with translate_grpc_errors():
-            connect()._clients.api_keys.DeleteApiKey(api_keys_pb2.DeleteApiKeyRequest(api_key_rid=key.api_key.rid))
+            connect()._clients.api_keys.DeleteApiKey(
+                api_keys_pb2.DeleteApiKeyRequest(api_key_rid=key.api_key.rid), timeout=REVOKE_TIMEOUT_SECONDS
+            )
 
     request.addfinalizer(revoke_key)
 
