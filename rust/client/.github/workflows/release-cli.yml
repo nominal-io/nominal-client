@@ -1,0 +1,87 @@
+name: Release CLI artifacts
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    if: startsWith(github.event.release.tag_name, 'nominal-v')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: depot-ubuntu-24.04-4
+            archive: tar.gz
+          - target: aarch64-unknown-linux-gnu
+            os: depot-ubuntu-24.04-4
+            archive: tar.gz
+            cross: true
+          - target: x86_64-apple-darwin
+            os: depot-macos-15
+            archive: tar.gz
+          - target: aarch64-apple-darwin
+            os: depot-macos-latest
+            archive: tar.gz
+          - target: x86_64-pc-windows-msvc
+            os: depot-windows-2025-4
+            archive: zip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v1
+        with:
+          toolchain: stable
+          target: ${{ matrix.target }}
+          cache: false
+
+      - name: Install cross
+        if: matrix.cross
+        run: cargo install cross --locked
+
+      - name: Build (cargo)
+        if: ${{ !matrix.cross }}
+        run: cargo build --release --locked -p nominal-cli --target ${{ matrix.target }}
+
+      - name: Build (cross)
+        if: matrix.cross
+        run: cross build --release --locked -p nominal-cli --target ${{ matrix.target }}
+
+      - name: Package (unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ github.event.release.tag_name }}"
+          version="${tag#nominal-}"
+          name="nomctl-$version-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/nomctl" "dist/$name/"
+          cp nominal-cli/README.md "dist/$name/README.md"
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
+          echo "ASSET=dist/$name.tar.gz" >> $GITHUB_ENV
+
+      - name: Package (windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $version = "${{ github.event.release.tag_name }}" -replace '^nominal-', ''
+          $name = "nomctl-$version-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/nomctl.exe" "dist/$name/"
+          Copy-Item nominal-cli/README.md "dist/$name/README.md"
+          Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
+          "ASSET=dist/$name.zip" | Out-File -Encoding ascii -Append $env:GITHUB_ENV
+
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" "$ASSET" --clobber
