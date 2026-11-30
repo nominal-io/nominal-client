@@ -4,6 +4,7 @@ import dataclasses
 import datetime
 import functools
 import logging
+import threading
 import time
 from typing import Iterable, Iterator, Mapping, Self, Sequence
 
@@ -140,7 +141,9 @@ def _get_exported_timestamp_channel(channel_names: list[str]) -> str:
     return name
 
 
-def _export_job(job: _ExportJob, client: NominalClient, time_col: str, join_batches: bool) -> list[pl.DataFrame]:
+def _export_job(
+    job: _ExportJob, client: NominalClient, time_col: str, join_batches: bool, stop: threading.Event
+) -> list[pl.DataFrame]:
     workspace = client._clients.resolve_default_workspace_rid()
     frames = []
     for batch in job.resolve_sources():
@@ -150,7 +153,7 @@ def _export_job(job: _ExportJob, client: NominalClient, time_col: str, join_batc
                 sql=jobs_api.SqlExportSource(query=batch.sql_query),
                 settings=jobs_api.ExportSettings(file_format=jobs_api.EXPORT_FILE_FORMAT_PARQUET),
             )
-            with download_export(client, request) as file:
+            with download_export(client, request, stop) as file:
                 frames.extend(
                     read_raw_frames(file, batch.channels, time_col, join_batches, batch.raw_kind == "mixed_numeric")
                 )
@@ -164,7 +167,7 @@ def _export_job(job: _ExportJob, client: NominalClient, time_col: str, join_batc
                 batch.buckets,
                 batch.resolution,
             )
-            with download_export(client, request) as file:
+            with download_export(client, request, stop) as file:
                 frames.extend(read_compute_frames(file, wire_channels, time_col, join_batches))
     if logger.isEnabledFor(logging.DEBUG):
         logger.debug(
@@ -459,6 +462,8 @@ class PolarsExportHandler:
         unsupported = len(channels) - len(supported_channels)
         if unsupported:
             logger.warning("Could not determine datatypes of %d channels -- ignoring for export", unsupported)
+        # A channel requested twice is still one column.
+        supported_channels = list({(ch.data_source, ch.name): ch for ch in supported_channels}.values())
 
         if batch_duration is not None and batch_duration <= datetime.timedelta(0):
             raise ValueError("batch_duration must be positive")
@@ -496,6 +501,7 @@ class PolarsExportHandler:
         upcoming = next(jobs, None)
         pending: dict[concurrent.futures.Future[list[pl.DataFrame]], tuple[int, _ExportJob]] = {}
         results: list[tuple[str | None, list[pl.DataFrame]]] = []
+        stop = threading.Event()
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=self._num_workers)
         try:
             while upcoming is not None or pending:
@@ -504,7 +510,7 @@ class PolarsExportHandler:
                     # Joined frames can be wide. Prefetch only the next output window.
                     if join_batches and pending and window > next(iter(pending.values()))[0] + 1:
                         break
-                    future = pool.submit(_export_job, job, self._client, time_column, join_batches)
+                    future = pool.submit(_export_job, job, self._client, time_column, join_batches, stop)
                     pending[future] = upcoming
                     upcoming = next(jobs, None)
 
@@ -529,4 +535,6 @@ class PolarsExportHandler:
                     for frame in done.result():
                         yield format_time_col(frame, time_column, timestamp_type)
         finally:
+            # A failure or an abandoned iterator must not wait for jobs whose results nobody will read.
+            stop.set()
             pool.shutdown(cancel_futures=True)

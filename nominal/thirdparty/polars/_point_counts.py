@@ -63,7 +63,7 @@ def _estimate_response(
     total = sum(counts)
     rate = total * 1e9 / span_ns if span_ns else 0.0
     if len(counts) > 1 and span_ns:
-        # Scout uses a fixed time grid. The first bucket label can fall anywhere in the requested range.
+        # The compute service uses a fixed time grid. The first bucket label can fall anywhere in the requested range.
         width_ns = max(1, span_ns // bucket_count)
         rate = max(rate, max(counts) * 1e9 / width_ns)
     return PointEstimate(rate, total)

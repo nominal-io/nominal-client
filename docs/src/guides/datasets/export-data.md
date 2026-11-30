@@ -64,6 +64,7 @@ When you set `points_per_request`, the handler estimates how many samples each c
 
 Each job can include up to 256 channels by default. The handler yields time windows in order. Joined exports can process two adjacent windows concurrently. With `join_batches=False`, the handler can use spare workers for later windows when each window contains only a few jobs. Use `num_workers` to tune concurrency for your deployment and available memory.
 
+Some behavior to check before you rely on an export:
 
 - The handler is experimental. It exports `DOUBLE`, `INT` and `STRING` channels, and skips other types with a warning.
 - The deployment needs export storage configured. Iteration raises if a job or its download fails. Batches yielded before the failure are still available.

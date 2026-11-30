@@ -5,6 +5,7 @@ import json
 import logging
 import shutil
 import tempfile
+import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -177,7 +178,10 @@ def compute_export_request(
 
 
 @contextmanager
-def download_export(client: NominalClient, request: jobs.CreateExportJobRequest) -> Iterator[BinaryIO]:
+def download_export(
+    client: NominalClient, request: jobs.CreateExportJobRequest, stop: threading.Event
+) -> Iterator[BinaryIO]:
+    """Run an export job and yield its downloaded file. Setting ``stop`` abandons a job that has not finished."""
     started = time.monotonic()
     service = client._clients.export_jobs
     with translate_grpc_errors():
@@ -190,7 +194,8 @@ def download_export(client: NominalClient, request: jobs.CreateExportJobRequest)
                 break
             if job.status not in (jobs.EXPORT_JOB_STATUS_SUBMITTED, jobs.EXPORT_JOB_STATUS_IN_PROGRESS):
                 raise RuntimeError(f"Export job {export_id} ended with status {jobs.ExportJobStatus.Name(job.status)}")
-            time.sleep(interval)
+            if stop.wait(interval):
+                raise RuntimeError(f"Stopped waiting for export job {export_id} because the export ended")
             interval = min(interval * 2, 2.0)
 
     # Both compute and SQL write a single object. Only GetExportJob supplies the URL.

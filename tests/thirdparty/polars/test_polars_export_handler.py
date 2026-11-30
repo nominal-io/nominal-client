@@ -4,6 +4,7 @@ import datetime
 import gzip
 import io
 import json
+import threading
 from concurrent.futures import Future
 from contextlib import contextmanager
 from unittest.mock import MagicMock
@@ -17,6 +18,7 @@ from nominal.protos.compute.v1 import (
     execution_results_pb2,
 )
 from nominal.protos.exportjobs.v1 import export_jobs_pb2 as jobs
+from nominal.thirdparty.polars._export_jobs import download_export
 from nominal.thirdparty.polars._point_counts import PointEstimate, _estimate_response
 from nominal.thirdparty.polars.polars_export_handler import (
     PolarsExportHandler,
@@ -29,6 +31,7 @@ TWENTY_SECONDS_NS = 20_000_000_000
 
 
 def test_numeric_and_categorical_bucket_rates(make_numeric_response, make_enum_response):
+    """Bucket counts give a peak rate and a complete total; an unrecognized response gives no estimate."""
     assert _estimate_response(make_numeric_response([50, 75]), TWENTY_SECONDS_NS, 2) == PointEstimate(7.5, 125)
     assert _estimate_response(make_enum_response([{0: 30, 1: 20}, {0: 10}]), TWENTY_SECONDS_NS, 2) == PointEstimate(
         5, 60
@@ -39,6 +42,7 @@ def test_numeric_and_categorical_bucket_rates(make_numeric_response, make_enum_r
 @pytest.mark.parametrize("kind", ["numeric", "categorical"])
 @pytest.mark.parametrize(("times", "peak"), [([], 0), ([1, 6, 11], 0.2), ([1, 1], 0.1)])
 def test_undecimated_rate_uses_sample_spacing(kind, times, peak):
+    """Raw samples are sized by their closest spacing, ignoring repeated timestamps."""
     result = execution_results_pb2.ComputationResult()
     series = getattr(result, f"{kind}_samples")
     series.SetInParent()
@@ -49,6 +53,7 @@ def test_undecimated_rate_uses_sample_spacing(kind, times, peak):
 
 @pytest.mark.parametrize("kind", ["numeric", "categorical"])
 def test_single_sample_estimate(kind):
+    """A single-sample response counts one point across the requested span."""
     result = execution_results_pb2.ComputationResult()
     getattr(result, f"{kind}_sample").sample.timestamp.nanos = 123
     assert _estimate_response(result, TEN_SECONDS_NS, 100) == PointEstimate(0.1, 1)
@@ -71,6 +76,7 @@ def set_storage_types(mock_client, rows):
     ],
 )
 def test_channel_groups_respect_both_budgets(mock_client, make_channel, rates, budget, cap, expected):
+    """Groups stay within the point budget and channel cap, and an oversized channel gets shorter jobs."""
     channels = [make_channel(str(i)) for i in range(len(rates))]
     handler = PolarsExportHandler(mock_client, points_per_request=budget, channels_per_request=cap)
     groups = handler._channel_groups(
@@ -90,6 +96,7 @@ def test_offset_first_bucket_does_not_split_a_steady_channel_into_tiny_requests(
     make_compute_result,
     make_numeric_response,
 ):
+    """Bucket labels offset from the range start do not inflate a steady channel's peak rate."""
     channel = make_channel("steady")
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
     summary = make_numeric_response([6] * 100)
@@ -115,6 +122,7 @@ def test_request_budget_uses_total_only_for_known_single_series(
     series_count,
     expected_jobs,
 ):
+    """A complete count caps a burst's projected size only when the channel matches one series."""
     channels = [make_channel("a"), make_channel("b")]
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([series_count] * 2)
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
@@ -160,6 +168,7 @@ def test_auto_sizing_keeps_channels_with_failed_rates(
 def test_explicit_point_budget_fails_before_export_when_counts_are_unknown(
     mock_client, mock_clients, make_channel, make_compute_result, make_series_count_response, failure
 ):
+    """An explicit point budget raises before any job starts when a channel cannot be sized."""
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
     sample = mock_client._clients.compute.BatchComputeWithUnits
     if failure == "unavailable":
@@ -179,6 +188,7 @@ def test_explicit_point_budget_fails_before_export_when_counts_are_unknown(
 def test_compute_export_jobs_handles_cross_datasource_name_collision(
     mock_client, mock_clients, make_channel, make_compute_result, make_numeric_response, make_series_count_response
 ):
+    """Same-named channels in different datasets are planned separately with their own types."""
     channels = [
         make_channel("temp", ChannelDataType.DOUBLE, data_source="ds-a"),
         make_channel("temp", ChannelDataType.INT, data_source="ds-b"),
@@ -260,7 +270,6 @@ def test_completed_compute_export_downloads_csv(
             )
         ),
     ]
-    monkeypatch.setattr("time.sleep", lambda _: None)
     response = MagicMock()
     response.__enter__.return_value.status_code = 200
     response.__enter__.return_value.raw = io.BytesIO(gzip.compress(b"timestamp,0\n0,12.5\n"))
@@ -371,6 +380,7 @@ def test_raw_numeric_type_change_preserves_values_or_raises(
     integer,
     split,
 ):
+    """A channel stored as both floats and integers converts exactly or raises, within a job and across jobs."""
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     set_storage_types(mock_client, [("signal", "DOUBLE"), ("signal", "INT64")])
@@ -384,7 +394,7 @@ def test_raw_numeric_type_change_preserves_values_or_raises(
     files = iter(data.iter_slices(1) if split else [data])
 
     @contextmanager
-    def download(_, request):
+    def download(_, request, _stop):
         assert "UNION ALL" in request.sql.query
         file = io.BytesIO()
         next(files).write_parquet(file)
@@ -407,6 +417,7 @@ def test_raw_numeric_type_change_preserves_values_or_raises(
 def test_unsupported_physical_numeric_type_fails_before_export(
     mock_client, mock_clients, make_channel, make_enriched_dataset, make_series_count_response
 ):
+    """A physical type with no lossless Polars mapping raises before any job starts."""
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     set_storage_types(mock_client, [("counter", "UINT64")])
@@ -438,6 +449,7 @@ def test_automatic_window_sizing(
     buckets,
     fixed_windows,
 ):
+    """Only an unjoined full-resolution export with no size options skips rate sampling for fixed windows."""
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
     set_storage_types(mock_client, [("signal", "DOUBLE")])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
@@ -467,6 +479,7 @@ def test_long_native_numeric_export_only_coalesces_a_confirmed_small_result(
     make_compute_result,
     count,
 ):
+    """A long export becomes one window only when a complete count confirms a small result."""
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
     set_storage_types(mock_client, [("signal", "DOUBLE")])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
@@ -537,7 +550,7 @@ def test_unjoined_raw_frames_follow_exact_sample_times(
     requests = []
 
     @contextmanager
-    def download(_, request):
+    def download(_, request, _stop):
         requests.append(request)
         payload = io.BytesIO()
         points.write_parquet(payload)
@@ -571,6 +584,7 @@ def test_unjoined_raw_frames_follow_exact_sample_times(
 def test_export_prefetch_preserves_window_order(
     mock_client, make_channel, monkeypatch, join_batches, initial_jobs, remaining_frames
 ):
+    """Later windows are prefetched within the worker limit and still yielded in window order."""
     windows = [Bounds(i, i) for i in range(6)]
     jobs = {window: [_ExportJob(channels=[make_channel("left")], bounds=window, tags={})] for window in windows}
     # Two channel groups in the third window require two worker slots.
@@ -600,6 +614,7 @@ def test_export_prefetch_preserves_window_order(
 def test_mixed_raw_job_resolves_ambiguous_channels_for_its_own_window(
     mock_client, mock_clients, make_channel, make_enriched_dataset, make_series_count_response, overlap_count
 ):
+    """A multi-series channel stays in the raw job for windows that match at most one series."""
     channels = [make_channel("slow"), make_channel("fast")]
     ds = mock_clients.datasource.batch_get_series_count
     ds.return_value = make_series_count_response([1, 2])
@@ -653,6 +668,7 @@ def test_multifile_channel_can_use_sql_on_its_own(
 
 
 def test_missing_series_count_uses_compute(mock_client, mock_clients, make_channel, make_series_count_response):
+    """A channel without a series count uses compute, and a confirmed zero is dropped."""
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([None, 0])
     plan = PolarsExportHandler(mock_client)._compute_export_jobs(
         [make_channel("external"), make_channel("absent")],
@@ -667,6 +683,7 @@ def test_missing_series_count_uses_compute(mock_client, mock_clients, make_chann
 def test_submicrosecond_window_keeps_channel(
     mock_client, mock_clients, make_channel, make_series_count_response, make_compute_result, make_numeric_response
 ):
+    """A range shorter than the smallest sized window still exports its channel."""
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
     mock_client._clients.compute.BatchComputeWithUnits.return_value.results = [
         make_compute_result(success=make_numeric_response([1]))
@@ -678,6 +695,7 @@ def test_submicrosecond_window_keeps_channel(
 
 
 def test_joined_export_rejects_duplicate_channel_names(mock_client, make_channel):
+    """A joined export of same-named channels from two datasets raises before any job starts."""
     channels = [make_channel("temp", data_source=rid) for rid in ("first", "second")]
     with pytest.raises(ValueError, match="temp.*join_batches=False"):
         list(PolarsExportHandler(mock_client).export(channels, 0, 100))
@@ -707,6 +725,7 @@ def test_joined_subdivisions_keep_tag_expansions_in_one_column(mock_client, make
 
 
 def test_joined_disjoint_clocks_preserve_both_timestamps(mock_client, make_channel, monkeypatch):
+    """Joining jobs with disjoint clocks keeps every timestamp, including a column named like the join suffix."""
     window = Bounds(0, 1)
     jobs = [_ExportJob([make_channel(name)], window, {}) for name in ("slow", "timestamp_right", "empty")]
 
@@ -730,6 +749,7 @@ def test_joined_disjoint_clocks_preserve_both_timestamps(mock_client, make_chann
 def test_first_window_does_not_plan_the_remaining_export(
     mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch
 ):
+    """Planning is lazy: reading the first job does not build jobs for later windows."""
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
     planned = []
 
@@ -748,11 +768,12 @@ def test_first_window_does_not_plan_the_remaining_export(
 def test_tag_expanded_compute_csv_preserves_string_values(
     mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch
 ):
+    """Tag-expanded compute columns keep the channel's type, including leading zeros and large integers."""
     mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([2, 1])
 
     @contextmanager
-    def download(_, request):
+    def download(_, request, _stop):
         grouped, plain = [col.name for col in request.compute.definition.time_domain.columns]
         csv = f"timestamp,{grouped}_region_eu,{plain}\n123,00042,9007199254740993\n"
         yield io.BytesIO(gzip.compress(csv.encode()))
@@ -785,3 +806,63 @@ def test_a_large_unjoined_window_starts_with_bounded_work(mock_client, make_chan
     frames.close()
     # Three worker slots plus at most one unsubmitted job for lookahead.
     assert len(planned) <= 4
+
+
+def test_repeated_channel_is_exported_once(
+    mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch
+):
+    """Passing the same channel twice yields one column instead of a duplicate-name failure."""
+    mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    requests = []
+
+    @contextmanager
+    def download(_, request, _stop):
+        requests.append(request)
+        yield io.BytesIO(gzip.compress(b"timestamp,0\n0,1.5\n"))
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
+    channel = make_channel("signal")
+    (frame,) = PolarsExportHandler(mock_client).export(
+        [channel, channel], 0, 10, batch_duration=datetime.timedelta(seconds=1), buckets=10
+    )
+    assert frame.columns == ["timestamp", "signal"]
+    assert len(requests[0].compute.definition.time_domain.columns) == 1
+
+
+def test_stop_abandons_a_job_that_has_not_finished(mock_client):
+    """A stopped export stops polling a running job instead of waiting for it to finish."""
+    service = mock_client._clients.export_jobs
+    service.CreateExportJob.return_value.export_job.export_id = "slow"
+    service.GetExportJob.return_value.export_job = jobs.ExportJob(
+        export_id="slow", status=jobs.EXPORT_JOB_STATUS_IN_PROGRESS
+    )
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(RuntimeError, match="Stopped waiting for export job slow"):
+        with download_export(mock_client, jobs.CreateExportJobRequest(), stop):
+            pass
+    service.GetExportJob.assert_called_once()
+
+
+def test_failed_job_does_not_wait_for_running_jobs(mock_client, mock_clients, make_channel, make_series_count_response):
+    """One failed job ends the export even while another job in the window is still running."""
+    mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
+    service = mock_client._clients.export_jobs
+    export_ids = iter(["failed", "running"])
+    service.CreateExportJob.side_effect = lambda _: MagicMock(export_job=jobs.ExportJob(export_id=next(export_ids)))
+    statuses = {"failed": jobs.EXPORT_JOB_STATUS_FAILED, "running": jobs.EXPORT_JOB_STATUS_IN_PROGRESS}
+    service.GetExportJob.side_effect = lambda request: jobs.GetExportJobResponse(
+        export_job=jobs.ExportJob(export_id=request.export_id, status=statuses[request.export_id])
+    )
+    frames = PolarsExportHandler(mock_client, channels_per_request=1).export(
+        [make_channel("a"), make_channel("b")],
+        0,
+        10,
+        batch_duration=datetime.timedelta(seconds=1),
+        buckets=10,
+        join_batches=False,
+    )
+    with pytest.raises(RuntimeError, match="failed.*FAILED"):
+        list(frames)
