@@ -1,3 +1,15 @@
+"""Build export job requests and download their results.
+
+An export job runs on the server and writes one file to object storage. A job reads from one
+of two sources:
+
+- **Raw SQL** selects stored points from the typed point tables and returns Parquet. It keeps
+  each channel's own timestamps and physical value type, but it can only read a stored dataset
+  and cannot merge several series into one channel.
+- **Compute** evaluates each channel as a compute series and returns gzipped CSV. It handles
+  derived and external datasets, decimation, and channels that match several series.
+"""
+
 from __future__ import annotations
 
 import collections
@@ -34,13 +46,23 @@ from nominal.ts import (
 logger = logging.getLogger(__name__)
 
 MAX_SQL_QUERY_LENGTH = 100_000
+"""Longest SQL query the export and SQL services accept, in characters."""
+
+_POLL_INITIAL_SECONDS = 0.25
+_POLL_MAX_SECONDS = 2.0
+_DOWNLOAD_ATTEMPTS = 3
+_TRANSIENT_STATUSES = (408, 429)
+_DOWNLOAD_TIMEOUT_SECONDS = (10, 120)  # connect, then each read
+_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 
 
 def _sql_string(value: str) -> str:
+    """Quote a caller-controlled value as a SQL string literal."""
     return "'" + value.replace("'", "''") + "'"
 
 
 def _channel_filter(channels: Sequence[Channel], tags: Mapping[str, str]) -> str:
+    """Return a WHERE clause selecting these channels of one dataset with exactly these tag values."""
     names = ", ".join(_sql_string(ch.name) for ch in channels)
     filters = [
         f"dataset_rid = {_sql_string(channels[0].data_source)}",
@@ -74,6 +96,8 @@ def raw_storage_types(
 
 
 RawSource = Literal["points_int", "points_double", "points_string", "mixed_numeric"]
+"""Where a channel's raw points live: one typed point table, or both numeric tables for a
+channel whose stored type changed between integers and floats."""
 
 _RAW_SOURCES: dict[frozenset[str], RawSource] = {
     frozenset({"INT64"}): "points_int",
@@ -86,6 +110,14 @@ _RAW_SOURCES: dict[frozenset[str], RawSource] = {
 def raw_sources(
     client: NominalClient, channels: Sequence[Channel], tags: Mapping[str, str]
 ) -> dict[tuple[str, str], RawSource]:
+    """Map each channel that raw SQL can export to its point table, keyed by dataset RID and name.
+
+    A channel is left out, and so exported through compute, when its dataset is derived, external,
+    or has a default aggregation, or when the SQL catalog does not list it.
+
+    Raises:
+        ValueError: If a listed channel has a physical type with no lossless Polars column type.
+    """
     by_dataset: dict[str, list[Channel]] = collections.defaultdict(list)
     for ch in channels:
         by_dataset[ch.data_source].append(ch)
@@ -112,6 +144,11 @@ def raw_sources(
 
 
 def raw_export_query(kind: RawSource, channels: Sequence[Channel], bounds: Bounds, tags: Mapping[str, str]) -> str:
+    """Return SQL for one long-format row per sample, ordered by time, within inclusive bounds.
+
+    The result has ``ts``, ``channel`` and ``value`` columns. A ``mixed_numeric`` result also has
+    ``integer_value``, and each row fills exactly one of the two value columns.
+    """
     # All caller-controlled strings are SQL literals.
     start_literal, end_literal = (
         _SecondsNanos.from_nanoseconds(ns).to_iso8601().removesuffix("Z").replace("T", " ")
@@ -140,6 +177,18 @@ def compute_export_request(
     buckets: int | None,
     resolution: int | None,
 ) -> jobs.CreateExportJobRequest:
+    """Build a compute job that writes gzipped CSV with integer nanosecond timestamps.
+
+    Args:
+        workspace: Workspace that owns the job and its output file.
+        channels: Channels keyed by the column name to use in the file. Compute appends tag values
+            to that name when a channel matches several series.
+        bounds: Time range to export.
+        tags: Exact tag values each channel must match.
+        buckets: Decimate to this many buckets. Mutually exclusive with ``resolution``.
+        resolution: Decimate to this sample interval in nanoseconds. With neither option, the job
+            exports every sample.
+    """
     if buckets is not None:
         spacing = data.ExportResolution(bucket_count=buckets)
     elif resolution is not None:
@@ -177,17 +226,53 @@ def compute_export_request(
     return jobs.CreateExportJobRequest(workspace_rid=workspace, compute=jobs.ComputeExportSource(definition=definition))
 
 
+def _fetch(url: str, file: BinaryIO, verify: str | None, expected_bytes: int) -> tuple[str, bool] | None:
+    """Download ``url`` into ``file`` from its start.
+
+    Returns:
+        None on success. Otherwise why the attempt failed and whether another attempt could succeed.
+        The reason never includes the URL, which is signed and therefore a credential.
+    """
+    file.seek(0)
+    file.truncate()
+    try:
+        with requests.get(url, stream=True, timeout=_DOWNLOAD_TIMEOUT_SECONDS, verify=verify) as response:
+            if response.status_code != 200:
+                # Storage rejects an expired or invalid URL with a 4xx status every time.
+                transient = response.status_code in _TRANSIENT_STATUSES or response.status_code >= 500
+                return f"HTTP {response.status_code}", transient
+            shutil.copyfileobj(response.raw, file, length=_DOWNLOAD_CHUNK_BYTES)
+    except (requests.RequestException, HTTPError) as error:
+        return type(error).__name__, True
+    if expected_bytes and file.tell() != expected_bytes:
+        return f"received {file.tell()} of {expected_bytes} bytes", True
+    return None
+
+
 @contextmanager
 def download_export(
     client: NominalClient, request: jobs.CreateExportJobRequest, stop: threading.Event
 ) -> Iterator[BinaryIO]:
-    """Run an export job and yield its downloaded file. Setting ``stop`` abandons a job that has not finished."""
+    """Run an export job and yield its result as a temporary file positioned at the start.
+
+    Blocks while the job runs, polling with a short backoff. A download that fails for a transient
+    reason is retried because the file is immutable. Job creation is not retried, since a replay
+    could start a second job.
+
+    Args:
+        client: Client whose export service runs the job.
+        request: Job to create.
+        stop: Set this to stop waiting. A job that has not finished is then abandoned with an error.
+
+    Raises:
+        RuntimeError: If the job does not complete, the wait is stopped, or the download keeps failing.
+    """
     started = time.monotonic()
     service = client._clients.export_jobs
     with translate_grpc_errors():
         export_id = service.CreateExportJob(request).export_job.export_id
         lookup = jobs.GetExportJobRequest(export_id=export_id)
-        interval = 0.25
+        interval = _POLL_INITIAL_SECONDS
         while True:
             job = service.GetExportJob(lookup).export_job
             if job.status == jobs.EXPORT_JOB_STATUS_COMPLETED:
@@ -196,25 +281,22 @@ def download_export(
                 raise RuntimeError(f"Export job {export_id} ended with status {jobs.ExportJobStatus.Name(job.status)}")
             if stop.wait(interval):
                 raise RuntimeError(f"Stopped waiting for export job {export_id} because the export ended")
-            interval = min(interval * 2, 2.0)
+            interval = min(interval * 2, _POLL_MAX_SECONDS)
 
     # Both compute and SQL write a single object. Only GetExportJob supplies the URL.
     if len(job.files) != 1 or not job.files[0].download_url:
         raise RuntimeError(f"Export job {export_id} did not return a single downloadable file")
+    result = job.files[0]
     ready = time.monotonic()
     with tempfile.TemporaryFile() as file:
-        try:
-            with requests.get(
-                job.files[0].download_url, stream=True, timeout=(10, 120), verify=client._clients.trust_store_path
-            ) as response:
-                if response.status_code != 200:
-                    raise RuntimeError(f"Export job {export_id} download returned HTTP {response.status_code}")
-                shutil.copyfileobj(response.raw, file, length=1024 * 1024)
-        except (requests.RequestException, HTTPError):
-            # HTTP exceptions can contain the signed URL, which is a credential.
-            raise RuntimeError(f"Could not download the result of export job {export_id}") from None
-        if job.files[0].size_bytes and file.tell() != job.files[0].size_bytes:
-            raise RuntimeError(f"Incomplete file for export job {export_id}")
+        for attempt in range(1, _DOWNLOAD_ATTEMPTS + 1):
+            failure = _fetch(result.download_url, file, client._clients.trust_store_path, result.size_bytes)
+            if failure is None:
+                break
+            reason, transient = failure
+            if not transient or attempt == _DOWNLOAD_ATTEMPTS or stop.wait(attempt):
+                raise RuntimeError(f"Could not download the result of export job {export_id}: {reason}")
+            logger.debug("Retrying the download for export job %s after %s", export_id, reason)
         logger.debug(
             "Export job %s (%s): ready in %.3fs, downloaded %d bytes in %.3fs",
             export_id,

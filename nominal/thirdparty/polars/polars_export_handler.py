@@ -1,3 +1,20 @@
+"""Stream channel data out of Nominal as Polars DataFrames."""
+
+# An export runs in three stages:
+#
+# 1. Plan (PolarsExportHandler._compute_export_jobs). Drop channels without data, find which
+#    channels raw SQL can read, choose the length of each output window, and group channels into
+#    jobs. Planning is lazy: the jobs of a window are built when the export reaches that window.
+# 2. Run (PolarsExportHandler._export_dataframes). Submit jobs to a bounded worker pool in
+#    plan order. Each worker creates the export job, waits for it, and downloads its file
+#    (nominal.thirdparty.polars._export_jobs).
+# 3. Assemble (nominal.thirdparty.polars._frames). Decode each file into frames, then either
+#    join all frames of a window into one frame or yield them as they are.
+#
+# An output window is the time range covered by the frames yielded together. A window holds one
+# or more jobs. A job exports a group of channels from one dataset over the window, or over a
+# shorter slice of it when a point budget requires that.
+
 import collections
 import concurrent.futures
 import dataclasses
@@ -48,18 +65,38 @@ from nominal.ts import (
 )
 
 DEFAULT_NUM_WORKERS = 8
+"""Jobs processed at once when ``num_workers`` is not given."""
+
 DEFAULT_POINTS_PER_DATAFRAME = 25_000_000
-DEFAULT_POINTS_PER_REQUEST = 1_000_000  # Previous per-request target, available for callers that opt into it.
+"""Samples targeted per output window when the window length is estimated from channel rates."""
+
+DEFAULT_POINTS_PER_REQUEST = 1_000_000
+"""A reasonable ``points_per_request`` for callers that want a per-job budget. No budget applies by default."""
+
 DEFAULT_CHANNELS_PER_REQUEST = 256
-_NATIVE_WINDOW_NS = 120_000_000_000
-_SMALL_NUMERIC_EXPORT_POINTS = 1_000_000
-_SERIES_COUNT_BATCH_SIZE = 40
+"""Channels per job when ``channels_per_request`` is not given."""
 
 MAX_NUM_BUCKETS = 1000
+"""No longer used by the handler. Kept so existing imports continue to work."""
 
 DEFAULT_EXPORTED_TIMESTAMP_COL_NAME = "timestamp"
+"""Name of the timestamp column, unless a requested channel already has that name."""
+
+# Window length for full-resolution, unjoined exports that skip rate sampling.
+_NATIVE_WINDOW_NS = 120_000_000_000
+# A long numeric export this small is cheaper as one job than as many two-minute windows.
+_SMALL_NUMERIC_EXPORT_POINTS = 1_000_000
+# Channels per series-count request. Larger batches are more likely to exceed service limits.
+_SERIES_COUNT_BATCH_SIZE = 40
 
 logger = logging.getLogger(__name__)
+
+_ChannelKey = tuple[str, str]
+
+
+def _key(channel: Channel) -> _ChannelKey:
+    """Identify a channel by dataset RID and name, since names repeat across datasets."""
+    return channel.data_source, channel.name
 
 
 def _windows(bounds: Bounds, step: int) -> Iterator[Bounds]:
@@ -71,7 +108,18 @@ def _windows(bounds: Bounds, step: int) -> Iterator[Bounds]:
 
 @dataclasses.dataclass(frozen=True)
 class _ExportJob:
-    """One independently downloadable job within an output time window."""
+    """One independently downloadable job within an output window.
+
+    Attributes:
+        channels: Channels to export, all from one dataset.
+        bounds: Inclusive time range of the job.
+        tags: Exact tag values each channel must match.
+        buckets: Bucket count for a decimated export.
+        resolution: Sample interval for a decimated export.
+        raw_kind: Point table to read with raw SQL, or None to use compute.
+        ambiguous_channels: Names of channels that match several series over the whole export.
+            Raw SQL cannot merge series, so each job checks these again for its own bounds.
+    """
 
     channels: Sequence[Channel]
     bounds: Bounds
@@ -83,7 +131,13 @@ class _ExportJob:
     ambiguous_channels: frozenset[str] = frozenset()
 
     def resolve_sources(self) -> Iterator[Self]:
-        """Use raw points when this window matches at most one series for the channel."""
+        """Yield the jobs to run in place of this one, moving channels to compute where needed.
+
+        A channel that matches several series over the whole export often matches only one within
+        a single window, for example when each ingested file covers a different time range. Such a
+        channel stays in the raw job. A channel that still matches several series in this job's
+        bounds, or whose count cannot be checked, moves to a compute job.
+        """
         if not self.raw_kind or not self.ambiguous_channels:
             yield self
             return
@@ -115,7 +169,7 @@ class _ExportJob:
         )
 
     def fit_query_limit(self) -> Iterator[Self]:
-        """Split only requests whose SQL exceeds the export API's 100,000 character limit."""
+        """Yield jobs whose SQL fits the query length limit, halving the channel group as needed."""
         if self.raw_kind is None or len(self.sql_query) <= MAX_SQL_QUERY_LENGTH:
             yield self
         elif len(self.channels) == 1:
@@ -128,11 +182,13 @@ class _ExportJob:
 
     @functools.cached_property
     def sql_query(self) -> str:
+        """SQL for a raw job. Only valid when ``raw_kind`` is set."""
         assert self.raw_kind is not None
         return raw_export_query(self.raw_kind, self.channels, self.bounds, self.tags)
 
 
 def _get_exported_timestamp_channel(channel_names: list[str]) -> str:
+    """Return ``timestamp``, or the first ``timestamp.N`` that no requested channel uses."""
     name = DEFAULT_EXPORTED_TIMESTAMP_COL_NAME
     index = 0
     while name in channel_names:
@@ -144,6 +200,7 @@ def _get_exported_timestamp_channel(channel_names: list[str]) -> str:
 def _export_job(
     job: _ExportJob, client: NominalClient, time_col: str, join_batches: bool, stop: threading.Event
 ) -> list[pl.DataFrame]:
+    """Run one planned job on a worker thread and return its frames with integer nanosecond timestamps."""
     workspace = client._clients.resolve_default_workspace_rid()
     frames = []
     for batch in job.resolve_sources():
@@ -158,6 +215,7 @@ def _export_job(
                     read_raw_frames(file, batch.channels, time_col, join_batches, batch.raw_kind == "mixed_numeric")
                 )
         else:
+            # Short column names keep the request small. They map back to channel names when the file is read.
             wire_channels = {str(i): ch for i, ch in enumerate(batch.channels)}
             request = compute_export_request(
                 workspace,
@@ -208,13 +266,19 @@ class PolarsExportHandler:
                 rate-based sizing when ``batch_duration`` is omitted.
             channels_per_request: Maximum number of channels in one job.
             num_workers: Maximum number of jobs processed concurrently.
+
+        Raises:
+            ValueError: If any size or count is less than one.
         """
-        if min(channels_per_request, num_workers) < 1 or (
-            points_per_dataframe is not None and points_per_dataframe < 1
-        ):
-            raise ValueError("Frame size, channel count, and worker count must be positive")
-        if points_per_request is not None and points_per_request < 1:
-            raise ValueError("points_per_request must be positive")
+        options = {
+            "points_per_request": points_per_request,
+            "points_per_dataframe": points_per_dataframe,
+            "channels_per_request": channels_per_request,
+            "num_workers": num_workers,
+        }
+        for name, value in options.items():
+            if value is not None and value < 1:
+                raise ValueError(f"{name} must be positive")
         self._client = client
         self._points_per_request = points_per_request
         self._points_per_dataframe = points_per_dataframe
@@ -232,11 +296,17 @@ class PolarsExportHandler:
         *,
         join_batches: bool = True,
     ) -> Iterator[Iterator[_ExportJob]]:
-        """Plan channel groups once and yield jobs for successive output windows.
+        """Plan the export and yield the jobs of each output window, in time order.
+
+        Channel grouping is decided once. The jobs of a window are only built when that window is
+        consumed, so a long export does not hold its whole plan in memory.
 
         `channels` is expected to be already filtered to exportable data types by the caller.
         """
         started = time.monotonic()
+        tags = tags or {}
+
+        # 1. Keep channels that have data, with the number of series each one matches.
         matches = list(
             _channels_with_series_counts(
                 channels,
@@ -249,107 +319,111 @@ class PolarsExportHandler:
         )
         if not matches:
             return
-        sources = (
-            raw_sources(self._client, [ch for ch, count in matches if count is not None], tags or {})
-            if buckets is None and resolution is None
-            else {}
-        )
-        multi_series = {(ch.data_source, ch.name) for ch, count in matches if count is not None and count > 1}
         channels = [ch for ch, _ in matches]
-        duration_ns, sizes = self._window_size(
+        multi_series = {_key(ch) for ch, count in matches if count is not None and count > 1}
+
+        # 2. Find the channels raw SQL can read. Decimation and unknown series counts need compute.
+        decimated = buckets is not None or resolution is not None
+        counted = [ch for ch, count in matches if count is not None]
+        sources = {} if decimated else raw_sources(self._client, counted, tags)
+
+        # 3. Choose the output window. Rates are sampled only when a size option needs them.
+        window_ns, sizes = self._window_size(
             channels,
             time_range,
             tags,
             batch_duration,
             sources,
-            native=not join_batches,
-            multi_series=bool(multi_series),
+            join_batches=join_batches,
+            any_multi_series=bool(multi_series),
         )
         if sizes is not None:
-            channels = [ch for ch in channels if (ch.data_source, ch.name) in sizes]
+            # A channel that was sampled and has no rate has nothing to export.
+            channels = [ch for ch in channels if _key(ch) in sizes]
         if not channels:
             return
-        multiple_windows = time_range.duration > duration_ns
-        channels_by_datasource: dict[tuple[str, RawSource | None, str | None], list[Channel]] = collections.defaultdict(
-            list
-        )
+
+        # 4. Group channels that can share a job: same dataset and same source.
+        # A multi-series channel only suits raw SQL when a single window can isolate one series.
+        multiple_windows = time_range.duration > window_ns
+        compatible: dict[tuple[str, RawSource | None, str | None], list[Channel]] = collections.defaultdict(list)
         for channel in channels:
-            key = (channel.data_source, channel.name)
+            key = _key(channel)
             kind = sources.get(key) if multiple_windows or key not in multi_series else None
             # A channel with historical type changes needs its own lossless dtype decision per window.
-            separate = channel.name if kind == "mixed_numeric" else None
-            channels_by_datasource[channel.data_source, kind, separate].append(channel)
+            alone = channel.name if kind == "mixed_numeric" else None
+            compatible[channel.data_source, kind, alone].append(channel)
 
+        # 5. Split each group to respect the channel cap and any point budget.
         single_series = {key for key, kind in sources.items() if kind != "mixed_numeric"} - multi_series
-        groups = []
-        for (_, kind, _), channels_in_source in channels_by_datasource.items():
-            for group, step_ns in self._channel_groups(channels_in_source, sizes or {}, duration_ns, single_series):
-                to_check = frozenset(ch.name for ch in group if (ch.data_source, ch.name) in multi_series)
+        templates: list[tuple[_ExportJob, int | None]] = []
+        for (_, kind, _), group_channels in compatible.items():
+            for group, slice_ns in self._channel_groups(group_channels, sizes or {}, window_ns, single_series):
                 template = _ExportJob(
                     channels=group,
                     bounds=time_range,
-                    tags=tags or {},
+                    tags=tags,
                     buckets=buckets,
                     resolution=resolution,
                     raw_kind=kind,
-                    ambiguous_channels=to_check,
+                    ambiguous_channels=frozenset(ch.name for ch in group if _key(ch) in multi_series),
                 )
-                groups.append((template, step_ns))
+                templates.append((template, slice_ns))
         logger.debug(
             "Export plan: %d channels, window %.3fs, %d channel groups, %d workers, planning %.3fs",
             len(channels),
-            duration_ns / 1e9,
-            len(groups),
+            window_ns / 1e9,
+            len(templates),
             self._num_workers,
             time.monotonic() - started,
         )
 
         def jobs_for_window(window: Bounds) -> Iterator[_ExportJob]:
-            for template, step in groups:
-                subdivisions = _windows(window, step) if step is not None else (window,)
-                for bounds in subdivisions:
+            for template, slice_ns in templates:
+                slices = _windows(window, slice_ns) if slice_ns is not None else (window,)
+                for bounds in slices:
                     yield from dataclasses.replace(template, bounds=bounds).fit_query_limit()
 
-        for window in _windows(time_range, duration_ns):
+        for window in _windows(time_range, window_ns):
             yield jobs_for_window(window)
 
     def _window_size(
         self,
         channels: Sequence[Channel],
         bounds: Bounds,
-        tags: Mapping[str, str] | None,
+        tags: Mapping[str, str],
         duration: datetime.timedelta | None,
-        sources: Mapping[tuple[str, str], RawSource],
+        sources: Mapping[_ChannelKey, RawSource],
         *,
-        native: bool,
-        multi_series: bool,
-    ) -> tuple[int, dict[tuple[str, str], PointEstimate] | None]:
-        """Return a window duration and, only when sampled for a point budget, the channel sizes."""
-        span = bounds.duration
-        fixed = duration // datetime.timedelta(microseconds=1) * 1000 if duration is not None else None
-        if fixed is not None and self._points_per_request is None:
-            return fixed, None
-        if span == 0:
-            return fixed or 1, None
+        join_batches: bool,
+        any_multi_series: bool,
+    ) -> tuple[int, dict[_ChannelKey, PointEstimate] | None]:
+        """Choose the output window length in nanoseconds.
 
-        if (
-            native
-            and fixed is None
-            and self._points_per_request is None
-            and self._points_per_dataframe is None
-            and all((ch.data_source, ch.name) in sources for ch in channels)
-        ):
-            # One cheap count can replace many waves of small fixed-width numeric jobs.
-            if (
-                span > 2 * self._num_workers * _NATIVE_WINDOW_NS
-                and len(channels) <= SAMPLE_BATCH_SIZE
-                and not multi_series
-                and all(source in {"points_int", "points_double"} for source in sources.values())
-            ):
-                samples = sample_sizes(self._client, channels, bounds, tags, bucket_count=1)
-                totals = [size.total for size in samples.values() if size.total is not None]
-                if len(totals) == len(channels) and sum(totals) <= _SMALL_NUMERIC_EXPORT_POINTS:
-                    return span, None
+        The first rule that applies wins:
+
+        1. ``batch_duration`` without ``points_per_request`` is used as given.
+        2. A zero-length range is a single window and is never sampled.
+        3. An unjoined export with no size options, whose channels can all use raw SQL, uses
+           two-minute windows, or one window when a count confirms the result is small.
+        4. Otherwise channel rates are sampled. ``batch_duration`` is kept if given. If not, the
+           window targets ``points_per_dataframe`` samples at the combined peak rate.
+
+        Returns:
+            The window length, and each channel's estimate when rule 4 sampled rates. The estimates
+            omit channels with no samples. They are None when no sampling took place.
+        """
+        span = bounds.duration
+        fixed_ns = duration // datetime.timedelta(microseconds=1) * 1000 if duration is not None else None
+        if fixed_ns is not None and self._points_per_request is None:
+            return fixed_ns, None
+        if span == 0:
+            return fixed_ns or 1, None
+
+        no_size_options = fixed_ns is None and self._points_per_request is None and self._points_per_dataframe is None
+        if not join_batches and no_size_options and all(_key(ch) in sources for ch in channels):
+            if not any_multi_series and self._is_small_numeric_export(channels, bounds, tags, sources):
+                return span, None
             return _NATIVE_WINDOW_NS, None
 
         sizes = estimate_export_sizes(
@@ -360,21 +434,51 @@ class PolarsExportHandler:
             self._num_workers,
             require_all=self._points_per_request is not None,
         )
-        if fixed is not None:
-            return fixed, sizes
+        if fixed_ns is not None:
+            return fixed_ns, sizes
         rate = sum(size.peak_rate for size in sizes.values())
         target = self._points_per_dataframe or DEFAULT_POINTS_PER_DATAFRAME
-        step = max(1, int(target * 1e9 / rate)) if rate else span
-        return min(span, step), sizes
+        window_ns = max(1, int(target * 1e9 / rate)) if rate else span
+        return min(span, window_ns), sizes
+
+    def _is_small_numeric_export(
+        self,
+        channels: Sequence[Channel],
+        bounds: Bounds,
+        tags: Mapping[str, str],
+        sources: Mapping[_ChannelKey, RawSource],
+    ) -> bool:
+        """Whether a long export is confirmed small enough to run as one window instead of many.
+
+        One count request can replace many waves of small fixed-width jobs. The check only runs
+        when it fits in a single request and the export is long enough for the saving to matter.
+        Any channel without a complete count keeps the fixed windows.
+        """
+        if bounds.duration <= 2 * self._num_workers * _NATIVE_WINDOW_NS or len(channels) > SAMPLE_BATCH_SIZE:
+            return False
+        if any(source not in ("points_int", "points_double") for source in sources.values()):
+            return False
+        samples = sample_sizes(self._client, channels, bounds, tags, bucket_count=1)
+        totals = [size.total for size in samples.values() if size.total is not None]
+        return len(totals) == len(channels) and sum(totals) <= _SMALL_NUMERIC_EXPORT_POINTS
 
     def _channel_groups(
         self,
         channels: Sequence[Channel],
-        sizes: Mapping[tuple[str, str], PointEstimate],
+        sizes: Mapping[_ChannelKey, PointEstimate],
         duration_ns: int,
-        single_series: set[tuple[str, str]],
+        single_series: set[_ChannelKey],
     ) -> Iterator[tuple[Sequence[Channel], int | None]]:
-        """Pack channels by estimated rate, splitting oversized channels into shorter jobs."""
+        """Split channels that may share a job into groups within the channel cap and point budget.
+
+        Without ``points_per_request`` or rate estimates, groups are filled up to the channel cap.
+        With both, channels are packed by estimated points per window, fastest channel first.
+
+        Yields:
+            A channel group and its time slice length in nanoseconds. The slice is None when the
+            group runs once per window. A single channel that exceeds the point budget on its own
+            gets a slice short enough to fit the budget.
+        """
         if self._points_per_request is None or not sizes:
             for batch in batched(channels, self._channels_per_request):
                 yield batch, None
@@ -382,12 +486,11 @@ class PolarsExportHandler:
 
         group: list[Channel] = []
         group_points = 0.0
-        for channel in sorted(channels, key=lambda ch: sizes[ch.data_source, ch.name].peak_rate, reverse=True):
-            key = (channel.data_source, channel.name)
-            size = sizes[key]
+        for channel in sorted(channels, key=lambda ch: sizes[_key(ch)].peak_rate, reverse=True):
+            size = sizes[_key(channel)]
             points = size.peak_rate * duration_ns / 1e9
             # A window cannot contain more samples than its single series has in the full export.
-            if key in single_series and size.total is not None:
+            if _key(channel) in single_series and size.total is not None:
                 points = min(points, size.total)
             if points > self._points_per_request:
                 yield [channel], max(1, int(self._points_per_request * 1e9 / size.peak_rate))
@@ -416,13 +519,17 @@ class PolarsExportHandler:
         """Yield exported data one DataFrame at a time.
 
         Only DOUBLE, INT, and STRING channels flow through the export pipeline; channels of any
-        other data type are filtered out with a warning. Each batch requires export jobs and
-        object storage in the client’s selected workspace. Job and download failures propagate
-        during iteration, including after earlier batches have been yielded.
+        other data type are filtered out with a warning. A channel passed more than once is
+        exported once. Each batch requires export jobs and object storage in the client's selected
+        workspace.
+
+        Nothing is requested until the first DataFrame is read. Job and download failures
+        propagate during iteration, including after earlier batches have been yielded. Closing
+        the iterator early stops waiting for jobs that are still running.
 
         Args:
             channels: Channels to export. Frames carry channel names without a source dataset RID.
-                Keep each input channel’s ``data_source`` to identify its dataset.
+                Keep each input channel's ``data_source`` to identify its dataset.
             start: Start of the export time range (nanoseconds UTC).
             end: End of the export time range (nanoseconds UTC).
             tags: Exact tags to match. Export sizing uses the :ref:`compute-filter-limits`.
@@ -431,7 +538,7 @@ class PolarsExportHandler:
                 known series counts in stored datasets without a default aggregation. A long numeric
                 selection can use one window when a count confirms a small result. Other exports
                 estimate the window from the channel rates, targeting 25 million samples by default.
-            timestamp_type: Output timestamp representation (`epoch_seconds`, `iso8601`, etc.).
+            timestamp_type: Output timestamp representation (`epoch_seconds`, `iso_8601`, etc.).
             buckets: Decimate each channel to at most this many buckets per request. Mutually
                 exclusive with `resolution`.
             resolution: Decimate each channel to samples at this interval (nanoseconds).
@@ -446,10 +553,15 @@ class PolarsExportHandler:
             Polars DataFrames covering successive time slices of the export range.
 
         Raises:
-            ValueError: On first iteration if ``join_batches=True`` and two exportable input channels
-                have the same name, even across datasets. Iteration also raises for unsupported
-                physical storage types or when a raw window mixes floats and integers that cannot
-                be represented together without losing precision.
+            ValueError: On first iteration if the arguments are invalid, or if ``join_batches=True``
+                and two exportable input channels have the same name, even across datasets.
+                Iteration also raises for unsupported physical storage types, when a raw window
+                mixes floats and integers that cannot be represented together without losing
+                precision, or when a joined raw window has several samples for one channel at the
+                same timestamp.
+            RuntimeError: During iteration if an export job does not complete or its result cannot
+                be downloaded. Also raised before any job starts if rate-based sizing is needed and
+                a channel cannot be sized while a point budget is set, or no channel can be sized.
         """
         if not channels:
             logger.warning("No channels requested for export-- returning")
@@ -457,20 +569,19 @@ class PolarsExportHandler:
 
         if None not in (buckets, resolution):
             raise ValueError("Cannot export data decimated with both buckets and resolution")
+        if (resolution is not None and resolution < 1) or (buckets is not None and buckets < 1):
+            raise ValueError("Decimation resolution and bucket count must be positive")
+        if batch_duration is not None and batch_duration <= datetime.timedelta(0):
+            raise ValueError("batch_duration must be positive")
+        if end < start:
+            raise ValueError("end must be at or after start")
 
         supported_channels = [ch for ch in channels if ch.data_type in POLARS_TYPES]
         unsupported = len(channels) - len(supported_channels)
         if unsupported:
             logger.warning("Could not determine datatypes of %d channels -- ignoring for export", unsupported)
         # A channel requested twice is still one column.
-        supported_channels = list({(ch.data_source, ch.name): ch for ch in supported_channels}.values())
-
-        if batch_duration is not None and batch_duration <= datetime.timedelta(0):
-            raise ValueError("batch_duration must be positive")
-        if end < start:
-            raise ValueError("end must be at or after start")
-        if (resolution is not None and resolution < 1) or (buckets is not None and buckets < 1):
-            raise ValueError("Decimation resolution and bucket count must be positive")
+        supported_channels = list({_key(ch): ch for ch in supported_channels}.values())
 
         names = [channel.name for channel in supported_channels]
         if join_batches:
@@ -481,7 +592,7 @@ class PolarsExportHandler:
         export_jobs = self._compute_export_jobs(
             supported_channels,
             Bounds(start, end),
-            tags or {},
+            tags,
             buckets,
             resolution,
             batch_duration,
@@ -497,40 +608,56 @@ class PolarsExportHandler:
         timestamp_type: _AnyExportableTimestampType,
         join_batches: bool,
     ) -> Iterator[pl.DataFrame]:
-        jobs = ((window, job) for window, group in enumerate(export_jobs) for job in group)
-        upcoming = next(jobs, None)
+        """Run planned jobs on a worker pool and yield frames one output window at a time.
+
+        Jobs are submitted in plan order and at most ``num_workers`` are outstanding, counting
+        finished jobs whose frames have not been yielded. That bounds both the work started ahead
+        of the consumer and the frames held in memory. Windows are always yielded in time order.
+
+        A joined export yields one frame per window and prefetches only the next window, because
+        joined frames can be wide. An unjoined export yields each job's frames as the job finishes
+        and may use idle workers for any later window.
+
+        Args:
+            export_jobs: The jobs of each output window, in time order.
+            time_column: Name of the timestamp column in every frame.
+            timestamp_type: Representation to convert timestamps to before yielding.
+            join_batches: Whether to join each window's frames into one.
+        """
+        planned = ((window, job) for window, group in enumerate(export_jobs) for job in group)
+        upcoming = next(planned, None)
+        # Insertion order is submission order, so the first entry always belongs to the oldest window.
         pending: dict[concurrent.futures.Future[list[pl.DataFrame]], tuple[int, _ExportJob]] = {}
-        results: list[tuple[str | None, list[pl.DataFrame]]] = []
+        window_results: list[tuple[str | None, list[pl.DataFrame]]] = []
         stop = threading.Event()
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=self._num_workers)
         try:
             while upcoming is not None or pending:
                 while upcoming is not None and len(pending) < self._num_workers:
                     window, job = upcoming
-                    # Joined frames can be wide. Prefetch only the next output window.
                     if join_batches and pending and window > next(iter(pending.values()))[0] + 1:
                         break
                     future = pool.submit(_export_job, job, self._client, time_column, join_batches, stop)
                     pending[future] = upcoming
-                    upcoming = next(jobs, None)
+                    upcoming = next(planned, None)
 
-                first = next(iter(pending))
-                window = pending[first][0]
+                oldest = next(iter(pending))
+                window = pending[oldest][0]
                 if join_batches:
-                    # Submission order keeps a channel's temporal subdivisions sorted.
-                    _, job = pending.pop(first)
-                    single = job.channels[0].name if len(job.channels) == 1 else None
-                    results.append((single, first.result()))
-                    if (not pending or next(iter(pending.values()))[0] != window) and (
-                        upcoming is None or upcoming[0] != window
-                    ):
-                        joined = join_window(results, time_column)
-                        results.clear()
+                    # Taking results in submission order keeps a channel's time slices adjacent and sorted.
+                    _, job = pending.pop(oldest)
+                    sole_channel = job.channels[0].name if len(job.channels) == 1 else None
+                    window_results.append((sole_channel, oldest.result()))
+                    more_submitted = bool(pending) and next(iter(pending.values()))[0] == window
+                    more_planned = upcoming is not None and upcoming[0] == window
+                    if not more_submitted and not more_planned:
+                        joined = join_window(window_results, time_column)
+                        window_results.clear()
                         if not joined.is_empty():
                             yield format_time_col(joined, time_column, timestamp_type)
                 else:
-                    active = (future for future, (index, _) in pending.items() if index == window)
-                    done = next(concurrent.futures.as_completed(active))
+                    in_window = (future for future, (index, _) in pending.items() if index == window)
+                    done = next(concurrent.futures.as_completed(in_window))
                     del pending[done]
                     for frame in done.result():
                         yield format_time_col(frame, time_column, timestamp_type)

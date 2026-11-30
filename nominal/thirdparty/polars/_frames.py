@@ -1,4 +1,9 @@
-"""Decode export files and assemble caller-visible Polars frames on integer nanosecond clocks."""
+"""Decode export files and assemble caller-visible Polars frames.
+
+Every frame built here keeps time as integer nanoseconds since the Unix epoch in a column named
+by the caller. Joining and concatenation happen on those integers so nearby samples never merge.
+`format_time_col` converts the column to the requested representation as the last step.
+"""
 
 import itertools
 from collections.abc import Mapping, Sequence
@@ -9,9 +14,11 @@ from nominal.core.channel import Channel, ChannelDataType
 from nominal.ts import Epoch, Iso8601, Relative, _AnyExportableTimestampType, _SecondsNanos, _to_typed_timestamp_type
 
 POLARS_TYPES = {ChannelDataType.INT: pl.Int64, ChannelDataType.DOUBLE: pl.Float64, ChannelDataType.STRING: pl.String}
+"""Column type for each exportable channel type. Channels of any other type are not exported."""
 
 
 def format_time_col(df: pl.DataFrame, time_col: str, timestamp_type: _AnyExportableTimestampType) -> pl.DataFrame:
+    """Convert integer nanoseconds to the requested type: UTC datetimes for ISO 8601, otherwise ``Float64``."""
     timestamp = _to_typed_timestamp_type(timestamp_type)
     nanos = pl.col(time_col)
     if isinstance(timestamp, Iso8601):
@@ -53,6 +60,7 @@ def _native_clock_frames(points: pl.DataFrame, names: Sequence[str], time_col: s
 
 
 def _exact_float(integers: pl.Series, channel: str) -> pl.Series:
+    """Convert integers to ``Float64``, raising if any value would be rounded."""
     floating = integers.cast(pl.Float64)
     if not floating.cast(pl.Int64, strict=False).equals(integers):
         raise ValueError(f"Channel {channel!r} mixes floats and integers that lose precision in Float64")
@@ -80,6 +88,22 @@ def _wide_frame(df: pl.DataFrame, time_col: str, schema: Mapping[str, type[pl.Da
 def read_raw_frames(
     file: BinaryIO, channels: Sequence[Channel], time_col: str, joined: bool, mixed_numeric: bool
 ) -> list[pl.DataFrame]:
+    """Turn one raw SQL result into frames with one column per channel.
+
+    Args:
+        file: Parquet file of long-format samples, as selected by `raw_export_query`.
+        channels: Channels the job requested, all from one dataset.
+        time_col: Name for the integer nanosecond timestamp column.
+        joined: If True, return one frame holding every requested channel, with nulls where a
+            channel has no sample. If False, return one frame per distinct set of sample times,
+            holding only channels that have samples.
+        mixed_numeric: Whether the file carries the extra ``integer_value`` column of a channel
+            stored as both integers and floats.
+
+    Raises:
+        ValueError: If a mixed-type channel cannot be held in one column without rounding, or a
+            joined result has two samples for the same channel and timestamp.
+    """
     names = [ch.name for ch in channels]
     columns = None
     if not joined and len(names) == 1:
@@ -99,15 +123,33 @@ def read_raw_frames(
     if not joined:
         return _native_clock_frames(points, names, time_col)
     # Use the caller-safe timestamp name before pivoting a channel named "ts".
-    wide = points.with_columns(pl.col("ts").dt.epoch("ns").alias(time_col)).pivot(
-        on="channel", index=time_col, values="value"
-    )
+    long = points.with_columns(pl.col("ts").dt.epoch("ns").alias(time_col))
+    try:
+        wide = long.pivot(on="channel", index=time_col, values="value")
+    except pl.exceptions.ComputeError as error:
+        # A wide frame has one cell per channel and timestamp, so Polars rejects repeated samples.
+        raise ValueError(
+            "A channel has several samples at the same timestamp, which a joined frame cannot hold. "
+            "Use join_batches=False."
+        ) from error
     return [_wide_frame(wide, time_col, dict.fromkeys(names, points.schema["value"]))]
 
 
 def read_compute_frames(
     file: BinaryIO, channels: Mapping[str, Channel], time_col: str, joined: bool
 ) -> list[pl.DataFrame]:
+    """Turn one compute result into a single typed frame, or no frame for an empty unjoined result.
+
+    Args:
+        file: Gzipped CSV whose columns are named by the keys of ``channels``. A channel that
+            matched several series has one column per series, named ``<key>_<tag values>``.
+        channels: Requested channels keyed by their column name in the file.
+        time_col: Name for the integer nanosecond timestamp column.
+        joined: Whether an empty result should still yield a frame with the requested columns.
+
+    Raises:
+        ValueError: If a per-series column would take the name of another requested channel.
+    """
     schema = {ch.name: POLARS_TYPES[ch.data_type] for ch in channels.values() if ch.data_type is not None}
     csv = pl.read_csv(file, infer_schema_length=0, schema_overrides={"timestamp": pl.Int64}, raise_if_empty=False)
     if csv.is_empty():
@@ -127,6 +169,19 @@ def read_compute_frames(
 
 
 def join_window(results: Sequence[tuple[str | None, list[pl.DataFrame]]], time_col: str) -> pl.DataFrame:
+    """Combine every job result of one output window into a single frame sorted by time.
+
+    Args:
+        results: Job results in submission order. Each pairs the job's frames with its channel
+            name when the job exported exactly one channel, or None otherwise. Consecutive results
+            for the same channel are time slices of it and are stacked. All other frames are
+            outer-joined on the timestamp.
+        time_col: Name of the integer nanosecond timestamp column shared by every frame.
+
+    Raises:
+        ValueError: If two jobs return the same column, or a channel's slices mix integers and
+            floats that cannot share a column without rounding.
+    """
     groups = []
     # The planner submits each channel's time slices consecutively. Multi-channel jobs
     # can return both SQL and compute frames, which must be joined on time.

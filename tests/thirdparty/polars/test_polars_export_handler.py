@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 
 import polars as pl
 import pytest
+import requests
 
 from nominal.core.bounds import Bounds
 from nominal.core.channel import ChannelDataType
@@ -19,6 +20,7 @@ from nominal.protos.compute.v1 import (
 )
 from nominal.protos.exportjobs.v1 import export_jobs_pb2 as jobs
 from nominal.thirdparty.polars._export_jobs import download_export
+from nominal.thirdparty.polars._frames import read_raw_frames
 from nominal.thirdparty.polars._point_counts import PointEstimate, _estimate_response
 from nominal.thirdparty.polars.polars_export_handler import (
     PolarsExportHandler,
@@ -866,3 +868,70 @@ def test_failed_job_does_not_wait_for_running_jobs(mock_client, mock_clients, ma
     )
     with pytest.raises(RuntimeError, match="failed.*FAILED"):
         list(frames)
+
+
+def _completed_job(mock_client, size_bytes=0):
+    service = mock_client._clients.export_jobs
+    service.CreateExportJob.return_value.export_job.export_id = "job"
+    service.GetExportJob.return_value.export_job = jobs.ExportJob(
+        export_id="job",
+        status=jobs.EXPORT_JOB_STATUS_COMPLETED,
+        files=[jobs.ExportFile(download_url="https://storage.example/file?signature=secret", size_bytes=size_bytes)],
+    )
+
+
+def _download_response(body: bytes, status_code: int = 200):
+    response = MagicMock()
+    response.__enter__.return_value.status_code = status_code
+    response.__enter__.return_value.raw = io.BytesIO(body)
+    return response
+
+
+def test_download_retries_and_discards_a_partial_file(mock_client, monkeypatch):
+    """A truncated or failed download is retried from the start, so the caller reads only the complete file."""
+    _completed_job(mock_client, size_bytes=8)
+    attempts = [_download_response(b"part"), requests.ConnectionError("reset"), _download_response(b"complete")]
+    monkeypatch.setattr("requests.get", MagicMock(side_effect=attempts))
+    no_stop = MagicMock(wait=MagicMock(return_value=False))
+    with download_export(mock_client, jobs.CreateExportJobRequest(), no_stop) as file:
+        assert file.read() == b"complete"
+
+
+def test_download_failure_does_not_reveal_the_signed_url(mock_client, monkeypatch):
+    """After the last attempt the error names the job and failure, never the signed URL."""
+    _completed_job(mock_client)
+    get = MagicMock(side_effect=requests.ConnectionError("https://storage.example/file?signature=secret"))
+    monkeypatch.setattr("requests.get", get)
+    no_stop = MagicMock(wait=MagicMock(return_value=False))
+    with pytest.raises(RuntimeError, match="export job job: ConnectionError") as raised:
+        with download_export(mock_client, jobs.CreateExportJobRequest(), no_stop):
+            pass
+    assert "secret" not in str(raised.value)
+    assert raised.value.__cause__ is None and raised.value.__suppress_context__ is False
+    assert get.call_count == 3
+
+
+@pytest.mark.parametrize(("status", "attempts"), [(403, 1), (503, 3)])
+def test_download_retries_only_transient_statuses(mock_client, monkeypatch, status, attempts):
+    """A rejected signed URL fails at once, while a server error uses every attempt."""
+    _completed_job(mock_client)
+    get = MagicMock(side_effect=lambda *_, **__: _download_response(b"", status))
+    monkeypatch.setattr("requests.get", get)
+    no_stop = MagicMock(wait=MagicMock(return_value=False))
+    with pytest.raises(RuntimeError, match=f"HTTP {status}"):
+        with download_export(mock_client, jobs.CreateExportJobRequest(), no_stop):
+            pass
+    assert get.call_count == attempts
+
+
+def test_joined_raw_frame_rejects_repeated_samples(make_channel):
+    """Two samples for one channel at one timestamp raise a clear error instead of a Polars pivot failure."""
+    points = pl.DataFrame(
+        {"ts": [0, 0], "channel": ["signal", "signal"], "value": [1.0, 2.0]},
+        schema={"ts": pl.Datetime("ns"), "channel": pl.String, "value": pl.Float64},
+    )
+    file = io.BytesIO()
+    points.write_parquet(file)
+    file.seek(0)
+    with pytest.raises(ValueError, match="several samples at the same timestamp.*join_batches=False"):
+        read_raw_frames(file, [make_channel("signal")], "timestamp", joined=True, mixed_numeric=False)

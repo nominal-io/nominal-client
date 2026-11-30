@@ -56,22 +56,49 @@ for i, df in enumerate(
 `start` and `end` are integer epoch nanoseconds.
 For data on the run's asset, get the dataset with {py:meth}`~nominal.core.Asset.get_dataset` instead, as in [Runs](/guides/runs.md#create-a-run-from-datasets).
 
-For raw channels that each match one series in a stored dataset, the handler downloads typed Parquet and aligns channels in Polars. A channel split across ingest files can join a raw job when exactly one series matches its tags in that job’s time window. Channels that still match multiple series in that window use compute. Decimated and derived channels also use compute. Both paths require async export jobs in the selected workspace.
+The handler is experimental. Before you rely on an export, check that:
 
-Set `batch_duration` to choose a time window. With no sizing options, unjoined full-resolution exports use two-minute windows when all channels have known series counts in stored datasets without a default aggregation. For long numeric selections that fit in one metadata request, the handler can combine the entire range into one window if it contains at most one million samples. A missing count keeps the two-minute windows. Joined and decimated exports estimate the window from channel rates, targeting 25 million samples by default. Set `points_per_dataframe` to request a different target or enable rate-based sizing for native frames. An explicit duration skips rate estimation unless you also set `points_per_request`.
+- Your deployment has export storage configured. Each window runs as asynchronous export jobs in the client's selected workspace.
+- Your channels are `DOUBLE`, `INT` or `STRING`. The handler skips other types with a warning.
+- Your code handles a failure part-way through. Iteration raises if a job doesn't complete or its result can't be downloaded. Batches yielded before the failure are still valid.
 
-When you set `points_per_request`, the handler estimates how many samples each channel contributes to a job. For a raw channel with one matching series and one storage type, a complete sample count over the selection caps that estimate. A short burst within a sampled interval can still exceed the target.
+### How an export runs
 
-Each job can include up to 256 channels by default. The handler yields time windows in order. Joined exports can process two adjacent windows concurrently. With `join_batches=False`, the handler can use spare workers for later windows when each window contains only a few jobs. Use `num_workers` to tune concurrency for your deployment and available memory.
+The handler splits the time range into windows and yields them in order.
+Each window runs one or more export jobs. A job covers up to 256 channels of one dataset by default, and reads them in one of two ways:
 
-Some behavior to check before you rely on an export:
+| Path | Used for | Result |
+| --- | --- | --- |
+| Raw SQL | Full-resolution channels of a stored dataset that match one series in the window | Each channel's own timestamps and stored value type |
+| Compute | Decimated exports, derived or external datasets, datasets with a default aggregation, and channels that match several series | Values in the channel's reported type, with one column per series when a channel matches several |
 
-- The handler is experimental. It exports `DOUBLE`, `INT` and `STRING` channels, and skips other types with a warning.
-- The deployment needs export storage configured. Iteration raises if a job or its download fails. Batches yielded before the failure are still available.
+A channel split across ingest files often matches one series per window. When the export has more than one window, the handler checks such a channel for each window and uses raw SQL wherever exactly one series matches.
+
+Nothing is requested until you read the first DataFrame. If you stop iterating early, the handler stops waiting for jobs that are still running.
+
+### Choose the window size
+
+`batch_duration` sets the time each window covers. If you leave it out, the handler chooses:
+
+| Export | Window |
+| --- | --- |
+| `join_batches=False` at full resolution, with every channel readable by raw SQL | Two minutes. A sparse numeric export can run as a single window instead: up to 200 channels that each match one series, at most one million samples in total, over a range longer than about half an hour with the default workers. |
+| Any other export | Sized from sampled channel rates to hold about 25 million samples. |
+
+Set `points_per_dataframe` to change the sample target. Setting it also switches the first kind of export to rate-based sizing.
+
+Set `points_per_request` to give each job its own sample budget. The handler then estimates how many samples each channel contributes, packs channels into jobs within the budget, and splits a channel that exceeds the budget on its own into shorter jobs. This applies with or without `batch_duration`, and raises `RuntimeError` before any job starts if a channel can't be sized. Without a budget, rate-based sizing raises only when no channel can be sized. A short burst within a sampled interval can still exceed the budget.
+
+Joined exports work on two adjacent windows at once. With `join_batches=False`, spare workers start later windows when a window has only a few jobs. Use `num_workers` to tune concurrency for your deployment and available memory.
+
+### Timestamps and value types
+
 - The default epoch timestamps are `Float64`. Use `timestamp_type="iso_8601"` for UTC datetimes with nanosecond precision.
 - Batches outer-join channels on timestamp by default, so missing values are nulls.
-
-Raw SQL reads the physical storage type from the SQL channel catalog. A channel reported as `DOUBLE` can contain signed integers. Its raw frames preserve `Int64` values, including counters above `2**53`. An unsupported physical type such as `UINT64` on an otherwise eligible numeric channel raises `ValueError` during planning. If a channel changes between signed integers and floats, a window containing both uses `Float64` only if every integer converts exactly. Otherwise iteration raises `ValueError`. Select a tag or a window that isolates the storage type to export those samples separately.
+- Raw SQL returns the stored value type. A channel reported as `DOUBLE` can hold signed integers, and its frames then keep `Int64` values, including counters above `2**53`.
+- A stored type with no exact Polars equivalent, such as `UINT64`, raises `ValueError` before any job starts.
+- If a channel changes between signed integers and floats, a window that contains both uses `Float64` when every integer converts exactly. Otherwise iteration raises `ValueError`. Select a tag or a window that isolates one storage type to export those samples separately.
+- A joined export raises `ValueError` if a raw channel has several samples at the same timestamp. Use `join_batches=False` for that data.
 
 ### Identify the source dataset
 

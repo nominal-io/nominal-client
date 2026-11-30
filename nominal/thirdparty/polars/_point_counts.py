@@ -1,4 +1,9 @@
-"""Compute point counts used for optional export sizing."""
+"""Estimate how many samples channels hold, for optional export sizing.
+
+Estimates come from compute's series summary, which returns either counted buckets or, for a
+sparse series, the samples themselves. They are approximate: a burst shorter than a bucket is
+averaged over that bucket.
+"""
 
 import concurrent.futures
 import functools
@@ -13,11 +18,15 @@ from nominal.core.bounds import Bounds
 from nominal.core.channel import Channel
 from nominal.core.client import NominalClient
 from nominal.protos.compute.v1 import compute_pb2, execution_results_pb2
+from nominal.protos.types.time import time_pb2
 from nominal.ts import _SecondsNanos
 
 logger = logging.getLogger(__name__)
 
 SAMPLE_BATCH_SIZE = 200
+"""Channels summarized per compute request."""
+
+_RATE_BUCKETS = 100
 
 
 @dataclass(frozen=True)
@@ -28,45 +37,61 @@ class PointEstimate:
     total: int | None
 
 
-def _estimate_response(
-    series: execution_results_pb2.ComputationResult, span_ns: int, bucket_count: int
-) -> PointEstimate | None:
-    if series.HasField("numeric_buckets"):
-        if any(not b.statistics.HasField("count") for b in series.numeric_buckets.buckets):
-            return None
-        counts = [b.statistics.count for b in series.numeric_buckets.buckets]
-    elif series.HasField("categorical_buckets"):
-        counts = [sum(b.statistics.count_by_category_index.values()) for b in series.categorical_buckets.buckets]
-    else:
-        paged = False
-        if series.HasField("numeric_samples"):
-            timestamps = [p.timestamp for p in series.numeric_samples.samples]
-            paged = bool(series.numeric_samples.next_page_token)
-        elif series.HasField("categorical_samples"):
-            timestamps = [p.timestamp for p in series.categorical_samples.samples]
-            paged = bool(series.categorical_samples.next_page_token)
-        elif series.HasField("numeric_sample") or series.HasField("categorical_sample"):
-            single = series.numeric_sample if series.HasField("numeric_sample") else series.categorical_sample
-            timestamps = [single.sample.timestamp] if single.HasField("sample") else []
-        else:
-            logger.warning("Unrecognized compute response type: %s", series.WhichOneof("kind"))
-            return None
-        if paged and not timestamps:
-            return None
-        nanos = (_SecondsNanos.from_proto(ts).to_nanoseconds() for ts in timestamps)
-        shortest = min((b - a for a, b in pairwise(nanos) if b > a), default=0)
-        rate = len(timestamps) * 1e9 / span_ns if span_ns else 0.0
-        if shortest:
-            rate = max(rate, 1e9 / shortest)
-        return PointEstimate(rate, None if paged else len(timestamps))
-
+def _bucket_estimate(counts: Sequence[int], span_ns: int, bucket_count: int) -> PointEstimate:
+    """Estimate from per-bucket sample counts. The busiest bucket sets the peak rate."""
     total = sum(counts)
     rate = total * 1e9 / span_ns if span_ns else 0.0
     if len(counts) > 1 and span_ns:
-        # The compute service uses a fixed time grid. The first bucket label can fall anywhere in the requested range.
+        # The compute service uses a fixed time grid. The first bucket label can fall anywhere in the
+        # requested range, so derive the width from the request instead of from the labels.
         width_ns = max(1, span_ns // bucket_count)
         rate = max(rate, max(counts) * 1e9 / width_ns)
     return PointEstimate(rate, total)
+
+
+def _sample_estimate(timestamps: Sequence[time_pb2.Timestamp], paged: bool, span_ns: int) -> PointEstimate | None:
+    """Estimate from undecimated samples. The closest pair of distinct timestamps sets the peak rate.
+
+    A paged response holds only the first samples, so its total is unknown.
+    """
+    if paged and not timestamps:
+        return None
+    nanos = (_SecondsNanos.from_proto(ts).to_nanoseconds() for ts in timestamps)
+    shortest = min((b - a for a, b in pairwise(nanos) if b > a), default=0)
+    rate = len(timestamps) * 1e9 / span_ns if span_ns else 0.0
+    if shortest:
+        rate = max(rate, 1e9 / shortest)
+    return PointEstimate(rate, None if paged else len(timestamps))
+
+
+def _estimate_response(
+    series: execution_results_pb2.ComputationResult, span_ns: int, bucket_count: int
+) -> PointEstimate | None:
+    """Estimate one channel from its series summary, or return None when the summary has no usable count.
+
+    Args:
+        series: Summary of the channel over the requested range.
+        span_ns: Length of the requested range in nanoseconds.
+        bucket_count: Number of buckets requested, which sets the expected bucket width.
+    """
+    if series.HasField("numeric_buckets"):
+        statistics = [bucket.statistics for bucket in series.numeric_buckets.buckets]
+        counted = all(stats.HasField("count") for stats in statistics)
+        return _bucket_estimate([stats.count for stats in statistics], span_ns, bucket_count) if counted else None
+    if series.HasField("categorical_buckets"):
+        counts = [sum(b.statistics.count_by_category_index.values()) for b in series.categorical_buckets.buckets]
+        return _bucket_estimate(counts, span_ns, bucket_count)
+    if series.HasField("numeric_samples"):
+        samples = series.numeric_samples
+        return _sample_estimate([p.timestamp for p in samples.samples], bool(samples.next_page_token), span_ns)
+    if series.HasField("categorical_samples"):
+        labels = series.categorical_samples
+        return _sample_estimate([p.timestamp for p in labels.samples], bool(labels.next_page_token), span_ns)
+    if series.HasField("numeric_sample") or series.HasField("categorical_sample"):
+        single = series.numeric_sample if series.HasField("numeric_sample") else series.categorical_sample
+        return _sample_estimate([single.sample.timestamp] if single.HasField("sample") else [], False, span_ns)
+    logger.warning("Unrecognized compute response type: %s", series.WhichOneof("kind"))
+    return None
 
 
 def sample_sizes(
@@ -106,14 +131,21 @@ def estimate_export_sizes(
     num_workers: int,
     require_all: bool,
 ) -> dict[tuple[str, str], PointEstimate]:
-    """Use the highest observed rate for unknown channels when sizing a frame approximately."""
+    """Estimate every channel's peak rate, leaving out channels confirmed to have no samples.
+
+    A channel whose estimate failed is assumed to be as fast as the fastest known channel, which
+    keeps windows conservatively small.
+
+    Raises:
+        RuntimeError: If an estimate failed and ``require_all`` is set, or no channel has a known rate.
+    """
     # The service allows 500 channel computations in flight. Two batches of 200 leave headroom.
     sample = functools.partial(
         sample_sizes,
         client,
         bounds=bounds,
         tags=tags,
-        bucket_count=100,
+        bucket_count=_RATE_BUCKETS,
     )
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(num_workers, 2)) as pool:
         sizes = {
