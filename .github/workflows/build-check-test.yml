@@ -76,11 +76,13 @@ jobs:
         run: |
           python3 -m json.tool release-please-config.json
           python3 -m json.tool .release-please-manifest.json
-      # Validates config structure only — targets the PR branch, not main,
+      # Validates config structure only, using the checked-out commit rather than main,
       # so the computed version bump is not meaningful here.
       - name: Dry-run release-please
         run: |
-          TARGET="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+          # Fork PR checkouts have a detached merge commit, not the fork's branch.
+          TARGET="release-config-validation"
+          git branch "$TARGET" HEAD
           npx release-please release-pr \
             --dry-run \
             --local \
