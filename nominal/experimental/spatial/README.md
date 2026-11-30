@@ -107,6 +107,36 @@ or finer one is rejected rather than converted into a range nothing can line up 
 the column costs one extra pass over the file, so it is only read when you name it. Without it, the
 panel has no way to map playhead position onto per-point time and renders the whole cloud at once.
 
+## Partitioning capture frames
+
+Pass `frame_column="frame"` when the CSV identifies capture frames. Nominal partitions points by
+geometry within each frame and stores all frames in one spatial model. The method returns one
+ingestion job. Your Nominal deployment must support frame partitioning before you use this option.
+All frame partitions are committed together when that job finishes. This does not enable later
+imports to append frames to an already committed model.
+
+Every data row needs a frame ID. Rows with the same ID, after trimming whitespace, belong to the
+same frame and can appear anywhere in the file. Supply the timestamp arguments to align the cloud
+with the workbook playhead. You can use the same column for both `frame_column` and
+`timestamp_column` when each frame has its own timestamp and every point in the frame shares that
+value. Use the same text representation across the frame, such as `1.0` for every row.
+Zero is a valid frame ID and relative timestamp. Frame grouping is explicit, so a timestamp column
+is not automatically treated as a frame key, and static clouds keep their existing import behavior.
+
+For a scan CSV whose `time` column repeats one relative timestamp per scan:
+
+```python
+job = spatial.add_point_cloud_csv(
+    "scans.csv",
+    frame_column="time",
+    timestamp_column="time",
+    timestamp_type=Relative("seconds", start=recording_start),
+)
+```
+
+Use the recording's timestamp origin for `recording_start`. Per-point timestamps that differ
+within a scan need a separate frame ID column instead.
+
 ## Attaching to runs and assets
 
 `Asset` and `Run` do not know about spatials — the type is experimental — so these are functions taking

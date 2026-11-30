@@ -211,6 +211,7 @@ class Spatial(HasRid, RefreshableGrpcMixin[spatial_pb2.Spatial]):
         column_types: Mapping[str, ColumnDataType] | None = None,
         rgb_column: str | None = None,
         rgb_attribute: str = "color",
+        frame_column: str | None = None,
     ) -> IngestionJob: ...
 
     @overload
@@ -223,6 +224,7 @@ class Spatial(HasRid, RefreshableGrpcMixin[spatial_pb2.Spatial]):
         rgb_attribute: str = "color",
         timestamp_column: str,
         timestamp_type: Relative,
+        frame_column: str | None = None,
     ) -> IngestionJob: ...
 
     def add_point_cloud_csv(
@@ -234,6 +236,7 @@ class Spatial(HasRid, RefreshableGrpcMixin[spatial_pb2.Spatial]):
         rgb_attribute: str = "color",
         timestamp_column: str | None = None,
         timestamp_type: Relative | None = None,
+        frame_column: str | None = None,
     ) -> IngestionJob:
         """Upload a point-cloud CSV and add it to this spatial's model.
 
@@ -241,6 +244,9 @@ class Spatial(HasRid, RefreshableGrpcMixin[spatial_pb2.Spatial]):
         columns are classified as real or string by sampling the first ~1000 data rows.
         Numeric columns are always typed real -- pass ``column_types`` to ask for int on
         a column you know holds integers.
+
+        Pass ``frame_column`` when the CSV labels capture frames. The import partitions
+        each frame by geometry independently and stores all frames in one spatial model.
 
         The import runs asynchronously, so this returns as soon as the ingest is
         *accepted*, not when the point cloud is queryable. Poll the returned job to
@@ -270,6 +276,10 @@ class Spatial(HasRid, RefreshableGrpcMixin[spatial_pb2.Spatial]):
                 can read per-point time in -- nanoseconds, microseconds, milliseconds or
                 seconds -- since it re-reads the raw column values in a unit picked at
                 view time and cannot name any other.
+            frame_column: Column holding a frame ID on every data row. Points with the
+                same ID after trimming whitespace belong to the same frame. Rows from
+                different frames can be interleaved. You can pass the same column as
+                ``timestamp_column`` when its value identifies exactly one frame.
 
         Returns:
             The submitted ingest job. Follow it with `status` and `refresh()`, which is
@@ -286,8 +296,10 @@ class Spatial(HasRid, RefreshableGrpcMixin[spatial_pb2.Spatial]):
             ValueError: If only one of ``timestamp_column`` / ``timestamp_type`` is given,
                 ``timestamp_type`` reads the column in a unit the 3D panel cannot, the CSV
                 is empty or uses quoting, lacks x/y/z columns, ``column_types`` names a
-                column or type that does not exist, ``rgb_column`` is not in the header, or
-                ``timestamp_column`` is missing from the header or holds a non-numeric value.
+                column or type that does not exist, ``rgb_column`` is not in the header,
+                ``timestamp_column`` is missing from the header or holds a non-numeric value,
+                or ``frame_column`` is set and the CSV has no data rows, no frame column,
+                or a row without a frame ID.
         """
         # Everything the timestamp pair says is checked here, before the file is read and
         # long before it is uploaded. The ingest is irreversible -- a retry after a failure
@@ -310,6 +322,7 @@ class Spatial(HasRid, RefreshableGrpcMixin[spatial_pb2.Spatial]):
             rgb_attribute=rgb_attribute,
             timestamp_column=timestamp_column,
             time_unit="seconds" if timestamp_type is None else timestamp_type.unit,
+            frame_column=frame_column,
         )
         source_handle = self._upload_csv(described.path)
         job = self._submit_ingest(source_handle, described)

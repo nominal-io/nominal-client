@@ -189,15 +189,19 @@ class _ImportConfig:
     attributes: tuple[_Attribute, ...]
     columns: _ColumnSelection
     geometry_type: _GeometryType = _GeometryType.POINT
+    frame_column: int | None = None
 
     def _to_wire(self) -> dict[str, Any]:
+        file_format: dict[str, object] = {
+            "kind": "csv",
+            "geometry_type": self.geometry_type.value,
+            "columns": self.columns._to_wire(),
+        }
+        if self.frame_column is not None:
+            file_format["frame_column"] = self.frame_column
         return {
             "archetype": {"attributes": [attribute._to_wire() for attribute in self.attributes]},
-            "format": {
-                "kind": "csv",
-                "geometry_type": self.geometry_type.value,
-                "columns": self.columns._to_wire(),
-            },
+            "format": file_format,
         }
 
 
@@ -243,6 +247,8 @@ class _CsvScan:
     """The first `_TYPE_INFERENCE_SAMPLE_ROWS` rows, split and padded to the header width."""
     time_extent: tuple[float, float] | None
     """Raw `(min, max)` of the time column in its own units, or None if none was named."""
+    frame_index: int | None
+    """Zero-based index of the frame column, or None if none was named."""
 
 
 def _describe_point_cloud_csv(
@@ -253,6 +259,7 @@ def _describe_point_cloud_csv(
     rgb_attribute: str = "color",
     timestamp_column: str | None = None,
     time_unit: _LiteralTimeUnit = "seconds",
+    frame_column: str | None = None,
 ) -> _PointCloudCsv:
     """Read a point-cloud CSV and build everything the ingest request needs from it.
 
@@ -263,8 +270,10 @@ def _describe_point_cloud_csv(
         FileNotFoundError: If `csv_path` does not exist.
         ValueError: If `time_unit` is one the 3D panel cannot read, the CSV is empty,
             uses quoting, lacks x/y/z columns, `column_types` names a column or type
-            that does not exist, `rgb_column` is not in the header, or
-            `timestamp_column` is missing from the header or holds a non-numeric value.
+            that does not exist, `rgb_column` is not in the header,
+            `timestamp_column` is missing from the header or holds a non-numeric value,
+            or `frame_column` is set and the CSV has no data rows, no frame column,
+            or a row without a frame ID.
     """
     if time_unit not in _MICROSECONDS_PER_TIME_UNIT:
         raise ValueError(
@@ -276,7 +285,7 @@ def _describe_point_cloud_csv(
     if not path.exists():
         raise FileNotFoundError(f"No such file: {path}")
 
-    scan = _scan_csv(path, timestamp_column)
+    scan = _scan_csv(path, timestamp_column, frame_column)
     return _PointCloudCsv(
         path=path,
         import_config=_build_import_config(
@@ -289,14 +298,12 @@ def _describe_point_cloud_csv(
 # --- reading the file ---------------------------------------------------------
 
 
-def _scan_csv(path: Path, timestamp_column: str | None, n_samples: int = _TYPE_INFERENCE_SAMPLE_ROWS) -> _CsvScan:
-    """Read the file once to sample rows, measure the time column, and reject quoting.
+def _scan_csv(path: Path, timestamp_column: str | None, frame_column: str | None) -> _CsvScan:
+    """Sample rows, measure the time column, and validate the CSV in one pass.
 
-    One pass answers all three because their needs overlap: classification wants
-    the first `n_samples` rows, the time extent wants every row, and the quoting
-    check wants every row too. A prefix-only quoting check is not enough -- a
-    quoted field anywhere in the file shifts every attribute after it -- and one
-    sequential local read is cheap against an upload of the same bytes.
+    Check every row for unsupported quoting and, when configured, missing frame IDs
+    before uploading. Only the first `_TYPE_INFERENCE_SAMPLE_ROWS` rows are sampled
+    for classification.
 
     The extent has to come from every row rather than the sample: the renderer
     interpolates the playhead across it, so a maximum short of the real one clips
@@ -316,7 +323,8 @@ def _scan_csv(path: Path, timestamp_column: str | None, n_samples: int = _TYPE_I
         headers = tuple(h.strip() for h in header_line.split(","))
         if not any(headers):
             raise ValueError("CSV header is empty")
-        index = None if timestamp_column is None else _column_index(headers, timestamp_column, "timestamp_column")
+        time_index = None if timestamp_column is None else _column_index(headers, timestamp_column, "timestamp_column")
+        frame_index = None if frame_column is None else _column_index(headers, frame_column, "frame_column")
 
         for line_number, line in enumerate(f, start=2):
             row = line.rstrip("\r\n")
@@ -324,22 +332,28 @@ def _scan_csv(path: Path, timestamp_column: str | None, n_samples: int = _TYPE_I
                 continue
             _reject_quoted_fields(row, f"line {line_number}")
 
-            if len(samples) < n_samples:
+            if len(samples) < _TYPE_INFERENCE_SAMPLE_ROWS:
                 samples.append(_split_row(row, len(headers)))
 
-            if index is not None:
-                value = _time_value(row, index, timestamp_column, line_number)
+            if frame_index is not None:
+                frame_id = _field(row, frame_index)
+                if frame_id is None or not frame_id.strip():
+                    raise ValueError(f"frame_column {frame_column!r} has no frame ID on line {line_number}")
+
+            if time_index is not None:
+                value = _time_value(row, time_index, timestamp_column, line_number)
                 if value is not None:
                     # Plain comparisons rather than min()/max(): this runs once per
                     # row of a file that can hold tens of millions.
                     minimum = min(minimum, value)
                     maximum = max(maximum, value)
 
-    if index is None:
-        return _CsvScan(headers=headers, samples=tuple(samples), time_extent=None)
-    if minimum > maximum:
+    if frame_index is not None and not samples:
+        raise ValueError("CSV has no frame rows")
+    if time_index is not None and minimum > maximum:
         raise ValueError(f"timestamp_column {timestamp_column!r} has no values to derive a time range from")
-    return _CsvScan(headers=headers, samples=tuple(samples), time_extent=(minimum, maximum))
+    time_extent = None if time_index is None else (minimum, maximum)
+    return _CsvScan(headers=headers, samples=tuple(samples), time_extent=time_extent, frame_index=frame_index)
 
 
 def _reject_quoted_fields(line: str, where: str) -> None:
@@ -468,6 +482,7 @@ def _build_import_config(
             string=tuple(i for i, _ in columns["string"]),
             rgb=rgb,
         ),
+        frame_column=scan.frame_index,
     )
 
 

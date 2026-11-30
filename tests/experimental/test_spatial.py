@@ -258,6 +258,7 @@ def test_ingest_targets_this_spatial_and_records_the_uploaded_object(
     assert opts.target.existing.spatial_rid == _SPATIAL_RID
     assert opts.target.new is None
     assert opts.dagger_import_config["format"]["geometry_type"] == "Point"
+    assert "frame_column" not in opts.dagger_import_config["format"]
     # source_uri is the backend's to fill in from the presigned URL.
     assert "source_uri" not in opts.dagger_import_config
 
@@ -266,6 +267,51 @@ def test_ingest_targets_this_spatial_and_records_the_uploaded_object(
     # A cloud with no time column gets no invented range.
     assert not request.spatial.HasField("start_timestamp")
     assert list(request.update_mask.paths) == ["source_handle"]
+
+
+@pytest.mark.parametrize(("frame_column", "column_index"), [("frame", 0), ("t_s", 4), (None, None)])
+def test_ingest_submits_all_frames_as_one_timed_job(
+    clients: MagicMock, spatial: Spatial, tmp_path: Path, frame_column: str | None, column_index: int | None
+) -> None:
+    """An explicit frame ID or shared scan timestamp can group points while preserving the measured time range."""
+    csv = _csv(tmp_path, "frame,x,y,z,t_s\nscan-a,0,0,0,0\nscan-b,1,1,1,45\n scan-a ,2,2,2,0\n")
+    with _stubbed_upload() as upload:
+        job = spatial.add_point_cloud_csv(
+            csv,
+            timestamp_column="t_s",
+            timestamp_type=Relative("seconds", start=0),
+            frame_column=frame_column,
+        )
+
+    upload.assert_called_once()
+    clients.ingest.ingest.assert_called_once()
+    assert job.rid == _JOB_RID
+    opts = clients.ingest.ingest.call_args.args[1].options.point_cloud
+    assert opts.target.existing.spatial_rid == _SPATIAL_RID
+    assert opts.dagger_import_config["format"].get("frame_column") == column_index
+    assert [attr["header"]["name"] for attr in opts.dagger_import_config["archetype"]["attributes"]] == ["t_s", "frame"]
+    request = clients.spatial.UpdateSpatial.call_args.args[0]
+    assert request.spatial.properties["relative_end_us"] == "45000000"
+
+
+@pytest.mark.parametrize(
+    ("csv_text", "message"),
+    [
+        (_STATIC_CSV, "frame_column 'frame' is not in the CSV header"),
+        ("x,y,z,frame\n\n", "CSV has no frame rows"),
+        ("x,y,z,frame\n0,0,0,scan-a\n1,1,1, \n", "frame_column 'frame' has no frame ID on line 3"),
+        ("x,y,z,frame\n0,0,0\n", "frame_column 'frame' has no frame ID on line 2"),
+    ],
+)
+def test_ingest_requires_frame_ids_before_uploading(
+    clients: MagicMock, spatial: Spatial, tmp_path: Path, csv_text: str, message: str
+) -> None:
+    """A missing frame column, row, or ID fails before upload or ingest submission."""
+    with _stubbed_upload() as upload, pytest.raises(ValueError, match=message):
+        spatial.add_point_cloud_csv(_csv(tmp_path, csv_text), frame_column="frame")
+
+    upload.assert_not_called()
+    clients.ingest.ingest.assert_not_called()
 
 
 def test_ingest_merges_onto_server_properties_not_a_stale_snapshot(
