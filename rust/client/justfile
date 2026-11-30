@@ -14,9 +14,11 @@ fallback := "Building with the newest theme and sphinx-rustdoc failed; building 
 # warnings fail the build, as in CI. The nomctl command reference is generated from
 # `nomctl help-all`, run with `cargo run`, and the Rust API reference from `cargo rustdoc`'s JSON
 # output, by sphinx-rustdoc.
+# Sphinx starts cargo and rustdoc as subprocesses, including on hosts with a second Rust install.
 [group('docs')]
+[env("PATH", parent_directory(`rustup which --toolchain 1.98.1 cargo`) + PATH_VAR_SEP + env_var("PATH"))]
 build-docs:
-    rustup run 1.98.1 uv run --group docs {{sphinx}}
+    uv run --group docs {{sphinx}}
 
 # As build-docs, with the newest theme and sphinx-rustdoc, and the ones uv.lock pins if that fails.
 # CI builds and publishes with this (the root rust-docs.yml workflow).

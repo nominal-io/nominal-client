@@ -55,8 +55,10 @@ fallback := "Building with the newest theme and sphinx-rustdoc failed; building 
 # Build the docs (docs/) into docs/_build/dirhtml with the theme and sphinx-rustdoc uv.lock pins;
 # warnings fail the build, as in CI. The Rust API reference is built from `cargo rustdoc`'s JSON
 # output, by sphinx-rustdoc. Uses its own venv, .venv-docs.
+# Sphinx starts cargo and rustdoc as subprocesses, including on hosts with a second Rust install.
+[env("PATH", parent_directory(`rustup which --toolchain 1.98.1 cargo`) + PATH_VAR_SEP + env_var("PATH"))]
 build-docs $UV_PROJECT_ENVIRONMENT=".venv-docs":
-    rustup run 1.98.1 uv run {{docs}} {{sphinx}}
+    uv run {{docs}} {{sphinx}}
 
 # As build-docs, with the newest theme and sphinx-rustdoc, and the ones uv.lock pins if that fails.
 # CI builds and publishes with this (the root rust-docs.yml workflow).
