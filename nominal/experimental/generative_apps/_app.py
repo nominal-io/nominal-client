@@ -3,8 +3,8 @@ from __future__ import annotations
 import io
 import re
 import tarfile
-import time
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Protocol, Self, Sequence
 
 from nominal.core import NominalClient
@@ -21,6 +21,27 @@ from nominal.ts import IntegralNanosecondsUTC
 _TAG_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}")
 
 
+class GenerativeAppVersionTrust(Enum):
+    """How far Nominal trusts a version's bundle, which decides how the app is shown."""
+
+    SIGNED = "SIGNED"
+    """Published with a signature and served as a trusted app."""
+    SANDBOXED = "SANDBOXED"
+    """Published unsigned, to be shown only inside a sandboxed frame."""
+    UNKNOWN = "UNKNOWN"
+    """Unset, or a trust level a newer server sent that this SDK doesn't know."""
+
+    @classmethod
+    def _from_proto(cls, value: app_version_pb2.AppVersionTrust.ValueType) -> GenerativeAppVersionTrust:
+        match value:
+            case app_version_pb2.APP_VERSION_TRUST_SIGNED:
+                return cls.SIGNED
+            case app_version_pb2.APP_VERSION_TRUST_SANDBOXED:
+                return cls.SANDBOXED
+            case _:
+                return cls.UNKNOWN
+
+
 @dataclass(frozen=True)
 class GenerativeAppVersion:
     """One immutable bundle of a generative app, identified within its app by tag."""
@@ -28,8 +49,7 @@ class GenerativeAppVersion:
     rid: str
     app_rid: str
     tag: str
-    sandboxed: bool
-    """Whether the version was published unsigned, to be shown only inside a sandboxed frame."""
+    trust: GenerativeAppVersionTrust
     created_at: IntegralNanosecondsUTC
 
     @classmethod
@@ -38,7 +58,7 @@ class GenerativeAppVersion:
             rid=version.rid,
             app_rid=version.app_rid,
             tag=version.tag,
-            sandboxed=version.trust == app_version_pb2.APP_VERSION_TRUST_SANDBOXED,
+            trust=GenerativeAppVersionTrust._from_proto(version.trust),
             created_at=version.created_at.ToNanoseconds(),
         )
 
@@ -67,7 +87,7 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
         with translate_grpc_errors():
             return self._clients.generative_apps.GetApp(app_pb2.GetAppRequest(app_rid=self.rid)).app
 
-    def publish_html(self, html: str, *, source: str | None = None, tag: str | None = None) -> GenerativeAppVersion:
+    def publish_html(self, html: str, tag: str, *, source: str | None = None) -> GenerativeAppVersion:
         """Publish a page as a new sandboxed version of this app.
 
         The page is uploaded to the app's workspace and the version is created from it. The new version
@@ -80,10 +100,9 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
 
         Args:
             html: The app's index.html.
-            source: Original source the page was built from, stored with the version as source.txt.
             tag: Label for the version, unique among the app's versions: up to 128 lowercase letters, digits,
-                ".", "_" and "-", starting with a letter or digit. Defaults to "v" and the current time in
-                milliseconds.
+                ".", "_" and "-", starting with a letter or digit.
+            source: Original source the page was built from, stored with the version as source.txt.
 
         Returns:
             The new version.
@@ -96,9 +115,7 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
             raise ValueError("html must be non-empty")
         if source == "":
             raise ValueError("source must be non-empty when given")
-        if tag is None:
-            tag = f"v{time.time_ns() // 1_000_000}"
-        elif not _TAG_PATTERN.fullmatch(tag):
+        if not _TAG_PATTERN.fullmatch(tag):
             raise ValueError(
                 f"tag {tag!r} must be 1 to 128 lowercase letters, digits, '.', '_' or '-', "
                 "starting with a letter or digit"
