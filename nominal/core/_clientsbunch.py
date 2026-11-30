@@ -312,8 +312,8 @@ class ClientsBunch:
             user_agent=agent,
             auth_header=f"Bearer {token}",
             header_provider=header_provider,
-            # A replay can mask a committed write with a refusal, such as a taken app version tag, and trigger
-            # incorrect skill-file cleanup.
+            # A replay can mask a committed write with a refusal: skill writes would trigger incorrect skill-file
+            # cleanup, and a created app version would surface as a taken tag.
             no_retry_methods=(
                 ("nominal.file_store.v1.FilesService", "ApplyFileChanges"),
                 ("nominal.nova.v1.AppVersionService", "CreateAppVersion"),

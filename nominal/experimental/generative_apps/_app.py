@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import re
 import tarfile
 import time
 from dataclasses import dataclass, field
@@ -15,6 +16,9 @@ from nominal.core._utils.pagination_tools import DEFAULT_PAGE_SIZE, paginate_grp
 from nominal.protos.nova.v1 import app_pb2, app_pb2_grpc, app_version_pb2, app_version_pb2_grpc
 from nominal.protos.uploads.v1 import uploads_pb2, uploads_pb2_grpc
 from nominal.ts import IntegralNanosecondsUTC
+
+# The tag rule the app version service enforces.
+_TAG_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}")
 
 
 @dataclass(frozen=True)
@@ -77,20 +81,28 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
         Args:
             html: The app's index.html.
             source: Original source the page was built from, stored with the version as source.txt.
-            tag: Label for the version, unique among the app's versions: lowercase letters, digits, ".", "_"
-                and "-", starting with a letter or digit. Defaults to "v" and the current time in milliseconds.
+            tag: Label for the version, unique among the app's versions: up to 128 lowercase letters, digits,
+                ".", "_" and "-", starting with a letter or digit. Defaults to "v" and the current time in
+                milliseconds.
 
         Returns:
             The new version.
 
         Raises:
-            ValueError: If `html` or `source` is empty. Nothing is uploaded.
+            ValueError: If `html` or `source` is empty, or `tag` is not a valid label. Nothing is uploaded.
             NominalAlreadyExistsError: If the app already has a version with this tag.
         """
         if not html:
             raise ValueError("html must be non-empty")
         if source == "":
             raise ValueError("source must be non-empty when given")
+        if tag is None:
+            tag = f"v{time.time_ns() // 1_000_000}"
+        elif not _TAG_PATTERN.fullmatch(tag):
+            raise ValueError(
+                f"tag {tag!r} must be 1 to 128 lowercase letters, digits, '.', '_' or '-', "
+                "starting with a letter or digit"
+            )
         files = {"index.html": html} if source is None else {"index.html": html, "source.txt": source}
         upload_key = _put_multipart_upload_to(
             self.workspace_rid,
@@ -104,10 +116,7 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
             max_workers=1,
         ).key
         request = app_version_pb2.CreateAppVersionRequest(
-            app_version=app_version_pb2.AppVersion(
-                app_rid=self.rid,
-                tag=f"v{time.time_ns() // 1_000_000}" if tag is None else tag,
-            ),
+            app_version=app_version_pb2.AppVersion(app_rid=self.rid, tag=tag),
             sandboxed_bundle=app_version_pb2.SandboxedAppBundle(upload_object_key=upload_key),
         )
         with translate_grpc_errors():
