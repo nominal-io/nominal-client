@@ -6,12 +6,22 @@
 name: E2E Tests (Staging)
 
 on:
-  push:
-    branches: ["main"]
-  pull_request:
-    types: [opened, reopened, synchronize]
-    branches: ["main"]
-  workflow_dispatch:
+  workflow_call:
+    secrets:
+      E2E_NOMINAL_STAGING_API_KEY:
+        required: true
+      E2E_NOMINAL_STAGING_WORKSPACE_RID:
+        required: true
+      E2E_NOMINAL_PRODUCTION_API_KEY:
+        required: true
+      E2E_NOMINAL_PRODUCTION_WORKSPACE_RID:
+        required: true
+      E2E_NOMINAL_AZURE_STAGING_API_KEY:
+        required: true
+      E2E_NOMINAL_AZURE_STAGING_WORKSPACE_RID:
+        required: true
+      E2E_IMPERSONATION_DEST_USER_RID:
+        required: true
 
 # Serialize e2e runs per-ref so we don't overwhelm staging with concurrent
 # test suites from the same branch.  A new push cancels the in-flight run.

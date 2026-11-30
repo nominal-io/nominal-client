@@ -1,0 +1,322 @@
+name: SDK checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 5 * * 1'
+  # Manual dispatch runs the full suite on the selected ref.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-checks-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  select:
+    name: Select affected checks
+    runs-on: depot-ubuntu-24.04-small
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+      client-packages: ${{ steps.plan.outputs.client-packages }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -m unittest discover -s ci
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          FULL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+          SHADOW: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && vars.SDK_SELECTIVE_CI_ENABLED != 'true' }}
+          SKIP_E2E: ${{ github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]') }}
+        run: |
+          args=(--base "$BASE" --head "$HEAD")
+          case "$EVENT" in
+            push) args+=(--direct --docs-producers) ;;
+            schedule|workflow_dispatch) args+=(--full) ;;
+          esac
+          if [[ "$FULL" == true ]]; then args+=(--full); fi
+          if [[ "$SHADOW" == true ]]; then args+=(--shadow); fi
+          if [[ "$SKIP_E2E" == true ]]; then args+=(--skip-e2e); fi
+          python3 ci/affected.py "${args[@]}"
+      - name: Report selected jobs
+        env:
+          SELECTED: ${{ steps.plan.outputs.jobs }}
+          RECOMMENDED: ${{ steps.plan.outputs.recommended }}
+        run: |
+          echo "Selector recommendation: $RECOMMENDED" >> "$GITHUB_STEP_SUMMARY"
+          echo "Scheduled after shadow, docs producer and trust rules: $SELECTED" >> "$GITHUB_STEP_SUMMARY"
+
+  workflow-lint:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'workflow-lint')
+    runs-on: depot-ubuntu-24.04-small
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+  python:
+    needs: select
+    # In shadow mode the legacy matrix still runs even if the new selector fails.
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'pull_request' && github.base_ref == 'main' && vars.SDK_SELECTIVE_CI_ENABLED != 'true')
+        || (needs.select.result == 'success' && contains(fromJSON(needs.select.outputs.jobs || '[]'), 'python')))
+    name: check-and-test (${{ matrix.python-version }})
+    runs-on: depot-ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          # 0.13 is the first uv release that can download CPython 3.15.0.
+          version: "0.13.x"
+          enable-cache: false
+          cache-dependency-glob: "uv.lock"
+          python-version: ${{ matrix.python-version }}
+      - name: Install just
+        uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+      - name: Install dependencies
+        run: |
+          just install
+      - name: Check uv lockfile metadata
+        run: |
+          if ! uv lock --check; then echo "::error::`uv lock --check` has failed, ensure you have the latest `uv` version installed with `uv self update` and run `uv sync`"; exit 1; fi
+      - name: Check format
+        run: |
+          just check-format
+      - name: Check import order
+        run: |
+          just check-imports
+      - name: Static type check
+        run: |
+          just check-types
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Run unit tests
+        run: |
+          just test
+
+  packages:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'packages')
+    runs-on: depot-ubuntu-24.04-small
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.x"
+          enable-cache: false
+          cache-dependency-glob: "uv.lock"
+      - name: Build all packages
+        run: uv build --all-packages
+
+  e2e:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'e2e')
+    uses: ./.github/workflows/e2e-tests.yml
+    secrets:
+      E2E_NOMINAL_STAGING_API_KEY: ${{ secrets.E2E_NOMINAL_STAGING_API_KEY }}
+      E2E_NOMINAL_STAGING_WORKSPACE_RID: ${{ secrets.E2E_NOMINAL_STAGING_WORKSPACE_RID }}
+      E2E_NOMINAL_PRODUCTION_API_KEY: ${{ secrets.E2E_NOMINAL_PRODUCTION_API_KEY }}
+      E2E_NOMINAL_PRODUCTION_WORKSPACE_RID: ${{ secrets.E2E_NOMINAL_PRODUCTION_WORKSPACE_RID }}
+      E2E_NOMINAL_AZURE_STAGING_API_KEY: ${{ secrets.E2E_NOMINAL_AZURE_STAGING_API_KEY }}
+      E2E_NOMINAL_AZURE_STAGING_WORKSPACE_RID: ${{ secrets.E2E_NOMINAL_AZURE_STAGING_WORKSPACE_RID }}
+      E2E_IMPERSONATION_DEST_USER_RID: ${{ secrets.E2E_IMPERSONATION_DEST_USER_RID }}
+
+  python-docs:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'python-docs')
+    permissions:
+      contents: read
+      statuses: write
+    uses: ./.github/workflows/python-docs.yml
+
+  client:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'client')
+    uses: ./.github/workflows/rust-client-checks.yml
+    with:
+      packages: ${{ needs.select.outputs.client-packages }}
+
+  streaming:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'streaming')
+    runs-on: depot-ubuntu-24.04-4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: stable
+          rustflags: ""
+      - run: cargo test --locked -p nominal-streaming --all-targets
+      - run: cargo test --locked -p nominal-streaming --doc
+
+  bindings:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'bindings')
+    runs-on: depot-ubuntu-24.04-4
+    defaults:
+      run:
+        working-directory: rust/streaming
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.x"
+          enable-cache: false
+          python-version: "3.14"
+      - id: formatter
+        run: echo "pin=$(just --justfile rust.just --evaluate fmt-toolchain)" >> "$GITHUB_OUTPUT"
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: ${{ steps.formatter.outputs.pin }}
+          components: rustfmt
+          cache: false
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: stable
+          components: clippy
+          rustflags: ""
+      - run: just rust::check rust::lint
+      - run: cargo test --locked -p py-nominal-streaming
+      - run: just rust::install-machete rust::check-dependencies install-toml check-toml
+      - run: uv lock --check
+      - run: just python::check-format python::check-imports
+
+  wheel:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'wheel')
+    runs-on: depot-ubuntu-24.04-4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: stable
+          rustflags: ""
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.x"
+          enable-cache: false
+          python-version: "3.11"
+      - run: python3 ci/wheel.py build "$RUNNER_TEMP/candidate"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate-streaming-wheel
+          path: ${{ runner.temp }}/candidate
+          if-no-files-found: error
+
+  wheel-tests:
+    needs: [select, wheel]
+    if: contains(fromJSON(needs.select.outputs.jobs), 'wheel-tests')
+    runs-on: depot-ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.x"
+          enable-cache: false
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate-streaming-wheel
+          path: ${{ runner.temp }}/candidate
+      - run: python3 ci/wheel.py test "$RUNNER_TEMP/candidate" --python "${{ matrix.python }}"
+
+  consumer:
+    needs: [select, wheel]
+    if: contains(fromJSON(needs.select.outputs.jobs), 'consumer')
+    runs-on: depot-ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.x"
+          enable-cache: false
+          python-version: "3.13"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate-streaming-wheel
+          path: ${{ runner.temp }}/candidate
+      - run: just test-streaming-integration "$RUNNER_TEMP"/candidate/*.whl
+
+  client-docs:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'client-docs')
+    uses: ./.github/workflows/rust-docs.yml
+    with:
+      project: client
+
+  streaming-docs:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'streaming-docs')
+    uses: ./.github/workflows/rust-docs.yml
+    with:
+      project: streaming
+
+  release:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'release')
+    runs-on: depot-ubuntu-24.04-small
+    steps:
+      # fetch-depth: 0 required — release-please walks the full commit history to compute version bumps
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Test release routing
+        if: hashFiles('.github/release/test_*.py') != ''
+        run: python3 -m unittest discover -s .github/release -p 'test_*.py'
+      - name: Validate release config JSON
+        run: |
+          python3 -m json.tool release-please-config.json
+          python3 -m json.tool .release-please-manifest.json
+      # Validates config structure only — targets the PR branch, not main,
+      # so the computed version bump is not meaningful here.
+      - name: Dry-run release-please
+        run: |
+          TARGET="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+          npx release-please release-pr \
+            --dry-run \
+            --local \
+            --local-path . \
+            --repo-url nominal-io/nominal-client \
+            --config-file release-please-config.json \
+            --manifest-file .release-please-manifest.json \
+            --target-branch "$TARGET" \
+            --token ${{ github.token }}
+
+  required:
+    name: SDK CI
+    if: always()
+    needs: [select, workflow-lint, python, packages, e2e, python-docs, client, streaming, bindings, wheel, wheel-tests, consumer, client-docs, streaming-docs, release]
+    runs-on: depot-ubuntu-24.04-small
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Require successful results for all selected checks
+        env:
+          SELECTED: ${{ needs.select.outputs.jobs }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 ci/affected.py --gate

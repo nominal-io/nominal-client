@@ -9,6 +9,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from wheel import build_candidate
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -17,28 +19,7 @@ def main() -> None:
     root = Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory(prefix="nominal-wheel-") as directory:
         output = Path(directory).resolve()
-        wheel = args.wheel
-        if wheel is None:
-            subprocess.run(
-                [
-                    "uvx",
-                    "--from",
-                    "maturin==1.9.3",
-                    "maturin",
-                    "build",
-                    "--locked",
-                    "--manifest-path",
-                    "rust/streaming/py-nominal-streaming/Cargo.toml",
-                    "--interpreter",
-                    sys.executable,
-                    "--out",
-                    str(output),
-                ],
-                cwd=root,
-                check=True,
-            )
-            (wheel,) = output.glob("nominal_streaming-*.whl")
-        wheel = wheel.resolve(strict=True)
+        wheel = args.wheel.resolve(strict=True) if args.wheel else build_candidate(output)
 
         # The SDK pins its released binding. Only this disposable environment uses the candidate.
         venv = output / "venv"
