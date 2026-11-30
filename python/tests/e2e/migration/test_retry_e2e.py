@@ -7,7 +7,7 @@ ConnectionError, verifying end to end that the error is classified transient, re
 and — once the retry budget is exhausted — recorded as a skip instead of aborting.
 
 Run with:
-    uv run pytest tests/e2e/migration/test_retry_e2e.py --source-profile=<prod> -v
+    uv run pytest python/tests/e2e/migration/test_retry_e2e.py --source-profile=<prod> -v
 """
 
 from __future__ import annotations
