@@ -20,6 +20,22 @@ ALL = PYTHON | STREAMING | {"release", "workflow-lint"}
 ROUTES = (
     (
         (
+            "rust/client/.github/workflows/*",
+            "rust/streaming/.github/workflows/*",
+            "rust/client/.github/dependabot.yml",
+            "rust/streaming/.github/dependabot.yml",
+            "rust/client/.github/commitlint.config.js",
+            "rust/streaming/.github/commitlint.config.js",
+            "rust/streaming/.github/rust.json",
+        ),
+        {"workflow-lint"},
+    ),
+    (("rust/client/release-plz.toml", "rust/streaming/release-plz.toml"), {"release", "workflow-lint"}),
+    (("rust/client/README.md", "rust/client/justfile"), {"client-docs"}),
+    (("rust/client/nominal-cli/README.md",), {"client-docs", "release"}),
+    (("rust/streaming/README.md", "rust/streaming/justfile", "rust/streaming/rust.just"), STREAMING),
+    (
+        (
             "AGENTS.md",
             "*/AGENTS.md",
             "CLAUDE.md",
@@ -248,7 +264,7 @@ def main() -> None:
         with Path(output).open("a") as stream:
             print("recommended=" + json.dumps(recommended), file=stream)
             print("jobs=" + json.dumps(sorted(jobs)), file=stream)
-            print("client-packages=" + " ".join(client_packages), file=stream)
+            print("test-sdk=" + str(sdk).lower(), file=stream)
     if args.run and not args.explain:
         run_local(jobs, client_packages)
 

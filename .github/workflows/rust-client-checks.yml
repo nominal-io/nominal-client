@@ -3,9 +3,13 @@ name: Rust SDK and CLI checks
 on:
   workflow_call:
     inputs:
-      packages:
-        description: Cargo -p arguments produced by the SDK selector
-        type: string
+      sdk:
+        description: Include the Rust SDK test targets alongside its CLI consumer.
+        type: boolean
+        required: true
+      streaming:
+        description: Exercise streaming crate tests on macOS and Windows. The streaming job covers Linux.
+        type: boolean
         required: true
 
 permissions:
@@ -14,6 +18,11 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
+  CLIENT_PACKAGES: ${{ inputs.sdk && '-p nominal -p nominal-cli' || '-p nominal-cli' }}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   dependency-graph:
@@ -27,7 +36,8 @@ jobs:
           cache: false
       - name: Check nominal-api version alignment
         run: |
-          cargo tree --locked --workspace --duplicates > "$RUNNER_TEMP/duplicates"
+          read -ra packages <<< "$CLIENT_PACKAGES"
+          cargo tree --locked "${packages[@]}" --duplicates > "$RUNNER_TEMP/duplicates"
           if grep -q '^nominal-api v' "$RUNNER_TEMP/duplicates"; then
             echo "::error::multiple nominal-api versions resolved; bump nominal-api alongside nominal-streaming"
             cat "$RUNNER_TEMP/duplicates"
@@ -46,7 +56,9 @@ jobs:
           rustflags: ""
           cache: false
       - run: echo "::add-matcher::rust/client/.github/rust.json"
-      - run: cargo +nightly fmt ${{ inputs.packages }} --check
+      - run: |
+          read -ra packages <<< "$CLIENT_PACKAGES"
+          cargo +nightly fmt "${packages[@]}" --check
 
   clippy:
     name: Clippy
@@ -65,7 +77,9 @@ jobs:
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       - run: echo "::add-matcher::rust/client/.github/rust.json"
-      - run: cargo clippy --locked ${{ inputs.packages }} --all-targets -- -D warnings
+      - run: |
+          read -ra packages <<< "$CLIENT_PACKAGES"
+          cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
 
   test:
     name: Test (${{ matrix.os }})
@@ -94,4 +108,9 @@ jobs:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       - run: echo "::add-matcher::rust/client/.github/rust.json"
       - name: Test
-        run: cargo test --locked ${{ inputs.packages }} --all-targets
+        env:
+          TEST_STREAMING: ${{ inputs.streaming && matrix.os != 'ubuntu-latest' }}
+        run: |
+          read -ra packages <<< "$CLIENT_PACKAGES"
+          if [[ "$TEST_STREAMING" == true ]]; then packages+=(-p nominal-streaming); fi
+          cargo test --locked "${packages[@]}" --all-targets

@@ -68,8 +68,8 @@ jobs:
           fi
           uv run nom config profile add staging-e2e \
             --base-url https://api-staging.gov.nominal.io/api \
-            --workspace-rid ${NOMINAL_E2E_WORKSPACE_RID} \
-            --token ${NOMINAL_E2E_TOKEN} \
+            --workspace-rid "${NOMINAL_E2E_WORKSPACE_RID}" \
+            --token "${NOMINAL_E2E_TOKEN}" \
             --validate \
             -vv
 
@@ -125,8 +125,8 @@ jobs:
           fi
           uv run nom config profile add staging-e2e \
             --base-url https://api-staging.gov.nominal.io/api \
-            --workspace-rid ${NOMINAL_E2E_WORKSPACE_RID} \
-            --token ${NOMINAL_E2E_TOKEN} \
+            --workspace-rid "${NOMINAL_E2E_WORKSPACE_RID}" \
+            --token "${NOMINAL_E2E_TOKEN}" \
             --validate \
             -vv
 
@@ -141,8 +141,8 @@ jobs:
           fi
           uv run nom config profile add production-e2e \
             --base-url https://api.gov.nominal.io/api \
-            --workspace-rid ${NOMINAL_E2E_WORKSPACE_RID} \
-            --token ${NOMINAL_E2E_TOKEN} \
+            --workspace-rid "${NOMINAL_E2E_WORKSPACE_RID}" \
+            --token "${NOMINAL_E2E_TOKEN}" \
             --validate \
             -vv
 
@@ -219,8 +219,8 @@ jobs:
           fi
           uv run nom config profile add file-upload-e2e \
             --base-url ${{ matrix.env.base_url }} \
-            --workspace-rid ${NOMINAL_E2E_WORKSPACE_RID} \
-            --token ${NOMINAL_E2E_TOKEN} \
+            --workspace-rid "${NOMINAL_E2E_WORKSPACE_RID}" \
+            --token "${NOMINAL_E2E_TOKEN}" \
             --validate \
             -vv
 

@@ -1,4 +1,7 @@
+import json
+import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -51,6 +54,41 @@ class SelectionTests(unittest.TestCase):
             (repo / "deleted").unlink()
             (repo / "work in progress").write_text("new")
             self.assertEqual(changed_paths("HEAD", None, cwd=repo), {"old", "new", "deleted", "work in progress"})
+
+    def test_rename_combines_old_and_new_owners(self) -> None:
+        """A PR compares committed changes and reports the selector separately from legacy shadow coverage."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            old = repo / "docs/guide.md"
+            new = repo / "rust/client/docs/guide.md"
+            old.parent.mkdir()
+            new.parent.mkdir(parents=True)
+            old.write_text("guide")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            commit = ["git", "-c", "user.name=T", "-c", "user.email=t@example.org", "commit", "-qm"]
+            subprocess.run([*commit, "base"], cwd=repo, check=True)
+            subprocess.run(["git", "mv", str(old), str(new)], cwd=repo, check=True)
+            subprocess.run([*commit, "rename"], cwd=repo, check=True)
+            output = repo / "github-output"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("affected.py")),
+                    "--base",
+                    "HEAD^",
+                    "--head",
+                    "HEAD",
+                    "--shadow",
+                ],
+                cwd=repo,
+                env={**os.environ, "GITHUB_OUTPUT": str(output)},
+                capture_output=True,
+                check=True,
+            )
+            values = dict(entry.split("=", 1) for entry in output.read_text().splitlines())
+            self.assertEqual(json.loads(values["recommended"]), ["client-docs", "python-docs"])
+            self.assertEqual(json.loads(values["jobs"]), ["client-docs", "python", "python-docs"])
 
     def test_required_check(self) -> None:
         """The gate accepts intentional skips only and rejects missing, failed or cancelled results."""
