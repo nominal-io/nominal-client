@@ -1,3 +1,4 @@
+from nominal.experimental.spatial._frame_ingest import FrameIngestResult
 from nominal.experimental.spatial._point_cloud import ColumnDataType
 from nominal.experimental.spatial._scopes import (
     add_spatial_to_asset,
@@ -17,6 +18,7 @@ from nominal.experimental.spatial._spatial import (
 
 __all__ = [
     "ColumnDataType",
+    "FrameIngestResult",
     "PointCloudMetadata",
     "ScanPattern",
     "Spatial",
