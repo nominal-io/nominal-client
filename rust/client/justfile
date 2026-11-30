@@ -19,14 +19,14 @@ build-docs:
     uv run --group docs {{sphinx}}
 
 # As build-docs, with the newest theme and sphinx-rustdoc, and the ones uv.lock pins if that fails.
-# CI builds and publishes with this (.github/workflows/docs.yml and deploy-docs.yml).
+# CI builds and publishes with this (the root rust-docs.yml workflow).
 [group('docs')]
 [unix]
 build-docs-newest:
     uv run --group docs {{newest}} {{sphinx}} || { echo "{{fallback}}"; uv run --group docs {{sphinx}}; }
 
 # As build-docs, with the newest theme and sphinx-rustdoc, and the ones uv.lock pins if that fails.
-# CI builds and publishes with this (.github/workflows/docs.yml and deploy-docs.yml).
+# CI builds and publishes with this (the root rust-docs.yml workflow).
 [group('docs')]
 [windows]
 build-docs-newest:

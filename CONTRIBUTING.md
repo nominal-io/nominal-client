@@ -4,9 +4,28 @@ We use `uv` for packaging and developing. This repository is a uv workspace: the
 
 We use `ruff` for formatting and imports, `mypy` for static typing, and `pytest` for testing.
 
-To run all tests and checks: `just verify`. To include e2e tests (for Nominal developers): `just verify-e2e`.
+Run these commands from the repository root. The Python SDK stays at the root so existing
+`uv run` commands and editable installs keep working. Cargo resolves all four crates in the
+root workspace. Install Rust, protoc, uv and just to work across both languages.
 
-Use `just build` to build all workspace distributions.
+| To | Run |
+| --- | --- |
+| See what your branch and local edits affect | `just verify-changed --explain` |
+| Run the selected local checks | `just verify-changed` (pass `--base <ref>` for a stacked branch) |
+| Check the Python SDK and extensions | `just verify-python` |
+| Check all four Rust crates | `just verify-rust` |
+| Run a single crate's tests | `cargo test --locked -p nominal-streaming` |
+| Check the installed Python SDK against a candidate streaming wheel | `just test-streaming-integration` (optionally pass a wheel path) |
+| Run both language suites and the cross-language check | `just verify` |
+| Build the Python, Rust SDK, or streaming docs | `just build-docs`, `just build-rust-docs`, or `just build-streaming-docs` |
+
+The native reference generators use Rust 1.98.1. Use `RUSTUP_TOOLCHAIN=1.98.1 just build-rust-docs`
+or set the same environment variable for streaming docs. The Linux CI job builds the ABI3
+wheel once and passes that file to the binding tests and the SDK consumer. A local run checks
+the current platform. Staging E2E suites require a named Nominal profile (`just verify-e2e <profile>`).
+
+
+Use `just build` to build all Python workspace distributions.
 
 As a rule, all tools should be configured via pyproject.toml, and should prefer configuration over parameters for project information. For example, `uv run mypy` should work without having to run `uv run mypy nominal`.
 

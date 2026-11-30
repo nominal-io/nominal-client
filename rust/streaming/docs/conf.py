@@ -55,9 +55,9 @@ html_copy_source = False
 html_context = {
     "source_type": "github",
     "source_user": "nominal-io",
-    "source_repo": "nominal-streaming",
+    "source_repo": "nominal-client",
     "source_version": "main",
-    "source_docs_path": "/docs/",
+    "source_docs_path": "/rust/streaming/docs/",
 }
 # the page's contents and its edit link, without Shibuya's card of the repo's stars and forks
 html_sidebars = {"**": ["sidebars/localtoc.html", "sidebars/edit-this-page.html"]}

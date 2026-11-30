@@ -59,13 +59,13 @@ build-docs $UV_PROJECT_ENVIRONMENT=".venv-docs":
     uv run {{docs}} {{sphinx}}
 
 # As build-docs, with the newest theme and sphinx-rustdoc, and the ones uv.lock pins if that fails.
-# CI builds and publishes with this (.github/workflows/docs.yml and deploy-docs.yml).
+# CI builds and publishes with this (the root rust-docs.yml workflow).
 [unix]
 build-docs-newest $UV_PROJECT_ENVIRONMENT=".venv-docs":
     uv run {{docs}} {{newest}} {{sphinx}} || { echo "{{fallback}}"; uv run {{docs}} {{sphinx}}; }
 
 # As build-docs, with the newest theme and sphinx-rustdoc, and the ones uv.lock pins if that fails.
-# CI builds and publishes with this (.github/workflows/docs.yml and deploy-docs.yml).
+# CI builds and publishes with this (the root rust-docs.yml workflow).
 [windows]
 build-docs-newest $UV_PROJECT_ENVIRONMENT=".venv-docs":
     uv run {{docs}} {{newest}} {{sphinx}}; if (-not $?) { Write-Host "{{fallback}}"; uv run {{docs}} {{sphinx}} }

@@ -1,0 +1,27 @@
+name: Publish Rust SDK docs artifact
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - 'rust/client/**'
+      - '.github/workflows/rust-docs.yml'
+      - '.github/workflows/rust-client-site.yml'
+      - 'rust/streaming/nominal-streaming/**'
+  # Refresh the downloadable site even between releases.
+  schedule:
+    - cron: '17 4 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  site:
+    uses: ./.github/workflows/rust-docs.yml
+    with:
+      project: client
