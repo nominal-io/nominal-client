@@ -106,3 +106,28 @@ Instruction-loading references: [Codex](https://developers.openai.com/codex/guid
 and [Claude Code](https://code.claude.com/docs/en/memory#share-one-file-with-other-coding-tools).
 
 Docs live in `docs/`: Markdown pages and an API reference generated from docstrings with Sphinx. `just build-docs` builds strictly (warnings fail, as in CI); `just serve-docs` previews page and docstring changes. Both need Python >=3.12. See the [docs conventions](https://github.com/nominal-io/nominal-client/blob/main/docs/AGENTS.md) for the layout and supported markup.
+
+## Rehearsing a release
+
+The three Rust workflows have a read-only manual dispatch. Run **Rust releases** to inspect
+the version groups and packaged crates, **Streaming wheels** to build the eight platforms,
+and **Release CLI artifacts** to stage the five archives. On a ref whose streaming version already
+exists on PyPI, enable `preview_adoption` to exercise the SDK pin and lock update.
+
+At cutover, stop the old writers and verify the repository's trusted publisher registrations
+for `release-plz.yml` (crates.io, environment `crates`) and `wheels.yml` (PyPI,
+`pypi-streaming`). The release bot needs permission to create release PRs, tags and
+GitHub releases. Set `SDK_RUST_RELEASES_ENABLED=true` after the registrations and staging
+checks pass. Preserve the old release tags in their source repositories. If importing
+tag history, prefix streaming tags with `streaming-v` and use the original tagged commits.
+
+For an interrupted upload, rerun the failed jobs of the original release run so the
+artifacts have the same bytes. A digest mismatch requires investigation before retrying.
+If a crate reached the registry but its GitHub release is missing, verify the package and
+tag commit against the reviewed release before completing the release. The Python
+adoption PR waits for the crate and all eight wheels.
+
+During the CI comparison window, main-target PRs run the existing five Python jobs.
+Compare their outcomes with the selector's recommendation for two weeks. Require
+`SDK CI` and the PR title check before removing the five old requirements and setting
+`SDK_SELECTIVE_CI_ENABLED=true`. The SDK checks workflow also accepts a manual full run.
