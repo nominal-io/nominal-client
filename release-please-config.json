@@ -19,11 +19,11 @@
     ".": {
       "release-type": "python"
     },
-    "packages/nominal-ibis": {
+    "python/packages/nominal-ibis": {
       "release-type": "python",
       "component": "nominal-ibis"
     },
-    "packages/nominal-tdms": {
+    "python/packages/nominal-tdms": {
       "release-type": "python",
       "component": "nominal-tdms"
     }

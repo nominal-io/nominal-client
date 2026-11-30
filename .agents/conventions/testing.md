@@ -30,8 +30,8 @@ callers alongside this guide; examples do not require unrelated code to be norma
   contract-sensitive changes, select representative cases such as field absence versus
   empty updates, multi-page results, negative/submicrosecond timestamps, workspace ownership,
   and worker failure/cleanup. Do not build the Cartesian product of every option without a
-  distinct behavior to protect. See [pagination tests](../../tests/core/test_pagination_tools.py),
-  [timestamp tests](../../tests/test_ts.py), and [workspace tests](../../tests/core/test_workspace_resolution.py).
+  distinct behavior to protect. See [pagination tests](../../python/tests/core/test_pagination_tools.py),
+  [timestamp tests](../../python/tests/test_ts.py), and [workspace tests](../../python/tests/core/test_workspace_resolution.py).
 - Test the public boundary when practical, but a focused helper test can be the clearest
   regression for conversion, retry classification, or normalization. Neither "mock assertion"
   nor "private helper" automatically means low value; identify what failure the test detects.
