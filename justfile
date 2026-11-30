@@ -20,6 +20,10 @@ python *args:
 test:
     uv run pytest
 
+# Exercise the local native streaming wheel through the Python SDK.
+test-streaming-integration *wheel:
+    uv run --no-project --python ">=3.11" python ci/test-streaming-integration.py "$@"
+
 # run e2e tests using a named Nominal profile (preferred)
 test-e2e profile:
     uv run pytest python/tests/e2e --profile {{ profile }} --no-cov -v
