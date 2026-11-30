@@ -15,28 +15,29 @@ logging = ["tracing-subscriber"]
 instrument = []
 
 [dependencies]
-apache-avro = { workspace = true }
-async-channel = { workspace = true }
-chrono = { workspace = true }
-conjure-error = { workspace = true }
-conjure-http = { workspace = true }
-conjure-object = { workspace = true }
-conjure-runtime-rustls-platform-verifier = { workspace = true }
-crossbeam-channel = { workspace = true }
-futures = { workspace = true }
+apache-avro = { version = "0.17.0", features = ["snappy"] }
+async-channel = "2.5.0"
+chrono = "0.4.44"
+conjure-error = "5"
+conjure-http = "5"
+conjure-object = "5"
+conjure-runtime-rustls-platform-verifier = "0.2"
+crossbeam-channel = "0.5.15"
+futures = "0.3"
 nominal-api = { workspace = true }
-parking_lot = { workspace = true }
-prost = { workspace = true }
-reqwest = { workspace = true }
-serde_json = { workspace = true }
-thiserror = { workspace = true }
-tokio = { workspace = true }
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true, optional = true }
-url = { workspace = true }
-zstd = { workspace = true }
+parking_lot = "0.13"
+prost = "0.13"
+reqwest = "0.13.4"
+serde_json = "1.0.150"
+thiserror = "2"
+tokio = { version = "1", features = ["full", "tracing", "io-util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"], optional = true }
+url = "2.5.8"
+# The request encoder does not need zstd's legacy, arrays, or zdict_builder features.
+zstd = { version = "0.14", default-features = false }
 
 [dev-dependencies]
-rstest = { workspace = true }
-test-log = { workspace = true }
-tempfile = { workspace = true }
+rstest = { version = "0.28.0", default-features = false }
+test-log = { version = "0.2.20", features = ["trace"] }
+tempfile = "3"

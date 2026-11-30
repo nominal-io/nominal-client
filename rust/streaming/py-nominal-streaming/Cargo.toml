@@ -19,16 +19,15 @@ pyo3 = { version = "0.30", features = [
 ] }
 
 nominal-api = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
 # Logging setup
-tracing = { workspace = true }
+tracing = "0.1"
 
-# Depend on the Rust core crate in the repository root
 nominal-streaming = { workspace = true, features = ["logging"] }
 
 anyhow = "1"
 crossbeam-channel = "0.5"
 
 [dev-dependencies]
-tempfile = { workspace = true }
+tempfile = "3"

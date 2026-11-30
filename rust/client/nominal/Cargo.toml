@@ -21,8 +21,8 @@ conjure-http = "5.18"
 conjure-object = "5.18"
 conjure-runtime = { package = "conjure-runtime-rustls-platform-verifier", version = "0.2" }
 dirs = "6"
-nominal-api = "0.1551.0"
-nominal-streaming = "0.11.2"
+nominal-api = { workspace = true }
+nominal-streaming = { workspace = true }
 regex = "1.12"
 reqwest = { version = "0.12", default-features = false, features = ["http2", "rustls-tls-native-roots", "stream"] }
 rand = "0.9"

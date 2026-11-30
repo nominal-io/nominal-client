@@ -20,7 +20,7 @@ install-machete:
 
 # Lint all targets with all workspace features enabled.
 lint:
-    cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+    cargo clippy -p nominal-streaming -p py-nominal-streaming --all-targets --all-features --locked -- -D warnings
 
 # Reject unused Rust dependencies.
 check-dependencies:
@@ -29,24 +29,24 @@ check-dependencies:
 # Build all rust code
 build:
     @echo "Running 'build' for Rust code"
-    cargo build
+    cargo build -p nominal-streaming --locked
 
 # Validate style and formatting of all rust code
 check:
     @echo "Running 'check' for Rust code"
-    cargo +{{fmt-toolchain}} fmt --all --check
+    cargo +{{fmt-toolchain}} fmt -p nominal-streaming -p py-nominal-streaming --check
 
 # Fix formatting of all rust code
 fix:
     @echo "Running 'fix' for Rust code"
-    cargo +{{fmt-toolchain}} fmt --all
+    cargo +{{fmt-toolchain}} fmt -p nominal-streaming -p py-nominal-streaming
 
 # Clean rust-based build artifacts
 clean:
     @echo "Running 'clean' for Rust code"
-    cargo clean
+    cargo clean -p nominal-streaming -p py-nominal-streaming
 
 # Run rust tests
 test:
     @echo "Running 'test' for Rust code"
-    cargo test --workspace
+    cargo test -p nominal-streaming -p py-nominal-streaming --locked

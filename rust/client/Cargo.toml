@@ -1,4 +1,0 @@
-[workspace]
-members = ["nominal", "nominal-cli"]
-resolver = "2"
-
