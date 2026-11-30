@@ -55,7 +55,7 @@ uv run --no-project python $SKILL/serve_report.py ./reports --file bump-report-0
 ```
 
 `bump_scan.py` resolves versions (old = pin in `pyproject.toml`, new = latest on PyPI), installs both
-versions, extracts each surface, diffs them, and scans `nominal/` + `tests/` for references. It writes
+versions, extracts each surface, diffs them, and scans `python/nominal/` + `python/tests/` for references. It writes
 to `--out` (default `.`):
 - **`bump-report-<old>-to-<new>.html`** — a self-contained styled report (combined across transports for
   `both`); the **default deliverable**, served on localhost by `serve_report.py`.
@@ -77,7 +77,7 @@ Then serve it: `python serve_report.py <out> --file <name>` binds `127.0.0.1` on
    `--out` dir so reports don't dirty the repo. For a full bump, run `both` with explicit old and target versions
    (one combined HTML page). Validate `nominal-compute` separately by running the compute integration
    tests with the extra installed on a supported platform, e.g.
-   `uv run --extra compute pytest tests/experimental/test_checklist_source.py`.
+   `uv run --extra compute pytest python/tests/experimental/test_checklist_source.py`.
 2. **Serve it.** Launch `serve_report.py <out> --file <name>` **in the background** (it runs until killed)
    and give the user the printed `http://localhost:<port>/…` URL — this is the default way to view the
    report. `bump_scan.py` prints the exact command. (The HTML is self-contained, so `file://` works too.)
@@ -95,7 +95,7 @@ Then serve it: `python serve_report.py <out> --file <name>` binds `127.0.0.1` on
 
 ## Interpreting the report
 
-- **Client refs** are textual matches of the element's **leaf name** in `nominal/` + `tests/`. They are
+- **Client refs** are textual matches of the element's **leaf name** in `python/nominal/` + `python/tests/`. They are
   *candidates*, not proof: common names (`File`, `Error`, `State`) over-match unrelated code — verify the
   import context before trusting a count. A field-level change (e.g. a removed field) is scanned by the
   enclosing type's name, so also `grep` the field name when triaging.

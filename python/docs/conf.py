@@ -205,7 +205,7 @@ html_context = {
     "source_user": "nominal-io",
     "source_repo": "nominal-client",
     "source_version": "main",
-    "source_docs_path": "/docs/src/",
+    "source_docs_path": "/python/docs/src/",
 }
 
 # Right sidebar: on-page contents and a link to CONTRIBUTING.md, no GitHub repo-stats box.
