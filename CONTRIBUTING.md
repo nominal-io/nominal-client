@@ -127,7 +127,5 @@ If a crate reached the registry but its GitHub release is missing, verify the pa
 tag commit against the reviewed release before completing the release. The Python
 adoption PR waits for the crate and all eight wheels.
 
-During the CI comparison window, main-target PRs run the existing five Python jobs.
-Compare their outcomes with the selector's recommendation for two weeks. Require
-`SDK CI` and the PR title check before removing the five old requirements and setting
-`SDK_SELECTIVE_CI_ENABLED=true`. The SDK checks workflow also accepts a manual full run.
+The [CI rollout guide](https://github.com/nominal-io/nominal-client/blob/main/ci/README.md)
+describes the two-week comparison and the order of required-check changes.
