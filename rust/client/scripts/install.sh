@@ -3,7 +3,7 @@
 set -eu
 
 main() {
-    for command in curl tar uname mktemp install; do
+    for command in curl jq tar uname mktemp install; do
         command -v "$command" >/dev/null 2>&1 || {
             echo "Required command not found: $command" >&2
             exit 1
@@ -21,14 +21,27 @@ main() {
         *) echo 'Unsupported CPU architecture; expected x86_64 or ARM64.' >&2; exit 1 ;;
     esac
 
-    base=https://github.com/nominal-io/nominal-client-rs/releases
-    # Resolve once so the tag and filename always refer to the same release.
-    release=$(curl --proto '=https' --tlsv1.2 -fsSL -o /dev/null -w '%{url_effective}' "$base/latest")
-    tag=${release##*/}
-    case "$tag" in
-        nominal-v[0-9]*) ;;
-        *) echo "Unexpected latest release: $release" >&2; exit 1 ;;
-    esac
+    # The release list mixes Python, streaming and Rust SDK releases. On the
+    # first cutover the last available archive may still live in the old repo.
+    tag=
+    for repo in nominal-client nominal-client-rs; do
+        page=1
+        while :; do
+            releases=$(curl --proto '=https' --tlsv1.2 -fsSL \
+                "https://api.github.com/repos/nominal-io/$repo/releases?per_page=100&page=$page")
+            tag=$(printf '%s' "$releases" | jq -r --arg target "$arch-$platform.tar.gz" '
+                first(.[] | select(.draft == false and .prerelease == false)
+                    | select(.tag_name | test("^nominal-v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+                    | .tag_name as $tag
+                    | select(any(.assets[]; .name == ("nomctl-" + ($tag | ltrimstr("nominal-")) + "-" + $target)))
+                    | $tag) // empty')
+            [ -z "$tag" ] || break 2
+            [ "$(printf '%s' "$releases" | jq length)" -eq 100 ] || break
+            page=$((page + 1))
+        done
+    done
+    [ -n "$tag" ] || { echo "No nomctl archive for $arch-$platform" >&2; exit 1; }
+    base="https://github.com/nominal-io/$repo/releases"
     name="nomctl-${tag#nominal-}-$arch-$platform"
     destination=${NOMCTL_INSTALL_DIR:-"$HOME/.local/bin"}
     temporary=$(mktemp -d)

@@ -1,0 +1,40 @@
+[workspace]
+release_always = false
+git_tag_enable = false
+git_release_enable = false
+git_release_latest = false
+
+[[package]]
+name = "nominal"
+version_group = "client"
+publish = true
+changelog_path = "rust/client/CHANGELOG.md"
+changelog_include = ["nominal-cli"]
+git_tag_enable = true
+git_release_enable = true
+git_tag_name = "nominal-v{{ version }}"
+git_release_name = "nominal-v{{ version }}"
+
+[[package]]
+name = "nominal-cli"
+version_group = "client"
+publish = true
+changelog_update = false
+
+[[package]]
+name = "nominal-streaming"
+version_group = "streaming"
+publish = true
+changelog_path = "rust/streaming/CHANGELOG.md"
+changelog_include = ["py-nominal-streaming"]
+git_tag_enable = true
+git_release_enable = true
+git_tag_name = "streaming-v{{ version }}"
+git_release_name = "streaming-v{{ version }}"
+
+[[package]]
+name = "py-nominal-streaming"
+version_group = "streaming"
+publish = false
+changelog_update = false
+semver_check = false

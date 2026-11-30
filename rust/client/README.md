@@ -24,16 +24,16 @@ async fn main() -> anyhow::Result<()> {
 
 `nomctl` is the command-line interface for Nominal.
 
-Install the latest release for your system on macOS/Linux:
+Install the latest release on macOS/Linux with `curl` and `jq`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nominal-io/nominal-client-rs/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/nominal-io/nominal-client/main/rust/client/scripts/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/nominal-io/nominal-client-rs/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/nominal-io/nominal-client/main/rust/client/scripts/install.ps1 | iex
 ```
 
 On macOS/Linux, add `~/.local/bin` to your `PATH`. Windows updates your user `PATH` automatically.
