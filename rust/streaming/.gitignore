@@ -1,0 +1,27 @@
+/target
+
+# Python generated files
+*.pyc
+*.pyd
+__pycache__
+.venv/
+.mypy_cache/
+.ruff_cache/
+dist/
+
+# Precompiled binaries
+*.so
+
+# Docs venv, build output, and the Python and Rust references sphinx-autoapi and sphinx-rustdoc
+# write during the build
+/.venv-docs/
+/docs/_build
+/docs/ref/python
+/docs/ref/rust
+
+# Nix
+.direnv
+
+# Claude Code
+.claude/settings.local.json
+.claude/worktrees/

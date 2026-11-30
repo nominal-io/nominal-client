@@ -1,0 +1,22 @@
+name: Bump nominal-sphinx-theme
+
+# Daily: moves uv.lock to the theme's newest commit and opens one PR for it, set to auto-merge. Run
+# by hand: Actions > Bump nominal-sphinx-theme > Run workflow. See nominal-sphinx-theme's README,
+# "Theme updates".
+
+on:
+  schedule:
+    - cron: "0 6 * * *" # daily, 06:00 UTC
+  workflow_dispatch:
+
+# the reusable workflow asks for contents: read, and a caller can't grant less; NomBot's token does
+# the writes
+permissions:
+  contents: read
+
+jobs:
+  bump-theme:
+    uses: nominal-io/nominal-sphinx-theme/.github/workflows/bump-theme.yml@a8d27a0d829826939612c26926257ce5a83090af # main, 2026-11-25
+    secrets:
+      NOMBOT_APP_ID: ${{ secrets.NOMBOT_APP_ID }}
+      NOMBOT_PRIVATE_KEY: ${{ secrets.NOMBOT_PRIVATE_KEY }}
