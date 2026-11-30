@@ -16,7 +16,7 @@ fallback := "Building with the newest theme and sphinx-rustdoc failed; building 
 # output, by sphinx-rustdoc.
 [group('docs')]
 build-docs:
-    uv run --group docs {{sphinx}}
+    rustup run 1.98.1 uv run --group docs {{sphinx}}
 
 # As build-docs, with the newest theme and sphinx-rustdoc, and the ones uv.lock pins if that fails.
 # CI builds and publishes with this (the root rust-docs.yml workflow).

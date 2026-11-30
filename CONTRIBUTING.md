@@ -109,7 +109,10 @@ Docs live in `docs/`: Markdown pages and an API reference generated from docstri
 
 ## Rehearsing a release
 
-The three Rust workflows have a read-only manual dispatch. Run **Rust releases** to inspect
+Add the `ci:release-rehearsal` label to a same-repository PR to stage all three release
+workflows against its head commit. Later pushes repeat the rehearsal while the label remains.
+After the workflows reach the default branch, each also accepts a read-only manual dispatch.
+Run **Rust releases** to inspect
 the version groups and packaged crates, **Streaming wheels** to build the eight platforms,
 and **Release CLI artifacts** to stage the five archives. On a ref whose streaming version already
 exists on PyPI, enable `preview_adoption` to exercise the SDK pin and lock update.
