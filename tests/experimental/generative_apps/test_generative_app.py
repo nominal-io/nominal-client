@@ -55,11 +55,11 @@ def _app() -> tuple[GenerativeApp, MagicMock]:
         ("print('hi')", {"index.html": b"<p>hi</p>", "source.txt": b"print('hi')"}),
     ],
 )
-def test_publish_uploads_a_ustar_bundle_and_creates_a_sandboxed_version(uploads, source, expected) -> None:
+def test_publish_html_uploads_a_ustar_bundle_and_creates_a_sandboxed_version(uploads, source, expected) -> None:
     """Publishing uploads a strict ustar bundle to the app's workspace and creates a version from its key."""
     app, clients = _app()
 
-    version = app.publish("<p>hi</p>", source=source, tag="release-1")
+    version = app.publish_html("<p>hi</p>", source=source, tag="release-1")
 
     ((workspace_rid, archive),) = uploads
     assert workspace_rid == _WORKSPACE
@@ -79,22 +79,22 @@ def test_publish_uploads_a_ustar_bundle_and_creates_a_sandboxed_version(uploads,
     )
 
 
-def test_publish_defaults_to_a_tag_the_service_accepts(uploads) -> None:
+def test_publish_html_defaults_to_a_tag_the_service_accepts(uploads) -> None:
     """An omitted tag becomes one that matches the service's tag pattern."""
     app, _ = _app()
 
-    version = app.publish("<p>hi</p>")
+    version = app.publish_html("<p>hi</p>")
 
     assert re.fullmatch(r"[a-z0-9][a-z0-9._-]*", version.tag)
 
 
 @pytest.mark.parametrize(("html", "source"), [("", None), ("<p>hi</p>", "")])
-def test_publish_rejects_empty_files_before_uploading(uploads, html, source) -> None:
+def test_publish_html_rejects_empty_files_before_uploading(uploads, html, source) -> None:
     """The service refuses empty bundle files, so nothing is uploaded for them."""
     app, clients = _app()
 
     with pytest.raises(ValueError):
-        app.publish(html, source=source)
+        app.publish_html(html, source=source)
 
     assert uploads == []
     clients.generative_app_versions.CreateAppVersion.assert_not_called()
