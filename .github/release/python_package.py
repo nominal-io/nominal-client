@@ -13,7 +13,7 @@ def python_package(tag: str, *, verify_version: bool) -> str:
     extension, version = match.groups()
     package = extension or "nominal"
     if verify_version:
-        root = Path("packages", extension) if extension else Path(".")
+        root = Path("python", "packages", extension) if extension else Path(".")
         project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
         if (project["name"], project["version"]) != (package, version):
             raise ValueError(f"{tag} disagrees with {root}/pyproject.toml")
