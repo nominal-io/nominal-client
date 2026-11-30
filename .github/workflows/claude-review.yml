@@ -20,11 +20,12 @@ concurrency:
 
 jobs:
   review:
-    # Skip drafts, forks, and release-please PRs.
+    # Skip drafts, forks, and generated release PRs.
     if: |
       github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      !startsWith(github.event.pull_request.head.ref, 'release-please--')
+      !startsWith(github.event.pull_request.head.ref, 'release-please--') &&
+      !startsWith(github.event.pull_request.head.ref, 'release-plz-')
     runs-on: depot-ubuntu-24.04-small
     permissions:
       contents: read
@@ -75,8 +76,15 @@ jobs:
             Read the root CLAUDE.md, its imported AGENTS.md, and applicable scoped instructions before
             reviewing. Follow AGENTS.md's task routes to read the applicable .agents/conventions/ guides,
             including test/doc policies when behavior changes without corresponding test/doc edits.
-            Pass the applicable policy files to plugin reviewers, not only the routing index.
-            For public docstring or rendering changes, also read and pass python/docs/AGENTS.md and
+            Pass the applicable policy files to plugin reviewers. Read the policies from the
+            PR base revision with git show when the PR edits those files. For Rust changes,
+            read rust/AGENTS.md. For a change to the streaming crate, also read
+            rust/streaming/AGENTS.md, rust/streaming/py-nominal-streaming/AGENTS.md and
+            .agents/conventions/sdk.md. Trace the affected Rust SDK and Python adapter callers.
+            For a binding change, check its stub, ABI and SDK adapter. For a CLI-only change,
+            assess command behavior and crate contracts. Apply Python-specific policies only
+            where Python code or a Python caller's behavior is affected.
+            For Python SDK docstring or rendering changes, also read and pass python/docs/AGENTS.md and
             python/docs/conf.py even when no python/docs/ files changed. Apply the documentation policy's
             authoring and generator guidance to the changed scope; do not request unrelated
             docstring normalization or infer rendering defects from syntax alone.
@@ -96,7 +104,7 @@ jobs:
             - Read the PR description, prior reviews, and current head SHA. Review the full diff
               and trace changed behavior through relevant callers, canonical helpers, and tests.
               Compare wrappers with neighboring resource implementations, not just the diff.
-            - Assess Python compatibility and maintainability, performance/resource costs,
+            - Assess compatibility in the affected languages, performance/resource costs,
               API compatibility, wrapper/conversion ownership, test value and missing
               regression coverage, docstring/rendering contracts, and structural simplification
               using AGENTS.md and its applicable policy guides. Mark an axis inapplicable when the change does not touch it.
@@ -127,7 +135,7 @@ jobs:
             ## Never (hard guardrails)
             - Never comment to praise, agree, or say something is fine. Positive notes go in the
               overview, once.
-            - Never flag anything a linter, formatter, or type-checker already catches (ruff, mypy).
+            - Never flag anything a linter, formatter, or type-checker already catches (Ruff, mypy, rustfmt, Clippy).
             - Never run tests, linters, type-checkers, or builds, and never edit files: this is a
               read-only, static review and CI already runs ruff/mypy/tests. If verifying a claim
               would require running code, note the gap in the review rather than attempting the

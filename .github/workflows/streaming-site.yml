@@ -1,0 +1,26 @@
+name: Publish streaming docs artifact
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - 'rust/streaming/**'
+      - '.github/workflows/rust-docs.yml'
+      - '.github/workflows/streaming-site.yml'
+  # Refresh the downloadable site even between releases.
+  schedule:
+    - cron: '17 4 2 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  site:
+    uses: ./.github/workflows/rust-docs.yml
+    with:
+      project: streaming

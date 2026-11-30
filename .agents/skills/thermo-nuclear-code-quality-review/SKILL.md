@@ -26,12 +26,16 @@ implementations, callers, and existing helpers, not just the changed lines. Dist
 merged requirements from proposed policy and author preferences. A review-only request
 does not authorize edits or posting comments; follow the invoking workflow's execution rules.
 
-For public docstrings or documentation generation, follow the
+For Python SDK docstrings or documentation generation, follow the
 [documentation policy](../../conventions/documentation.md), including its linked site setup
 and renderer configuration even for SDK-only diffs. Preserve caveat placement and example
 content when simplifying generation; first consider supported authoring conventions before
 adding parsing or per-object plumbing. Do not turn a scoped review into a repository-wide
 markup migration.
+
+For Rust, use the [crate and CLI guidance](../../../rust/AGENTS.md). When the changed
+contract crosses PyO3, trace its owner on both sides of the boundary before proposing
+a simplification. A CLI-only change ends at the command and its caller.
 
 Identify the behavior and public contracts that must survive any restructuring, including
 identity, omission versus clearing, failure propagation, and completion semantics.
@@ -54,7 +58,7 @@ For each meaningful change:
    contracts can be clearer than a generic helper with unions, modes, and casts. Ordinary
    branches are appropriate for genuinely different behavior. Extract only when the result
    reduces the reader's work and preserves those differences.
-5. Check public API composition and results against
+5. For Python SDK changes, check public API composition and results against
    [focused operations and clear results](../../conventions/sdk.md#focused-operations-and-clear-results).
    Identify each independently useful operation and what the caller receives. Flag optional
    workflow arguments, discarded created resources, and mode-dependent return shapes that

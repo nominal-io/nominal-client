@@ -4,9 +4,28 @@ We use `uv` for packaging and developing. This repository is a uv workspace: the
 
 We use `ruff` for formatting and imports, `mypy` for static typing, and `pytest` for testing.
 
-To run all tests and checks: `just verify`. To include e2e tests (for Nominal developers): `just verify-e2e`.
+Run these commands from the repository root. The Python SDK stays at the root so existing
+`uv run` commands and editable installs keep working. Cargo resolves all four crates in the
+root workspace. Install Rust, protoc, uv and just to work across both languages.
 
-Use `just build` to build all workspace distributions.
+| To | Run |
+| --- | --- |
+| See what your branch and local edits affect | `just verify-changed --explain` |
+| Run the selected local checks | `just verify-changed` (pass `--base <ref>` for a stacked branch) |
+| Check the Python SDK and extensions | `just verify-python` |
+| Check all four Rust crates | `just verify-rust` |
+| Run a single crate's tests | `cargo test --locked -p nominal-streaming` |
+| Check the installed Python SDK against a candidate streaming wheel | `just test-streaming-integration` (optionally pass a wheel path) |
+| Run both language suites and the cross-language check | `just verify` |
+| Build the Python, Rust SDK, or streaming docs | `just build-docs`, `just build-rust-docs`, or `just build-streaming-docs` |
+
+The native reference generators use Rust 1.98.1. Install it once with
+`rustup toolchain install 1.98.1`. Both native docs recipes select it automatically. The Linux CI job builds the ABI3
+wheel once and passes that file to the binding tests and the SDK consumer. A local run checks
+the current platform. Staging E2E suites require a named Nominal profile (`just verify-e2e <profile>`).
+
+
+Use `just build` to build all Python workspace distributions.
 
 As a rule, all tools should be configured via pyproject.toml, and should prefer configuration over parameters for project information. For example, `uv run mypy` should work without having to run `uv run mypy nominal`.
 
@@ -87,3 +106,30 @@ Instruction-loading references: [Codex](https://developers.openai.com/codex/guid
 and [Claude Code](https://code.claude.com/docs/en/memory#share-one-file-with-other-coding-tools).
 
 Docs live in `python/docs/`: Markdown pages and an API reference generated from docstrings with Sphinx. `just build-docs` builds strictly (warnings fail, as in CI); `just serve-docs` previews page and docstring changes. Both need Python >=3.12. See the [docs conventions](https://github.com/nominal-io/nominal-client/blob/main/python/docs/AGENTS.md) for the layout and supported markup.
+
+## Rehearsing a release
+
+Add the `ci:release-rehearsal` label to a same-repository PR to stage all three release
+workflows against its head commit. Use `ci:rehearse-cli` or `ci:rehearse-wheels` to stage
+just the relevant platform matrix. Later pushes repeat the rehearsal while the label remains.
+After the workflows reach the default branch, each also accepts a read-only manual dispatch.
+Run **Rust releases** to inspect
+the version groups and packaged crates, **Streaming wheels** to build the eight platforms,
+and **Release CLI artifacts** to stage the five archives. On a ref whose streaming version already
+exists on PyPI, enable `preview_adoption` to exercise the SDK pin and lock update.
+
+At cutover, stop the old writers and verify the repository's trusted publisher registrations
+for `release-plz.yml` (crates.io, environment `crates`) and `wheels.yml` (PyPI,
+`pypi-streaming`). The release bot needs permission to create release PRs, tags and
+GitHub releases. Set `SDK_RUST_RELEASES_ENABLED=true` after the registrations and staging
+checks pass. Preserve the old release tags in their source repositories. If importing
+tag history, prefix streaming tags with `streaming-v` and use the original tagged commits.
+
+For an interrupted upload, rerun the failed jobs of the original release run so the
+artifacts have the same bytes. A digest mismatch requires investigation before retrying.
+If a crate reached the registry but its GitHub release is missing, verify the package and
+tag commit against the reviewed release before completing the release. The Python
+adoption PR waits for the crate and all eight wheels.
+
+The [CI rollout guide](https://github.com/nominal-io/nominal-client/blob/main/ci/README.md)
+describes the two-week comparison and the order of required-check changes.
