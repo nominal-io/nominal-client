@@ -1,0 +1,25 @@
+[workspace]
+members = [
+    "rust/client/nominal",
+    "rust/client/nominal-cli",
+    "rust/streaming/nominal-streaming",
+    "rust/streaming/py-nominal-streaming",
+]
+# Maturin builds the Python extension separately.
+default-members = [
+    "rust/client/nominal",
+    "rust/client/nominal-cli",
+    "rust/streaming/nominal-streaming",
+]
+resolver = "2"
+
+[workspace.dependencies]
+nominal-api = "0.1551.0"
+nominal-streaming = { path = "rust/streaming/nominal-streaming", version = "0.12.0" }
+
+# Retain debug information for the streaming library and its Python extension.
+[profile.release.package.nominal-streaming]
+debug = true
+
+[profile.release.package.py-nominal-streaming]
+debug = true
