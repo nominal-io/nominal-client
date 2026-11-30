@@ -86,11 +86,9 @@ jobs:
           # HEAD is the pull request's merge commit, so its first parent is the base branch.
           git worktree add --detach "$RUNNER_TEMP/base" HEAD^1
           cd "$RUNNER_TEMP/base"
-          if just install && just test; then
-            uv run coverage json --quiet -o "$RUNNER_TEMP/coverage-base.json"
-          else
-            echo "::warning::The base branch could not be measured, so the coverage summary has no comparison."
-          fi
+          # A failure in any of the three only drops the comparison: the summary of this run is still written.
+          just install && just test && uv run coverage json --quiet -o "$RUNNER_TEMP/coverage-base.json" \
+            || echo "::warning::The base branch could not be measured, so the coverage summary has no comparison."
       - name: Summarize test coverage
         id: summary
         run: |
