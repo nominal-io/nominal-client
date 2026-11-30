@@ -1,6 +1,6 @@
 Developer workflows are run with [`just`](https://github.com/casey/just). You can use `just -l` to list commands, and view the `justfile` for the commands.
 
-We use `uv` for packaging and developing. This repository is a uv workspace: the root package is `nominal`, and extension distributions live in `packages/`. Add a dependency with `uv add dep`, `uv add --dev dep` for a dev dependency, or `uv add --package PACKAGE dep` when the dependency belongs to a workspace package.
+We use `uv` for packaging and developing. This repository is a uv workspace: the root package is `nominal`, and extension distributions live in `python/packages/`. Add a dependency with `uv add dep`, `uv add --dev dep` for a dev dependency, or `uv add --package PACKAGE dep` when the dependency belongs to a workspace package.
 
 We use `ruff` for formatting and imports, `mypy` for static typing, and `pytest` for testing.
 
@@ -29,12 +29,12 @@ Use `just build` to build all Python workspace distributions.
 
 As a rule, all tools should be configured via pyproject.toml, and should prefer configuration over parameters for project information. For example, `uv run mypy` should work without having to run `uv run mypy nominal`.
 
-Tests are written with `pytest`. By default, `pytest` runs all the tests in `tests/` except the end-to-end (e2e) tests in `tests/e2e`. To run e2e tests, `pytest` needs to be passed the e2e test directory with command-line arguments for connecting to the Nominal platform to test against.
+Tests are written with `pytest`. By default, `pytest` runs all the tests in `python/tests/` except the end-to-end (e2e) tests in `python/tests/e2e`. To run e2e tests, `pytest` needs to be passed the e2e test directory with command-line arguments for connecting to the Nominal platform to test against.
 
 The preferred way is to use a named Nominal profile:
 
 ```sh
-uv run pytest tests/e2e --profile PROFILE_NAME
+uv run pytest python/tests/e2e --profile PROFILE_NAME
 ```
 
 or simply with `just test-e2e <profile>`.
@@ -42,18 +42,18 @@ or simply with `just test-e2e <profile>`.
 Alternatively, a raw auth token can be supplied directly:
 
 ```sh
-uv run pytest tests/e2e --auth-token AUTH_TOKEN [--base-url BASE_URL]
+uv run pytest python/tests/e2e --auth-token AUTH_TOKEN [--base-url BASE_URL]
 ```
 
 or with `just test-e2e-token <token>`.
 
 ## Docs
 
-The docs site is built from `docs/src/` with Sphinx. Guides are MyST Markdown pages under `docs/src/guides/`, examples are MyST notebooks under `docs/src/examples/`, and the reference under `docs/src/ref/` is generated from docstrings, so a reference fix is a docstring fix.
+The docs site is built from `python/docs/src/` with Sphinx. Guides are MyST Markdown pages under `python/docs/src/guides/`, examples are MyST notebooks under `python/docs/src/examples/`, and the reference under `python/docs/src/ref/` is generated from docstrings, so a reference fix is a docstring fix.
 
 `just serve-docs` serves a live preview at http://127.0.0.1:8000 that rebuilds as you edit. `just build-docs` builds the site as CI does, with warnings as errors; run it before opening a PR.
 
-[docs/AGENTS.md](https://github.com/nominal-io/nominal-client/blob/main/docs/AGENTS.md) covers the site's layout, navigation and build. The [documentation conventions](https://github.com/nominal-io/nominal-client/blob/main/.agents/conventions/documentation.md) cover how to write docstrings and pages.
+[python/docs/AGENTS.md](https://github.com/nominal-io/nominal-client/blob/main/python/docs/AGENTS.md) covers the site's layout, navigation and build. The [documentation conventions](https://github.com/nominal-io/nominal-client/blob/main/.agents/conventions/documentation.md) cover how to write docstrings and pages.
 
 ## Shared conventions
 
@@ -105,7 +105,7 @@ Keep the rule in its owning guide so local tools, human reviewers, and CI use th
 Instruction-loading references: [Codex](https://developers.openai.com/codex/guides/agents-md/)
 and [Claude Code](https://code.claude.com/docs/en/memory#share-one-file-with-other-coding-tools).
 
-Docs live in `docs/`: Markdown pages and an API reference generated from docstrings with Sphinx. `just build-docs` builds strictly (warnings fail, as in CI); `just serve-docs` previews page and docstring changes. Both need Python >=3.12. See the [docs conventions](https://github.com/nominal-io/nominal-client/blob/main/docs/AGENTS.md) for the layout and supported markup.
+Docs live in `python/docs/`: Markdown pages and an API reference generated from docstrings with Sphinx. `just build-docs` builds strictly (warnings fail, as in CI); `just serve-docs` previews page and docstring changes. Both need Python >=3.12. See the [docs conventions](https://github.com/nominal-io/nominal-client/blob/main/python/docs/AGENTS.md) for the layout and supported markup.
 
 ## Rehearsing a release
 

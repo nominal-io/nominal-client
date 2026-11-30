@@ -41,7 +41,7 @@ not optional background. Read only relevant routes; changes can need more than o
 | Write or review Python code, imports, dependencies, or performance | [Python quality](.agents/conventions/python.md), affected `pyproject.toml` and callers |
 | Change a Python SDK operation, API, result, conversion, or failure contract | [SDK contracts](.agents/conventions/sdk.md), relevant callers and neighboring wrappers |
 | Add/change nontrivial behavior, fix a regression, or author/review/prune tests | [Test policy](.agents/conventions/testing.md), existing coverage for the affected contract |
-| Change Python SDK docstrings, examples, or documentation rendering | [Documentation policy](.agents/conventions/documentation.md), [site setup](docs/AGENTS.md), [renderer configuration](docs/conf.py), `nominal-docs` skill |
+| Change Python SDK docstrings, examples, or documentation rendering | [Documentation policy](.agents/conventions/documentation.md), [site setup](python/docs/AGENTS.md), [renderer configuration](python/docs/conf.py), `nominal-docs` skill |
 | Upgrade the Python dependency `nominal-api`, `nominal-api-protos`, or `nominal-compute` | Pin all three to the same published version in one change. Follow the [API upgrade skill](.agents/skills/reviewing-nominal-api-bumps/SKILL.md) and affected contracts above. |
 | Review or simplify structure | [Structural review skill](.agents/skills/thermo-nuclear-code-quality-review/SKILL.md), plus affected contracts above |
 | Change AI instructions, review automation, or shared skills | [Guidance ownership](.agents/conventions/README.md) |
