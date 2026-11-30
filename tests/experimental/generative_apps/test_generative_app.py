@@ -100,6 +100,18 @@ def test_publish_html_rejects_empty_files_before_uploading(uploads, html, source
     clients.generative_app_versions.CreateAppVersion.assert_not_called()
 
 
+@pytest.mark.parametrize("tag", ["", "Release-1", "-release", "has space", "a" * 129])
+def test_publish_html_rejects_an_invalid_tag_before_uploading(uploads, tag) -> None:
+    """A tag the service would refuse is rejected before the bundle is uploaded."""
+    app, clients = _app()
+
+    with pytest.raises(ValueError, match="tag"):
+        app.publish_html("<p>hi</p>", tag=tag)
+
+    assert uploads == []
+    clients.generative_app_versions.CreateAppVersion.assert_not_called()
+
+
 def test_list_versions_follows_pages() -> None:
     """Listing reads every page of the app's versions and converts trust and creation time."""
     app, clients = _app()
