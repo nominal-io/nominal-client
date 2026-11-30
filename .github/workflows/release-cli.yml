@@ -1,0 +1,139 @@
+name: Release CLI artifacts
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: github.event_name == 'workflow_dispatch' || (startsWith(github.event.release.tag_name, 'nominal-v') && !github.event.release.prerelease && github.repository == 'nominal-io/nominal-client' && vars.SDK_RUST_RELEASES_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.release.tag_name && format('refs/tags/{0}', github.event.release.tag_name) || github.sha }}
+      - id: version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: bash .github/release/tag.sh nominal
+
+  build:
+    needs: prepare
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: depot-ubuntu-24.04-4
+            archive: tar.gz
+          - target: aarch64-unknown-linux-gnu
+            os: depot-ubuntu-24.04-arm-4
+            archive: tar.gz
+          - target: x86_64-apple-darwin
+            os: depot-macos-15
+            archive: tar.gz
+          - target: aarch64-apple-darwin
+            os: depot-macos-latest
+            archive: tar.gz
+          - target: x86_64-pc-windows-msvc
+            os: depot-windows-2025-4
+            archive: zip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v1
+        with:
+          toolchain: stable
+          target: ${{ matrix.target }}
+          cache: false
+
+      - name: Build CLI
+        run: cargo build --release --locked -p nominal-cli --target ${{ matrix.target }}
+
+      - name: Package (unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${TAG#nominal-}"
+          name="nomctl-$version-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/nomctl" "dist/$name/"
+          cp rust/client/nominal-cli/README.md "dist/$name/README.md"
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
+          tar -tzf "dist/$name.tar.gz" "$name/nomctl"
+          echo "ASSET=dist/$name.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Package (windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $version = $env:TAG -replace '^nominal-', ''
+          $name = "nomctl-$version-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/nomctl.exe" "dist/$name/"
+          Copy-Item rust/client/nominal-cli/README.md "dist/$name/README.md"
+          Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
+          Expand-Archive "dist/$name.zip" -DestinationPath "$env:RUNNER_TEMP/verify"
+          if (!(Test-Path "$env:RUNNER_TEMP/verify/nomctl.exe" -PathType Leaf)) { throw "Incomplete CLI archive" }
+          "ASSET=dist/$name.zip" | Out-File -Encoding ascii -Append $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nomctl-${{ matrix.target }}
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  promote:
+    needs: [prepare, build]
+    if: github.event_name == 'release' && vars.SDK_RUST_RELEASES_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: nomctl-*
+          path: dist
+          merge-multiple: true
+      - name: Attach archives after both crates are available
+        run: |
+          bash .github/release/check-crate.sh nominal "$VERSION"
+          bash .github/release/check-crate.sh nominal-cli "$VERSION"
+          archives=(dist/*)
+          [[ ${#archives[@]} -eq 5 ]] || { echo "Expected all five CLI archives" >&2; exit 1; }
+          assets=$(gh release view "$TAG" --json assets --jq '.assets')
+          for archive in "${archives[@]}"; do
+            name=${archive##*/}
+            existing=$(jq -r --arg name "$name" '.[] | select(.name == $name).digest' <<<"$assets")
+            if [[ -n "$existing" ]]; then
+              [[ "$existing" == "sha256:$(sha256sum "$archive" | cut -d' ' -f1)" ]] || { echo "Digest mismatch: $name" >&2; exit 1; }
+            else
+              gh release upload "$TAG" "$archive"
+            fi
+          done

@@ -1,0 +1,275 @@
+name: Streaming wheels
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      preview_adoption:
+        type: boolean
+        default: false
+        description: Verify the current ref's version on PyPI and exercise the SDK pin and lock update
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  MATURIN_VERSION: v1.9.3
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    if: github.event_name == 'workflow_dispatch' || (startsWith(github.event.release.tag_name, 'streaming-v') && !github.event.release.prerelease && github.repository == 'nominal-io/nominal-client' && vars.SDK_RUST_RELEASES_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.release.tag_name && format('refs/tags/{0}', github.event.release.tag_name) || github.sha }}
+      - id: version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: bash .github/release/tag.sh streaming
+
+  build:
+    needs: prepare
+    name: build-wheel (${{ matrix.platform.label }})
+    runs-on: ${{ matrix.platform.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          # --- manylinux (auto) ---
+          - label: linux-x86_64
+            os: linux
+            runner: depot-ubuntu-24.04-4
+            target: x86_64
+            manylinux: auto
+            env: {}
+
+          - label: linux-aarch64
+            os: linux
+            runner: depot-ubuntu-24.04-arm-4
+            target: aarch64
+            manylinux: auto
+            env: {}
+
+          - label: linux-armv7
+            os: linux
+            runner: depot-ubuntu-24.04-4
+            target: armv7
+            manylinux: auto
+            env: {}
+
+          # --- musllinux ---
+          - label: musllinux-x86_64
+            os: musllinux
+            runner: depot-ubuntu-24.04-4
+            target: x86_64
+            manylinux: musllinux_1_2
+            env:
+              OPENSSL_DIR: /usr
+          - label: musllinux-aarch64
+            os: musllinux
+            runner: depot-ubuntu-24.04-4
+            target: aarch64
+            manylinux: musllinux_1_2
+            env:
+              OPENSSL_DIR: /usr
+          - label: musllinux-armv7
+            os: musllinux
+            runner: depot-ubuntu-24.04-4
+            target: armv7
+            manylinux: musllinux_1_2
+            env:
+              OPENSSL_DIR: /usr
+
+          # --- Windows ---
+          - label: windows-x64
+            os: windows
+            runner: depot-windows-2025-4
+            target: x64
+            manylinux: "" # ignored
+            python_arch: x64
+            env:
+              CARGO_FEATURE_VENDORED: "1"
+              OPENSSL_SYS_VENDORED: "1"
+
+          # --- macOS ---
+          - label: macos-aarch64
+            os: macos
+            runner: depot-macos-15
+            target: aarch64
+            manylinux: "" # ignored
+            env:
+              # Pin the wheel's minimum macOS explicitly so the tag does not
+              # follow the runner image. Matches the published macosx_11_0 wheels.
+              MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - name: Install Python (Windows)
+        if: ${{ matrix.platform.os == 'windows' }}
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+          architecture: ${{ matrix.platform.python_arch }}
+
+      - name: Install Python (non-windows)
+        if: ${{ matrix.platform.os != 'windows' }}
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+
+      - name: Install OpenSSL (macOS)
+        if: ${{ matrix.platform.os == 'macos' }}
+        run: |
+          set -euo pipefail
+          brew install openssl@3
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> $GITHUB_ENV
+          echo "OPENSSL_LIB_DIR=$(brew --prefix openssl@3)/lib" >> $GITHUB_ENV
+
+      # Build wheels (Linux/musllinux) with pre-install script & manylinux param
+      - name: Build wheels (Linux family)
+        if: ${{ matrix.platform.os == 'linux' || matrix.platform.os == 'musllinux' }}
+        uses: PyO3/maturin-action@423a6347767a8b16e65c2a7a7042e4a921528da8 # v1
+        with:
+          target: ${{ matrix.platform.target }}
+          args: --locked --release --out dist -m rust/streaming/py-nominal-streaming/Cargo.toml -i python3.11
+          sccache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          manylinux: ${{ matrix.platform.manylinux }}
+          maturin-version: ${{ env.MATURIN_VERSION }}
+          before-script-linux: |
+            if command -v yum &> /dev/null; then
+              yum update -y && yum install -y perl-core openssl openssl-devel pkgconfig libatomic
+              if [[ ! -d "/usr/lib64" ]]; then
+                ln -s /usr/lib/libatomic.so.1 /usr/lib/libatomic.so
+              fi
+            elif command -v apk &> /dev/null; then
+              apk add --no-cache perl openssl-dev pkgconf
+            else
+              apt update -y && apt-get install -y libssl-dev openssl pkg-config
+            fi
+        env: ${{ matrix.platform.env }}
+
+      # The Linux legs build inside manylinux/musllinux containers that carry
+      # their own Rust. Windows and macOS build natively against whatever the
+      # runner image provides, and Depot's Windows image ships rustup with no
+      # default toolchain, so maturin cannot pick a rustc. Select one
+      # explicitly rather than depending on the image's preinstalls.
+      - name: Install Rust toolchain (Windows/macOS)
+        if: ${{ matrix.platform.os == 'windows' || matrix.platform.os == 'macos' }}
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          toolchain: stable
+          # Installing the toolchain takes ~10s, while the cache save step
+          # costs 19s on Windows and 36s on macOS and captured nothing across
+          # a full dry run. Caching here is net slower, so leave it off.
+          cache: false
+          rustflags: ""
+
+      # Build wheels (Windows/macOS)
+      - name: Build wheels (Windows/macOS)
+        if: ${{ matrix.platform.os == 'windows' || matrix.platform.os == 'macos' }}
+        uses: PyO3/maturin-action@423a6347767a8b16e65c2a7a7042e4a921528da8 # v1
+        with:
+          target: ${{ matrix.platform.target }}
+          args: --locked --release --out dist -m rust/streaming/py-nominal-streaming/Cargo.toml -i python
+          sccache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          maturin-version: ${{ env.MATURIN_VERSION }}
+        env: ${{ matrix.platform.env }}
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wheel-${{ matrix.platform.label }}
+          path: dist/*.whl
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  stage:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - &download
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - name: Verify all eight ABI and platform tags
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 .github/release/streaming.py stage "$VERSION"
+
+  publish:
+    needs: [prepare, stage]
+    if: github.event_name == 'release' && vars.SDK_RUST_RELEASES_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    environment: pypi-streaming
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - *checkout
+      - *download
+      - &uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.8.x"
+          enable-cache: false
+      - name: Publish verified wheels after the crate is indexed
+        run: |
+          bash .github/release/check-crate.sh nominal-streaming "$VERSION"
+          uv publish --trusted-publishing always --check-url https://pypi.org/simple dist/*.whl
+
+  adopt:
+    needs: [prepare, stage, publish]
+    if: >-
+      always() && needs.stage.result == 'success' &&
+      ((github.event_name == 'release' && vars.SDK_RUST_RELEASES_ENABLED == 'true' && needs.publish.result == 'success') ||
+      (github.event_name == 'workflow_dispatch' && inputs.preview_adoption))
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Check out SDK base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
+          persist-credentials: false
+      - *uv
+      - name: Verify publication and resolve the SDK lock
+        run: |
+          bash .github/release/check-crate.sh nominal-streaming "$VERSION"
+          python3 .github/release/streaming.py adopt "$VERSION"
+          uv lock --check
+          git diff --stat
+      - name: Propose SDK adoption
+        if: github.event_name == 'release'
+        uses: peter-evans/create-pull-request@271a8d0340265f705b14b6d32b9829c1cb33d45e # v7.0.8
+        with:
+          token: ${{ secrets.NOMBOT_CLASSIC_PERSONAL_ACCESS_TOKEN }}
+          branch: deps/streaming-${{ env.VERSION }}
+          add-paths: |
+            pyproject.toml
+            uv.lock
+          commit-message: 'fix(deps): adopt nominal-streaming ${{ env.VERSION }}'
+          title: 'fix(deps): adopt nominal-streaming ${{ env.VERSION }}'
+          body: 'Updates the Python SDK exact pin and lock after verification of the Rust crate and all eight PyPI wheels.'

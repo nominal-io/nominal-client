@@ -1,0 +1,85 @@
+name: Rust releases
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: depot-ubuntu-24.04-4
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - &rust
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v1
+        with:
+          toolchain: stable
+          rustflags: ""
+          cache: false
+      - &protoc
+        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3
+        with:
+          repo-token: ${{ github.token }}
+      - name: Package workspace crates without uploading
+        run: cargo package --locked -p nominal-streaming -p nominal -p nominal-cli
+      - uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5
+        with:
+          command: release
+          dry_run: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Preview versions, path dependencies and changelogs
+        env:
+          GIT_TOKEN: ${{ github.token }}
+        run: |
+          release-plz update --repo-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git diff --stat
+
+  release:
+    if: github.event_name == 'push' && github.repository == 'nominal-io/nominal-client' && vars.SDK_RUST_RELEASES_ENABLED == 'true'
+    runs-on: depot-ubuntu-24.04-4
+    environment: crates
+    permissions:
+      contents: write
+      pull-requests: read
+      id-token: write
+    steps:
+      - *checkout
+      - *rust
+      - *protoc
+      - uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5
+        with:
+          command: release
+        env:
+          # A bot token allows the release event to start the artifact workflows.
+          GITHUB_TOKEN: ${{ secrets.NOMBOT_CLASSIC_PERSONAL_ACCESS_TOKEN }}
+
+  release-pr:
+    if: github.event_name == 'push' && github.repository == 'nominal-io/nominal-client' && vars.SDK_RUST_RELEASES_ENABLED == 'true'
+    needs: release
+    runs-on: depot-ubuntu-24.04-4
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: sdk-rust-release-pr
+      cancel-in-progress: false
+    steps:
+      - *checkout
+      - *rust
+      - *protoc
+      - uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.NOMBOT_CLASSIC_PERSONAL_ACCESS_TOKEN }}
