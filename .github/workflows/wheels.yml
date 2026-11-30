@@ -2,6 +2,8 @@ name: Streaming wheels
 on:
   release:
     types: [published]
+  pull_request:
+    types: [labeled, synchronize]
   workflow_dispatch:
     inputs:
       preview_adoption:
@@ -22,7 +24,15 @@ defaults:
 
 jobs:
   prepare:
-    if: github.event_name == 'workflow_dispatch' || (startsWith(github.event.release.tag_name, 'streaming-v') && !github.event.release.prerelease && github.repository == 'nominal-io/nominal-client' && vars.SDK_RUST_RELEASES_ENABLED == 'true')
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       ((github.event.action == 'labeled' && github.event.label.name == 'ci:release-rehearsal') ||
+        (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'ci:release-rehearsal')))) ||
+      (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'streaming-v') &&
+       !github.event.release.prerelease && github.repository == 'nominal-io/nominal-client' &&
+       vars.SDK_RUST_RELEASES_ENABLED == 'true')
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -30,7 +40,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
         with:
           persist-credentials: false
-          ref: ${{ github.event.release.tag_name && format('refs/tags/{0}', github.event.release.tag_name) || github.sha }}
+          ref: ${{ github.event.release.tag_name && format('refs/tags/{0}', github.event.release.tag_name) || github.event.pull_request.head.sha || github.sha }}
       - id: version
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
@@ -115,7 +125,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
         with:
           persist-credentials: false
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Install Python (Windows)
         if: ${{ matrix.platform.os == 'windows' }}
@@ -135,8 +145,8 @@ jobs:
         run: |
           set -euo pipefail
           brew install openssl@3
-          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> $GITHUB_ENV
-          echo "OPENSSL_LIB_DIR=$(brew --prefix openssl@3)/lib" >> $GITHUB_ENV
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+          echo "OPENSSL_LIB_DIR=$(brew --prefix openssl@3)/lib" >> "$GITHUB_ENV"
 
       # Build wheels (Linux/musllinux) with pre-install script & manylinux param
       - name: Build wheels (Linux family)
@@ -203,7 +213,7 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - &download
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
