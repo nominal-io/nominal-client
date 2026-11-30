@@ -1,0 +1,68 @@
+name: Python SDK documentation
+
+on:
+  workflow_call:
+    inputs:
+      pages-artifact:
+        description: Upload the Python site for the Pages deployment and docs hub
+        type: boolean
+        default: false
+
+jobs:
+  # Build job
+  build:
+    name: Build github pages
+    runs-on: depot-ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.8.x"
+          enable-cache: false
+          cache-dependency-glob: "uv.lock"
+          # the docs dependency group needs Python >=3.12 (Sphinx 9)
+          python-version: "3.13"
+      - name: Install just
+        uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+      - name: Install video runtime for autodoc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgstreamer-plugins-bad1.0-0
+      - name: Install dependencies
+        run: |
+          just install
+      - name: Setup Pages
+        if: inputs.pages-artifact
+        id: pages
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
+      - name: Test docstring rendering
+        run: uv run --all-packages --all-extras --group docs pytest python/docs/_tests --no-cov
+      - name: Check notebook formatting
+        run: just check-format-notebooks
+      - name: Install Node for navigation tests
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Test reference bookmarks
+        run: node --test python/docs/_tests/reference-links.test.mjs
+      - name: Build docs (warnings fail the build)
+        run: |
+          just build-docs
+      # Uploads the site as the PR's docs-site artifact, which the renderdoc Worker serves,
+      # and links the preview, or the failed run, as the "docs preview" commit status
+      - name: "Built docs: upload and preview"
+        if: always() && github.event_name == 'pull_request'
+        uses: nominal-io/nominal-sphinx-theme/.github/actions/docs-preview@3c82e356cb791063fb5bd09bfaf64be1c03ce383 # main, 2026-11-04
+        with:
+          path: ./python/docs/_build/dirhtml
+          job-status: ${{ job.status }}
+      # PRs aren't deployed and preview from docs-site, so only other builds keep a Pages upload
+      - name: Upload pages artifact
+        if: inputs.pages-artifact
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        with:
+          path: ./python/docs/_build/dirhtml
+          # kept so the developer docs hub (nominal-io/pub-docs) can pull it on its daily run
+          retention-days: 30

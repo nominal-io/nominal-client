@@ -129,10 +129,12 @@ fn file_fallback_name_includes_the_start_time() {
 
 #[test]
 fn start_time_is_appended_to_names_without_an_extension() {
-    let name = with_start_time(std::path::Path::new("dir/fallback"));
-    let name = name.to_str().unwrap();
-    assert!(name.starts_with("dir/fallback_"), "{name}");
-    assert!(!name.contains('.'), "{name}");
+    let path = std::path::Path::new("dir/fallback");
+    let stamped = with_start_time(path);
+    assert_eq!(stamped.parent(), path.parent());
+    let name = stamped.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with("fallback_"), "{name}");
+    assert!(stamped.extension().is_none());
 }
 
 #[test]

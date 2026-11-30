@@ -1,0 +1,116 @@
+name: Rust SDK and CLI checks
+
+on:
+  workflow_call:
+    inputs:
+      sdk:
+        description: Include the Rust SDK test targets alongside its CLI consumer.
+        type: boolean
+        required: true
+      streaming:
+        description: Exercise streaming crate tests on macOS and Windows. The streaming job covers Linux.
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  CLIENT_PACKAGES: ${{ inputs.sdk && '-p nominal -p nominal-cli' || '-p nominal-cli' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  dependency-graph:
+    name: Dependency graph
+    runs-on: depot-ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v1
+        with:
+          toolchain: stable
+          cache: false
+      - name: Check nominal-api version alignment
+        run: |
+          read -ra packages <<< "$CLIENT_PACKAGES"
+          cargo tree --locked "${packages[@]}" --duplicates > "$RUNNER_TEMP/duplicates"
+          if grep -q '^nominal-api v' "$RUNNER_TEMP/duplicates"; then
+            echo "::error::multiple nominal-api versions resolved; bump nominal-api alongside nominal-streaming"
+            cat "$RUNNER_TEMP/duplicates"
+            exit 1
+          fi
+
+  fmt:
+    name: Format
+    runs-on: depot-ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v1
+        with:
+          toolchain: nightly
+          components: rustfmt
+          rustflags: ""
+          cache: false
+      - run: echo "::add-matcher::rust/client/.github/rust.json"
+      - run: |
+          read -ra packages <<< "$CLIENT_PACKAGES"
+          cargo +nightly fmt "${packages[@]}" --check
+
+  clippy:
+    name: Clippy
+    runs-on: depot-ubuntu-24.04-4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v1
+        with:
+          toolchain: stable
+          components: clippy
+          cache: false
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          cache-bin: false
+      - uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: echo "::add-matcher::rust/client/.github/rust.json"
+      - run: |
+          read -ra packages <<< "$CLIENT_PACKAGES"
+          cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            runner: depot-ubuntu-24.04-4
+          - os: macos-latest
+            runner: depot-macos-latest
+          - os: windows-latest
+            runner: depot-windows-2025-4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v1
+        with:
+          toolchain: stable
+          cache: false
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          cache-bin: false
+      - uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: echo "::add-matcher::rust/client/.github/rust.json"
+      - name: Test
+        env:
+          TEST_STREAMING: ${{ inputs.streaming && matrix.os != 'ubuntu-latest' }}
+        run: |
+          read -ra packages <<< "$CLIENT_PACKAGES"
+          if [[ "$TEST_STREAMING" == true ]]; then packages+=(-p nominal-streaming); fi
+          cargo test --locked "${packages[@]}" --all-targets

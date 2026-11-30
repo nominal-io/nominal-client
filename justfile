@@ -89,8 +89,25 @@ notebook *args:
     JUPYTER_CONFIG_PATH="{{ justfile_directory() }}/.venv/etc/jupyter" \
         uv run --all-packages --all-extras --group docs --with jupyterlab jupyter lab python/docs/src/examples "$@"
 
-# run all tests and checks, except e2e tests
-verify: install test check
+# Verify the Python SDK and extension packages.
+verify-python: install test check
+
+# Verify all four workspace crates, including CLI, streaming, and binding targets.
+verify-rust:
+    cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+    cargo test --locked --workspace --all-targets
+    cargo test --locked --workspace --doc
+
+# Verify both SDKs and the Python consumer against a locally built streaming wheel.
+verify: verify-python verify-rust test-streaming-integration
+
+# Build the Rust SDK and CLI reference site.
+build-rust-docs:
+    just --justfile rust/client/justfile build-docs
+
+# Build the Rust streaming and Python binding reference site.
+build-streaming-docs:
+    just --justfile rust/streaming/justfile build-docs
 
 # run all tests and checks, including e2e tests
 verify-e2e profile: install check test (test-e2e profile)
@@ -120,3 +137,7 @@ serve-docs: _clean-docs
         --ignore python/docs/src/_nominal_snippets --ignore python/docs/src/ref/_summaries --ignore python/docs/src/ref/generated \
         --ignore python/docs/src/ref/exceptions.rst \
         --re-ignore '(~|/\.?#[^/]*)$'
+
+# Run affected checks locally. Pass --explain to see path decisions or --base REF for a stacked PR.
+verify-changed *args:
+    uv run --no-project --python '>=3.11' python ci/affected.py --run "$@"
