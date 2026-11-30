@@ -136,6 +136,8 @@ exclude = ["packages/**"]
 
 [tool.ruff]
 line-length = 120
+# The imported workspaces run Ruff with their own configuration.
+extend-exclude = ["rust"]
 include = ["nominal/**/*.py", "packages/**/*.py", "tests/**/*.py", "docs/src/examples/**/*.py", "docs/src/guides/_snippets/code/**/*.py", "docs/conf.py", "docs/_ext/*.py", "docs/_tests/*.py"]
 
 [tool.ruff.lint.isort]
