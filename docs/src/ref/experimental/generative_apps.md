@@ -11,7 +11,7 @@ Import from `nominal.experimental.generative_apps`. Look up an app with
 from nominal.experimental.generative_apps import get_generative_app
 
 app = get_generative_app(client, app_rid)
-version = app.publish("<!doctype html><title>Report</title><p>Hello</p>")
+version = app.publish_html("<!doctype html><title>Report</title><p>Hello</p>")
 ```
 
 ## API Reference

@@ -63,7 +63,7 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
         with translate_grpc_errors():
             return self._clients.generative_apps.GetApp(app_pb2.GetAppRequest(app_rid=self.rid)).app
 
-    def publish(self, html: str, *, source: str | None = None, tag: str | None = None) -> GenerativeAppVersion:
+    def publish_html(self, html: str, *, source: str | None = None, tag: str | None = None) -> GenerativeAppVersion:
         """Publish a page as a new sandboxed version of this app.
 
         The page is uploaded to the app's workspace and the version is created from it. The new version
