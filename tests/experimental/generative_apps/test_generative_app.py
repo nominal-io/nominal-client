@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import io
-import re
 import tarfile
 from unittest.mock import MagicMock
 
@@ -9,7 +8,12 @@ import pytest
 from google.protobuf.timestamp_pb2 import Timestamp
 
 from nominal.core.client import NominalClient
-from nominal.experimental.generative_apps import GenerativeApp, GenerativeAppVersion, get_generative_app
+from nominal.experimental.generative_apps import (
+    GenerativeApp,
+    GenerativeAppVersion,
+    GenerativeAppVersionTrust,
+    get_generative_app,
+)
 from nominal.protos.nova.v1 import app_pb2, app_version_pb2
 from nominal.protos.uploads.v1 import uploads_pb2
 
@@ -59,7 +63,7 @@ def test_publish_html_uploads_a_ustar_bundle_and_creates_a_sandboxed_version(upl
     """Publishing uploads a strict ustar bundle to the app's workspace and creates a version from its key."""
     app, clients = _app()
 
-    version = app.publish_html("<p>hi</p>", source=source, tag="release-1")
+    version = app.publish_html("<p>hi</p>", "release-1", source=source)
 
     ((workspace_rid, archive),) = uploads
     assert workspace_rid == _WORKSPACE
@@ -75,17 +79,12 @@ def test_publish_html_uploads_a_ustar_bundle_and_creates_a_sandboxed_version(upl
     assert request.sandboxed_bundle.upload_object_key == _KEY
     assert not request.HasField("signed_bundle")
     assert version == GenerativeAppVersion(
-        rid="ri.nova.main.app-version.3", app_rid=_APP, tag="release-1", sandboxed=True, created_at=0
+        rid="ri.nova.main.app-version.3",
+        app_rid=_APP,
+        tag="release-1",
+        trust=GenerativeAppVersionTrust.SANDBOXED,
+        created_at=0,
     )
-
-
-def test_publish_html_defaults_to_a_tag_the_service_accepts(uploads) -> None:
-    """An omitted tag becomes one that matches the service's tag pattern."""
-    app, _ = _app()
-
-    version = app.publish_html("<p>hi</p>")
-
-    assert re.fullmatch(r"[a-z0-9][a-z0-9._-]*", version.tag)
 
 
 @pytest.mark.parametrize(("html", "source"), [("", None), ("<p>hi</p>", "")])
@@ -94,7 +93,7 @@ def test_publish_html_rejects_empty_files_before_uploading(uploads, html, source
     app, clients = _app()
 
     with pytest.raises(ValueError):
-        app.publish_html(html, source=source)
+        app.publish_html(html, "release-1", source=source)
 
     assert uploads == []
     clients.generative_app_versions.CreateAppVersion.assert_not_called()
@@ -106,14 +105,14 @@ def test_publish_html_rejects_an_invalid_tag_before_uploading(uploads, tag) -> N
     app, clients = _app()
 
     with pytest.raises(ValueError, match="tag"):
-        app.publish_html("<p>hi</p>", tag=tag)
+        app.publish_html("<p>hi</p>", tag)
 
     assert uploads == []
     clients.generative_app_versions.CreateAppVersion.assert_not_called()
 
 
 def test_list_versions_follows_pages() -> None:
-    """Listing reads every page of the app's versions and converts trust and creation time."""
+    """Listing reads every page of the app's versions and converts creation time and trust, unset trust included."""
     app, clients = _app()
     created = Timestamp(seconds=1, nanos=5)
     clients.generative_app_versions.SearchAppVersions.side_effect = [
@@ -129,14 +128,19 @@ def test_list_versions_follows_pages() -> None:
             app_versions=[
                 app_version_pb2.AppVersion(
                     rid="v1", app_rid=_APP, tag="a", trust=app_version_pb2.APP_VERSION_TRUST_SIGNED, created_at=created
-                )
+                ),
+                app_version_pb2.AppVersion(rid="v0", app_rid=_APP, tag="0"),
             ]
         ),
     ]
 
     versions = app.list_versions()
 
-    assert [(v.rid, v.sandboxed, v.created_at) for v in versions] == [("v2", True, 0), ("v1", False, 1_000_000_005)]
+    assert [(v.rid, v.trust, v.created_at) for v in versions] == [
+        ("v2", GenerativeAppVersionTrust.SANDBOXED, 0),
+        ("v1", GenerativeAppVersionTrust.SIGNED, 1_000_000_005),
+        ("v0", GenerativeAppVersionTrust.UNKNOWN, 0),
+    ]
     requests = [call.args[0] for call in clients.generative_app_versions.SearchAppVersions.call_args_list]
     assert [(r.app_rid, r.HasField("page_token"), r.page_token) for r in requests] == [
         (_APP, False, ""),
