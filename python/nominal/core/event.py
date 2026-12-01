@@ -64,7 +64,9 @@ class Event(HasRid, RefreshableGrpcMixin[event_pb2.Event]):
     name: str
     description: str
     start: IntegralNanosecondsUTC
+    """Start of the event, in integer nanoseconds since the Unix epoch (UTC). See `start_datetime` for a datetime."""
     duration: IntegralNanosecondsDuration
+    """Length of the event, in integer nanoseconds."""
     properties: NominalProperties
     labels: Sequence[str]
     type: EventType
@@ -85,6 +87,16 @@ class Event(HasRid, RefreshableGrpcMixin[event_pb2.Event]):
     class _Clients(HasScoutParams, Protocol):
         @property
         def event(self) -> event_pb2_grpc.EventServiceStub: ...
+
+    @property
+    def start_datetime(self) -> datetime:
+        """`start` as a UTC datetime, truncated to microseconds. Use `start` where nanoseconds matter."""
+        return _SecondsNanos.from_nanoseconds(self.start).to_datetime()
+
+    @property
+    def end_datetime(self) -> datetime:
+        """The end of the event (`start` plus `duration`) as a UTC datetime, truncated to microseconds."""
+        return _SecondsNanos.from_nanoseconds(self.start + self.duration).to_datetime()
 
     @_display.card
     def _repr_html_(self) -> str | None:

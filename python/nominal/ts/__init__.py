@@ -694,7 +694,9 @@ class _SecondsNanos(NamedTuple):
         return self.seconds * 1_000_000_000 + self.nanos
 
     def to_datetime(self) -> datetime:
-        return datetime.fromtimestamp(self.seconds + self.nanos * 1e-9, UTC)
+        """To a UTC datetime, truncated to the microsecond precision of datetimes."""
+        # Integer arithmetic: float seconds can round up past the true instant.
+        return datetime(1970, 1, 1, tzinfo=UTC) + timedelta(seconds=self.seconds, microseconds=self.nanos // 1000)
 
     @classmethod
     def from_run_proto(cls, ts: run_pb2.UtcTimestamp) -> Self:
