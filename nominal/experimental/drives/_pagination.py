@@ -33,7 +33,8 @@ def list_files_paginated(
     def factory(page_token: str | None) -> files_pb2.ListFilesRequest:
         return files_pb2.ListFilesRequest(
             drive_rid=drive_rid,
-            parent_path=file_store_pb2.LogicalPath(path=parent_path),
+            # Unset is the drive root, and is the only parent the route's HTTP binding can carry.
+            parent_path=file_store_pb2.LogicalPath(path=parent_path) if parent_path else None,
             include_removed=include_removed,
             recursive=recursive,
             page_size=DEFAULT_PAGE_SIZE,

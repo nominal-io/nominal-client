@@ -52,6 +52,7 @@ from nominal.core._utils.networking import (
     validate_api_base_url,
 )
 from nominal.exceptions import NominalError
+from nominal.protos.gen.v1 import error_pb2
 
 logger = logging.getLogger(__name__)
 
@@ -108,10 +109,23 @@ class _HttpRpcError(grpc.RpcError):
         return ()
 
 
+def _declared_status(method_desc: MethodDescriptor, error_name: str) -> grpc.StatusCode | None:
+    """Return the status a service error declares in the protos, found by the gateway's name for it.
+
+    The gateway names a declared error ``<Package>:<EnumValue>`` in UpperCamel. Its errorCode alone cannot
+    tell ABORTED from ALREADY_EXISTS.
+    """
+    reason = error_name.rpartition(":")[2]
+    service_file = method_desc.containing_service.file
+    for file in (service_file, *service_file.dependencies):
+        for enum in file.enum_types_by_name.values():
+            for value in enum.values:
+                if "".join(word.capitalize() for word in value.name.split("_")) == reason:
+                    return grpc.StatusCode.__members__.get(value.GetOptions().Extensions[error_pb2.error].code)
+    return None
+
+
 def _http_rule(method_desc: MethodDescriptor) -> Any:
-    # Read the extension directly (it yields a default-empty HttpRule when unset) and check for a
-    # verb pattern, rather than HasExtension() — the latter can leave a stale CPython error indicator
-    # under upb that surfaces as a SystemError with coverage's sys.monitoring tracer on Python 3.13+.
     rule = method_desc.GetOptions().Extensions[annotations_pb2.http]
     if not rule.WhichOneof("pattern"):
         raise TranscodeError(
@@ -133,10 +147,7 @@ def _resolve_field(message: Message, dotted: str) -> Any:
 def _json_name(field_name: str) -> str:
     """Proto3 default JSON name (lowerCamelCase) for a snake_case field name.
 
-    Computed rather than read from ``FieldDescriptor.json_name`` because that upb property access, done
-    in ``__init__`` after reading the method's options, can leave a stale CPython error indicator that
-    coverage's sys.monitoring tracer raises as a SystemError on Python 3.13+. The API's fields all use
-    default JSON names, so this matches what ``MessageToDict`` produces.
+    The API's fields all use default JSON names, so this matches what ``MessageToDict`` produces.
     """
     head, *tail = field_name.split("_")
     return head + "".join(word[:1].upper() + word[1:] for word in tail)
@@ -198,6 +209,8 @@ def _build_session(header_provider: HeaderProvider | None, max_retries: Retry | 
     routes are not guaranteed to decode gzipped request bodies.)
     """
     session = HeaderProviderSession(header_provider)
+    # With no auth handler, requests replaces the bearer token with a matching .netrc entry.
+    session.auth = lambda request: request
     adapter = SslBypassRequestsAdapter(max_retries=max_retries, pool_maxsize=SERVICE_SESSION_POOL_SIZE)
     session.mount("https://", adapter)
     session.mount("http://", adapter)
@@ -226,6 +239,7 @@ class _HttpUnaryUnary:
         self._headers = headers
         self._timeout = timeout
         self._verify = verify
+        self._method_desc = method_desc
         self._full_method = method_desc.full_name
         rule = _http_rule(method_desc)
         self._verb = rule.WhichOneof("pattern")
@@ -235,9 +249,6 @@ class _HttpUnaryUnary:
         # The response message class comes from the descriptor we already resolved — no reliance on the
         # serializer/deserializer the stub passes.
         self._response_cls = message_factory.GetMessageClass(method_desc.output_type)
-        # JSON names for the named body / response_body fields (computed; see _json_name). The
-        # repeated-vs-not default for an absent body field is resolved at call time from the request
-        # descriptor, where upb field access is safe.
         self._body_json_name = _json_name(self._body) if self._body and self._body != "*" else None
         self._response_body_json_name = (
             _json_name(self._response_body) if self._response_body and self._response_body != "*" else None
@@ -261,10 +272,8 @@ class _HttpUnaryUnary:
             if self._body_json_name in as_dict:
                 body_json = json.dumps(as_dict.pop(self._body_json_name))
             else:
-                # Field omitted at its default. Send [] for a repeated (list) field, {} otherwise,
-                # inferred from the value's type (repeated containers have append()) rather than a upb
-                # descriptor-property access, which can trip coverage's sys.monitoring tracer on 3.13+.
-                body_json = "[]" if hasattr(getattr(request, self._body), "append") else "{}"
+                repeated = request.DESCRIPTOR.fields_by_name[self._body].is_repeated
+                body_json = "[]" if repeated else "{}"
             params = _query_params(self._full_method, as_dict)
         else:
             params = _query_params(self._full_method, as_dict)
@@ -285,16 +294,14 @@ class _HttpUnaryUnary:
                 timeout=self._timeout,
                 # Per request, as the conjure clients do: REQUESTS_CA_BUNDLE overrides Session.verify.
                 verify=self._verify,
+                # A followed 307 or 308 resends the body, replaying a call the no-retry list protects.
+                allow_redirects=False,
             )
-        except (
-            requests.ConnectionError,
-            requests.exceptions.ChunkedEncodingError,
-            requests.exceptions.RetryError,
-        ) as e:
+        except (requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as e:
             raise _HttpRpcError(grpc.StatusCode.UNAVAILABLE, str(e)) from e
         except requests.Timeout as e:
             raise _HttpRpcError(grpc.StatusCode.DEADLINE_EXCEEDED, str(e)) from e
-        if resp.status_code >= 400:
+        if resp.status_code >= 300:
             self._raise(resp)
         message = self._response_cls()
         text = resp.text.strip()
@@ -326,17 +333,20 @@ class _HttpUnaryUnary:
                 f"route-level {resp.status_code} for {resp.request.method} {resp.url} "
                 f"(transcoder did not claim this route; body[:120]={resp.text[:120]!r})"
             )
-        error_code = None
+        error: dict[str, Any] = {}
         if is_json:
             try:
                 payload = json.loads(resp.text)
             except ValueError:
                 payload = None
             if isinstance(payload, dict):
-                error_code = payload.get("errorCode")
-        status = _ERROR_CODE_TO_STATUS.get(error_code) if isinstance(error_code, str) else None
-        if status is None:
-            status = _HTTP_STATUS_TO_STATUS.get(resp.status_code, grpc.StatusCode.UNKNOWN)
+                error = payload
+        error_code = str(error.get("errorCode", ""))
+        status = (
+            _declared_status(self._method_desc, str(error.get("errorName", "")))
+            or _ERROR_CODE_TO_STATUS.get(error_code)
+            or _HTTP_STATUS_TO_STATUS.get(resp.status_code, grpc.StatusCode.UNKNOWN)
+        )
         # 5xx are server-side failures worth flagging; 4xx are usually client/business errors the caller
         # handles (e.g. NOT_FOUND existence checks, ALREADY_EXISTS in idempotent flows), so log those at
         # debug to avoid warning-spam — the raised exception still carries the full detail either way.
@@ -397,7 +407,9 @@ class HttpTranscodeChannel(grpc.Channel):
         self._base_url = api_base_url.rstrip("/")
         self._pool = descriptor_pool.Default()  # type: ignore[no-untyped-call]
         self._headers = {"authorization": auth_header, "User-Agent": user_agent}
-        self._session = _build_session(header_provider, create_retry_policy(service_config))
+        # The last 429 or 503 comes back as a response, so it keeps its own status and body.
+        retry = create_retry_policy(service_config).new(raise_on_status=False)
+        self._session = _build_session(header_provider, retry)
         self._no_retry_session = _build_session(header_provider, 0)
         self._no_retry_methods = {f"/{service}/{method}" for service, method in no_retry_methods}
         self._timeout: tuple[float, float] = (service_config.connect_timeout, service_config.read_timeout)
