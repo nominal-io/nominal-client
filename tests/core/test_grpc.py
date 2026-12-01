@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import json
+import socket
+import threading
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock
 
 import grpc
@@ -205,10 +209,87 @@ def test_create_grpc_channel_wires_credentials_options_and_interceptors(monkeypa
     assert "retryPolicy" in options["grpc.service_config"]
     assert options["grpc.max_send_message_length"] == 2**31 - 1
     assert options["grpc.max_receive_message_length"] == 2**31 - 1
-    # Shorter than the few minutes after which network paths drop an idle connection without notice.
-    assert options["grpc.client_idle_timeout_ms"] == 60_000
+    assert options["grpc.keepalive_time_ms"] == 15_000
+    assert options["grpc.keepalive_timeout_ms"] == options["grpc.http2.ping_timeout_ms"] == 10_000
+    # Pings on a connection with no call outstanding are off by default, and servers may reject them.
+    assert "grpc.keepalive_permit_without_calls" not in options
     assert intercept_channel.call_args.args[0] == "raw-channel"
     assert len(intercept_channel.call_args.args[1:]) == 2
+
+
+class _Relay:
+    """Forwards loopback connections to a gRPC server and can stop passing their bytes without closing them."""
+
+    def __init__(self, server_port: int) -> None:
+        self._server_port = server_port
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self._sockets: list[socket.socket] = [self._listener]
+        self._silent = threading.Event()
+        self.port: int = self._listener.getsockname()[1]
+        self.connections = 0
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def go_silent(self) -> None:
+        """Swallow all further bytes on the connections accepted so far, as a dead network path would."""
+        self._silent, previous = threading.Event(), self._silent
+        previous.set()
+
+    def close(self) -> None:
+        for sock in self._sockets:
+            sock.close()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                client, _ = self._listener.accept()
+            except OSError:
+                return
+            server = socket.create_connection(("127.0.0.1", self._server_port))
+            self._sockets += [client, server]
+            self.connections += 1
+            for source, sink in ((client, server), (server, client)):
+                threading.Thread(target=self._forward, args=(source, sink, self._silent), daemon=True).start()
+
+    @staticmethod
+    def _forward(source: socket.socket, sink: socket.socket, silent: threading.Event) -> None:
+        try:
+            while data := source.recv(65536):
+                if not silent.is_set():
+                    sink.sendall(data)
+        except OSError:
+            pass
+
+
+@pytest.fixture
+def relay() -> Iterator[_Relay]:
+    """A relay in front of a loopback gRPC server that answers every unary call with ``b"ok"``."""
+    handler = grpc.unary_unary_rpc_method_handler(lambda request, context: b"ok")
+    server = grpc.server(ThreadPoolExecutor(max_workers=2))
+    server.add_generic_rpc_handlers([MagicMock(spec=grpc.GenericRpcHandler, service=lambda details: handler)])
+    relay = _Relay(server.add_insecure_port("127.0.0.1:0"))
+    server.start()
+    yield relay
+    relay.close()
+    server.stop(grace=None)
+
+
+def test_call_on_a_connection_that_stopped_answering_is_retried_on_a_new_one(monkeypatch, relay) -> None:
+    """Keepalive closes a connection that died without notice, so the waiting call is retried, not timed out."""
+    monkeypatch.setattr(grpc_tools, "_KEEPALIVE_TIME_MS", 200)
+    monkeypatch.setattr(grpc_tools, "_KEEPALIVE_TIMEOUT_MS", 200)
+    channel = create_grpc_channel(
+        api_base_url=f"http://127.0.0.1:{relay.port}/api",
+        service_config=_config(),
+        user_agent="test-agent",
+        auth_header="Bearer tok",
+        header_provider=None,
+    )
+    call = channel.unary_unary("/test.Service/Method")
+    with channel:
+        assert call(b"") == b"ok"
+        relay.go_silent()
+        assert call(b"", timeout=10) == b"ok"
+    assert relay.connections == 2
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "127.12.34.56", "[::1]"])

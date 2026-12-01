@@ -63,10 +63,14 @@ _AI_AGENT_METADATA_KEY = AI_AGENT_HEADER.lower()
 _RETRYABLE_STATUS = ("UNAVAILABLE", "RESOURCE_EXHAUSTED")
 # Backoff ceiling; matches urllib3 Retry.DEFAULT_BACKOFF_MAX, the cap conjure's RetryWithJitter uses.
 _MAX_BACKOFF_S = 120
-# A channel with no calls for this long closes its connection and reconnects on the next call. Network paths
-# can silently drop a connection idle for a few minutes, and a call on such a connection gets no answer until
-# its deadline. gRPC's default of 30 minutes keeps connections well past that point.
-_CLIENT_IDLE_TIMEOUT_MS = 60_000
+# HTTP/2 keepalive. A connection can die without notice, most often after sitting idle, and a call sent on
+# it then gets no answer until its deadline. While a call is outstanding, the channel pings once it has read
+# nothing for _KEEPALIVE_TIME_MS and closes the connection when the ping goes unacknowledged for
+# _KEEPALIVE_TIMEOUT_MS. The call fails as UNAVAILABLE, which the retry policy replays on a new connection.
+# No ping is sent while no call is outstanding. A server closes connections that ping more often than it
+# permits, so check the servers before lowering the interval.
+_KEEPALIVE_TIME_MS = 15_000
+_KEEPALIVE_TIMEOUT_MS = 10_000
 
 
 def api_base_url_to_grpc_target(api_base_url: str) -> str:
@@ -272,9 +276,9 @@ def create_grpc_channel(
 ) -> grpc.Channel:
     """Build the shared gRPC channel, allowing plaintext only for loopback HTTP URLs.
 
-    Configures gzip compression, native retry, lifted message-size limits, a one-minute idle timeout, the SDK
-    user-agent, and the auth-metadata + default-deadline interceptors. TLS channels use the union trust
-    bundle; plaintext channels do not load TLS credentials. All of a client's gRPC stubs share this one channel.
+    Configures gzip compression, native retry, keepalive, lifted message-size limits, the SDK user-agent, and
+    the auth-metadata + default-deadline interceptors. TLS channels use the union trust bundle; plaintext
+    channels do not load TLS credentials. All of a client's gRPC stubs share this one channel.
     ``no_retry_methods`` disables application retries for the given (service, method) pairs.
 
     Raises:
@@ -303,7 +307,11 @@ def _build_grpc_channel(
         ("grpc.service_config", _service_config_json(service_config, no_retry_methods)),
         ("grpc.max_send_message_length", _MAX_MESSAGE_LENGTH),
         ("grpc.max_receive_message_length", _MAX_MESSAGE_LENGTH),
-        ("grpc.client_idle_timeout_ms", _CLIENT_IDLE_TIMEOUT_MS),
+        ("grpc.keepalive_time_ms", _KEEPALIVE_TIME_MS),
+        ("grpc.keepalive_timeout_ms", _KEEPALIVE_TIMEOUT_MS),
+        # Not a documented option. Measured with grpcio 1.85: without it, an unacknowledged keepalive ping
+        # closes the connection only after 60 s, whatever the keepalive timeout says.
+        ("grpc.http2.ping_timeout_ms", _KEEPALIVE_TIMEOUT_MS),
     ]
     target = parsed.netloc
     if parsed.scheme == "http":
