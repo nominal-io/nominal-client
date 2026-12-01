@@ -79,12 +79,9 @@ def compute_series(
         tags_by_reference=tags_by_reference,
     )
     response = client._clients.dataexport.export_channel_data(client._clients.auth_header, request)
-    df = pd.read_csv(
-        cast(BinaryIO, response),
-        parse_dates=["timestamp"],
-        index_col="timestamp",
-        compression="gzip" if enable_gzip else "infer",
-    )
+    df = pd.read_csv(cast(BinaryIO, response), index_col="timestamp", compression="gzip" if enable_gzip else "infer")
+    # Exported ISO timestamps vary in fractional-second precision, so a single inferred format can't parse them.
+    df.index = pd.to_datetime(df.index, format="ISO8601")
     return df[name]
 
 

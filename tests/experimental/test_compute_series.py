@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 from unittest.mock import MagicMock
 
+import pandas as pd
 import pytest
 from nominal_api import scout_compute_api
 
@@ -122,3 +123,19 @@ def test_compute_series_defaults_full_range(client: MagicMock, mock_clients: Mag
     _, request = mock_clients.dataexport.export_channel_data.call_args[0]
     assert request.start_time.seconds == 0
     assert request.end_time.seconds == 9223372036
+
+
+def test_compute_series_parses_mixed_precision_iso_index(client: MagicMock, mock_clients: MagicMock) -> None:
+    """ISO timestamps with varying fractional-second precision all parse into a UTC datetime index."""
+    nc = pytest.importorskip("nominal.compute")
+    mock_clients.dataexport.export_channel_data.return_value = _csv_response(
+        "timestamp,value\n2026-01-01T00:00:00.000Z,1.0\n2026-01-01T00:00:00.1Z,2.0\n2026-01-01T00:00:01Z,3.0\n"
+    )
+
+    result = compute_series(
+        client, nc.NumericSeries.Reference("a"), {"a": _channel(mock_clients, "chan_a")}, enable_gzip=False
+    )
+
+    assert isinstance(result.index, pd.DatetimeIndex)
+    assert str(result.index.tz) == "UTC"
+    assert list(result.index.diff()[1:]) == [pd.Timedelta(milliseconds=100), pd.Timedelta(milliseconds=900)]
