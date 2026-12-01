@@ -22,7 +22,7 @@ from nominal.exceptions import (
 )
 from nominal.experimental import analyst
 from nominal.experimental.analyst import Skill
-from nominal.experimental.grpc_hacks import HttpTranscodeChannel
+from nominal.experimental.grpc_hacks._transcode import HttpTranscodeChannel
 from nominal.protos.file_store.v1 import file_store_pb2, files_pb2
 from nominal.protos.skills.v1 import skills_pb2, skills_pb2_grpc
 from nominal.protos.uploads.v1 import uploads_pb2
