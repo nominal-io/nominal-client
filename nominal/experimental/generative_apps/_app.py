@@ -4,6 +4,7 @@ import io
 import re
 import tarfile
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Protocol, Self, Sequence
 
 from nominal.core import NominalClient
@@ -12,13 +13,37 @@ from nominal.core._utils.api_tools import HasRid, RefreshableGrpcMixin
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core._utils.multipart import _put_multipart_upload_to
 from nominal.core._utils.pagination_tools import DEFAULT_PAGE_SIZE, paginate_grpc
-from nominal.exceptions import NominalError
 from nominal.protos.nova.v1 import app_pb2, app_pb2_grpc, app_version_pb2, app_version_pb2_grpc
 from nominal.protos.uploads.v1 import uploads_pb2, uploads_pb2_grpc
 from nominal.ts import IntegralNanosecondsUTC
 
-# The tag rule the app version service enforces.
+# Mirrors the service's own rule for a version tag, so a bad tag is refused before the bundle is uploaded.
 _TAG_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}")
+
+
+class GenerativeAppVersionTrust(Enum):
+    """How a version's bundle was published.
+
+    This is for inspecting versions. Publishing never asks for it: `GenerativeApp.publish_html` always
+    creates a sandboxed version.
+    """
+
+    SIGNED = "SIGNED"
+    """Published as a signed bundle, outside this module."""
+    SANDBOXED = "SANDBOXED"
+    """Published unsigned, to be shown only inside a sandboxed frame. Every generative app version is one."""
+    UNKNOWN = "UNKNOWN"
+    """Unset, or a trust level a newer server sent that this SDK doesn't know."""
+
+    @classmethod
+    def _from_proto(cls, value: app_version_pb2.AppVersionTrust.ValueType) -> GenerativeAppVersionTrust:
+        match value:
+            case app_version_pb2.APP_VERSION_TRUST_SIGNED:
+                return cls.SIGNED
+            case app_version_pb2.APP_VERSION_TRUST_SANDBOXED:
+                return cls.SANDBOXED
+            case _:
+                return cls.UNKNOWN
 
 
 @dataclass(frozen=True)
@@ -26,34 +51,16 @@ class GenerativeAppVersion:
     """One immutable bundle of a generative app, identified within its app by tag."""
 
     rid: str
-    app_rid: str
     tag: str
+    trust: GenerativeAppVersionTrust
     created_at: IntegralNanosecondsUTC
 
     @classmethod
     def _from_proto(cls, version: app_version_pb2.AppVersion) -> Self:
-        # The service has two kinds of app version: signed bundles and sandboxed bundles. A generative app
-        # version is a sandboxed bundle. This module publishes only sandboxed versions and deliberately has
-        # no trust field, so callers never have to think about the difference.
-        # Every level in the API's enum is still handled here: anything other than sandboxed is refused by
-        # name, because a GenerativeAppVersion could not say what it was.
-        match version.trust:
-            case app_version_pb2.APP_VERSION_TRUST_SANDBOXED:
-                pass
-            case app_version_pb2.APP_VERSION_TRUST_SIGNED:
-                raise NominalError(
-                    f"app version {version.rid!r} (tag {version.tag!r}) was published as a signed bundle; "
-                    "nominal.experimental.generative_apps supports only sandboxed generative app versions"
-                )
-            case unrecognized:
-                raise NominalError(
-                    f"app version {version.rid!r} (tag {version.tag!r}) has trust level {unrecognized}, which "
-                    "this version of the client does not recognize; upgrade nominal to work with it"
-                )
         return cls(
             rid=version.rid,
-            app_rid=version.app_rid,
             tag=version.tag,
+            trust=GenerativeAppVersionTrust._from_proto(version.trust),
             created_at=version.created_at.ToNanoseconds(),
         )
 
@@ -65,9 +72,12 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
     rid: str
     workspace_rid: str
     name: str
+    """URL slug, unique among the workspace's apps and fixed when the app is created."""
     title: str
+    """Display name."""
     description: str
     default_version_rid: str | None
+    """The version the app serves, or None before its first version is published."""
     _clients: _Clients = field(repr=False)
 
     class _Clients(HasScoutParams, Protocol):
@@ -85,9 +95,9 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
     def publish_html(self, html: str, tag: str, *, source: str | None = None) -> GenerativeAppVersion:
         """Publish a page as a new sandboxed version of this app.
 
-        The page is uploaded to the app's workspace and the version is created from it. The new version
-        becomes the app's default unless the app is archived or serves a signed version. Call `refresh` to
-        see the app's new default.
+        The page is uploaded to the app's workspace and the version is created from it. The version is ready
+        to serve when this returns. It becomes the app's default version, unless the app is serving a version
+        that was not published this way. Call `refresh` to see the app's new default.
 
         If creating the version fails, the uploaded bundle is left unused and the app's default is unchanged. The
         tag may still be taken, by a version that failed to publish or by one created before a response was lost;
@@ -103,8 +113,11 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
             The new version.
 
         Raises:
-            ValueError: If `html` or `source` is empty, or `tag` is not a valid label. Nothing is uploaded.
+            ValueError: If ``html`` or ``source`` is empty, or ``tag`` is not a valid label. Nothing is uploaded.
             NominalAlreadyExistsError: If the app already has a version with this tag.
+            NominalFailedPreconditionError: If the app is archived or the service otherwise refuses to create the
+                version; the message says why.
+            NominalNotFoundError: If the app no longer exists or the user can't edit apps in its workspace.
         """
         if not html:
             raise ValueError("html must be non-empty")
@@ -128,7 +141,8 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
             max_workers=1,
         ).key
         # Always a sandboxed bundle, never a signed one: that is what makes this a generative app version.
-        # It is fixed here rather than an argument so callers have no trust level to choose.
+        # It is fixed here rather than an argument so callers have no trust level to choose. The version's
+        # `trust` field reports it back for anyone inspecting versions.
         request = app_version_pb2.CreateAppVersionRequest(
             app_version=app_version_pb2.AppVersion(app_rid=self.rid, tag=tag),
             sandboxed_bundle=app_version_pb2.SandboxedAppBundle(upload_object_key=upload_key),
@@ -138,9 +152,10 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
         return GenerativeAppVersion._from_proto(response.app_version)
 
     def list_versions(self) -> Sequence[GenerativeAppVersion]:
-        """List the app's unarchived sandboxed versions, newest first.
+        """List the app's unarchived versions, newest first.
 
-        Versions published any other way, such as signed bundles, are left out.
+        An app can also hold versions that were not published as generative apps; each version's `trust`
+        says which kind it is.
         """
 
         def factory(page_token: str | None) -> app_version_pb2.SearchAppVersionsRequest:
@@ -154,10 +169,6 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
                 self._clients.generative_app_versions.SearchAppVersions, request_factory=factory
             )
             for version in response.app_versions
-            # The search has no trust filter, and an app can hold signed versions beside its sandboxed
-            # ones. Those are skipped rather than converted, since converting one raises and a single
-            # signed version would make the whole app impossible to list.
-            if version.trust == app_version_pb2.APP_VERSION_TRUST_SANDBOXED
         ]
 
     @classmethod
@@ -191,6 +202,6 @@ def _bundle(files: dict[str, str]) -> bytes:
         for path, text in files.items():
             data = text.encode("utf-8")
             info = tarfile.TarInfo(path)
-            info.size, info.mode, info.mtime = len(data), 0o644, 0
+            info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
     return out.getvalue()
