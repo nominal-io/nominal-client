@@ -31,6 +31,6 @@ def test_http_transcoding_flag_routes_the_injected_client_over_http(
     assert result.exception is None
     assert (injected[0] is not profile_client) is shimmed
     if shimmed:
-        # Only the shim refuses a streaming RPC before sending anything.
+        # Only the shim refuses a server-streaming RPC before sending anything.
         with pytest.raises(TranscodeError, match="streaming"):
             injected[0]._clients.sql.Query(sql_pb2.SqlServiceQueryRequest())

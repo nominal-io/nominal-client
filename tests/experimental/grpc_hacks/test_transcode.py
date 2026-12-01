@@ -36,7 +36,7 @@ from nominal.protos.ingest.v2.internal import internal_ingest_service_pb2_grpc
 from nominal.protos.registry.v2 import registry_pb2, registry_pb2_grpc
 from nominal.protos.skills.v1 import skills_pb2, skills_pb2_grpc
 from nominal.protos.sql.v1 import sql_pb2, sql_pb2_grpc
-from nominal.protos.uploads.v1 import uploads_pb2_grpc
+from nominal.protos.uploads.v1 import uploads_pb2, uploads_pb2_grpc
 from nominal.protos.workspaces.v1 import workspaces_pb2, workspaces_pb2_grpc
 
 _BASE_URL = "https://api.example.test/api"
@@ -302,22 +302,40 @@ def test_binding_unannotated_service_fails_fast() -> None:
         internal_ingest_service_pb2_grpc.InternalIngestServiceStub(channel)
 
 
-@pytest.mark.parametrize(
-    ("stub_class", "rpc", "argument"),
-    [
-        pytest.param(uploads_pb2_grpc.UploadServiceStub, "UploadFile", iter(()), id="client-streaming"),
-        pytest.param(sql_pb2_grpc.SqlServiceStub, "Query", sql_pb2.SqlServiceQueryRequest(), id="server-streaming"),
-    ],
-)
-def test_streaming_rpc_is_refused_when_called_not_when_its_stub_is_built(
-    stub_class: Any, rpc: str, argument: Any
-) -> None:
-    """A service with a streaming RPC still binds; only calling that RPC raises."""
+def test_server_streaming_rpc_is_refused_when_called_not_when_its_stub_is_built() -> None:
+    """A service with a server-streaming RPC still binds; only calling that RPC raises."""
     session = MagicMock(spec=requests.Session, request=MagicMock(return_value=_response()))
-    stub = stub_class(_channel(session))
-    with pytest.raises(TranscodeError, match=rpc):
-        getattr(stub, rpc)(argument)
+    stub = sql_pb2_grpc.SqlServiceStub(_channel(session))
+    with pytest.raises(TranscodeError, match="Query"):
+        stub.Query(sql_pb2.SqlServiceQueryRequest())
     session.request.assert_not_called()
+
+
+def test_client_streaming_rpc_sends_its_messages_as_ndjson_without_retries() -> None:
+    """A client-streaming call posts one JSON line per request message on the session that never retries."""
+    uploaded = _response(text='{"file": {"objectPath": "s3://bucket/key"}}')
+    session = MagicMock(spec=requests.Session, request=MagicMock(return_value=uploaded))
+    channel = _channel(MagicMock(spec=requests.Session))
+    channel._no_retry_session = session
+    stub = uploads_pb2_grpc.UploadServiceStub(channel)
+
+    response = stub.UploadFile(
+        iter(
+            [
+                uploads_pb2.UploadFileRequest(metadata=uploads_pb2.UploadFileMetadata(file_name="a.csv", size_bytes=3)),
+                uploads_pb2.UploadFileRequest(data=b"a,b"),
+            ]
+        )
+    )
+
+    assert response.file.object_path == "s3://bucket/key"
+    assert session.request.call_args.args == ("POST", f"{_BASE_URL}/uploads/v1/files")
+    assert session.request.call_args.kwargs["headers"]["content-type"] == "application/x-ndjson"
+    lines = session.request.call_args.kwargs["data"].splitlines()
+    assert [json.loads(line) for line in lines] == [
+        {"metadata": {"fileName": "a.csv", "sizeBytes": "3"}},
+        {"data": "YSxi"},
+    ]
 
 
 class _RecordingAdapter(BaseAdapter):
