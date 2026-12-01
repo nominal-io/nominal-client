@@ -21,7 +21,8 @@ Scope: unary-unary only; a streaming RPC raises `TranscodeError` when it is call
 follows what the backend's gateway reads from a ``google.api.http`` route: path templates (including
 nested fields), body ``'*'``/``''``/named-field, ``response_body`` whole/named-field, and top-level
 scalar query parameters (repeated -> repeated key). A message-typed field that would have to travel as
-a query parameter raises `TranscodeError`, because the gateway ignores it.
+a query parameter raises `TranscodeError`, because the gateway ignores it. A response enum value the
+installed protos do not know is dropped, where a gRPC channel keeps its number.
 """
 
 from __future__ import annotations

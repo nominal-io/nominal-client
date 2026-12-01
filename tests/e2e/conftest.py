@@ -41,6 +41,7 @@ import pytest
 from nominal.core import NominalClient
 from nominal.core.dataset import Dataset
 from nominal.core.dataset_file import DatasetFile, IngestStatus
+from nominal.experimental.grpc_hacks import with_http_shim
 from tests.e2e import POLL_INTERVAL, DefaultBackedDatasets, create_legacy_dataset
 from tests.e2e.credentials import with_temporary_api_key
 
@@ -57,6 +58,11 @@ def pytest_addoption(parser):
     parser.addoption(
         "--profile", default=None, help="Nominal profile name (takes precedence over --auth-token / --base-url)"
     )
+    parser.addoption(
+        "--http-transcoding",
+        action="store_true",
+        help="Route the session client's gRPC services over the experimental HTTP shim",
+    )
 
 
 @pytest.fixture(scope="session")
@@ -64,18 +70,22 @@ def client(pytestconfig, request: pytest.FixtureRequest) -> NominalClient:
     """Build a NominalClient for the target environment.
 
     Precedence: ``--profile`` > ``--auth-token`` + ``--base-url``.
-    Raises UsageError if neither is supplied.
+    Raises UsageError if neither is supplied. ``--http-transcoding`` applies the HTTP shim last, since
+    the temporary-key client is rebuilt on a gRPC channel.
     """
     profile = pytestconfig.getoption("profile")
     if profile is not None:
         print(f"Using NominalClient.from_profile({profile!r})")
-        return with_temporary_api_key(NominalClient.from_profile(profile), request)
-    auth_token = pytestconfig.getoption("auth_token")
-    if auth_token is None:
-        raise pytest.UsageError("Either --profile or --auth-token must be provided")
-    base_url = pytestconfig.getoption("base_url")
-    print(f"Using NominalClient.create(base_url={base_url!r})")
-    return with_temporary_api_key(NominalClient.create(base_url=base_url, token=auth_token), request)
+        client = NominalClient.from_profile(profile)
+    else:
+        auth_token = pytestconfig.getoption("auth_token")
+        if auth_token is None:
+            raise pytest.UsageError("Either --profile or --auth-token must be provided")
+        base_url = pytestconfig.getoption("base_url")
+        print(f"Using NominalClient.create(base_url={base_url!r})")
+        client = NominalClient.create(base_url=base_url, token=auth_token)
+    client = with_temporary_api_key(client, request)
+    return with_http_shim(client) if pytestconfig.getoption("http_transcoding") else client
 
 
 @pytest.fixture
