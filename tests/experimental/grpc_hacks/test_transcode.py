@@ -7,6 +7,7 @@ MagicMock, so it asserts transcoding behavior (proto -> HTTP request, HTTP respo
 
 from __future__ import annotations
 
+import io
 import json
 import threading
 from collections.abc import Iterator
@@ -302,15 +303,6 @@ def test_binding_unannotated_service_fails_fast() -> None:
         internal_ingest_service_pb2_grpc.InternalIngestServiceStub(channel)
 
 
-def test_server_streaming_rpc_is_refused_when_called_not_when_its_stub_is_built() -> None:
-    """A service with a server-streaming RPC still binds; only calling that RPC raises."""
-    session = MagicMock(spec=requests.Session, request=MagicMock(return_value=_response()))
-    stub = sql_pb2_grpc.SqlServiceStub(_channel(session))
-    with pytest.raises(TranscodeError, match="Query"):
-        stub.Query(sql_pb2.SqlServiceQueryRequest())
-    session.request.assert_not_called()
-
-
 def test_client_streaming_rpc_sends_its_messages_as_ndjson_without_retries() -> None:
     """A client-streaming call posts one JSON line per request message on the session that never retries."""
     uploaded = _response(text='{"file": {"objectPath": "s3://bucket/key"}}')
@@ -341,10 +333,11 @@ def test_client_streaming_rpc_sends_its_messages_as_ndjson_without_retries() -> 
 class _RecordingAdapter(BaseAdapter):
     """Answers every request with one canned response and records what it was sent."""
 
-    def __init__(self, status: int = 200, headers: dict[str, str] | None = None) -> None:
+    def __init__(self, status: int = 200, headers: dict[str, str] | None = None, body: bytes = b"{}") -> None:
         super().__init__()
         self._status = status
         self._headers = headers or {}
+        self._body = body
         self.requests: list[requests.PreparedRequest] = []
 
     def send(
@@ -355,7 +348,7 @@ class _RecordingAdapter(BaseAdapter):
         response = requests.Response()
         response.status_code = self._status
         response.headers.update(self._headers)
-        response._content = b"{}"
+        response.raw = io.BytesIO(self._body)
         response.request = request
         response.url = request.url or ""
         return response
@@ -380,6 +373,44 @@ def _recorded_channel(
     )
     channel._session.mount("https://", adapter)
     return channel
+
+
+def test_server_streaming_rpc_yields_the_raw_response_bytes() -> None:
+    """A response stream the gateway writes as raw bytes is yielded as messages whose payloads join to it."""
+    payload = bytes(range(256)) * 8
+    adapter = _RecordingAdapter(headers={"content-type": "application/octet-stream"}, body=payload)
+    stub = sql_pb2_grpc.SqlServiceStub(_recorded_channel(adapter))
+
+    responses = list(stub.Query(sql_pb2.SqlServiceQueryRequest(query="SELECT 1")))
+
+    assert b"".join(response.payload for response in responses) == payload
+    assert adapter.requests[0].method == "POST"
+    assert adapter.requests[0].url == f"{_BASE_URL}/sql/v1/query"
+
+
+def test_server_streaming_http_body_rpc_yields_its_data() -> None:
+    """A google.api.HttpBody response stream yields the body's bytes, with its content type on the first message."""
+    adapter = _RecordingAdapter(headers={"content-type": "text/csv"}, body=b"a,b\n1,2\n")
+    stub = attachments_pb2_grpc.AttachmentServiceStub(_recorded_channel(adapter))
+
+    responses = list(stub.GetAttachmentContent(attachments_pb2.GetAttachmentContentRequest(attachment_rid="ri.a.1")))
+
+    assert b"".join(response.data for response in responses) == b"a,b\n1,2\n"
+    assert responses[0].content_type == "text/csv"
+    assert adapter.requests[0].url == f"{_BASE_URL}/attachments/v2/attachments/ri.a.1/content"
+
+
+def test_server_streaming_failure_raises_its_grpc_status_when_iterated() -> None:
+    """A stream the gateway refuses raises the mapped status from the iterator, as a gRPC stream does."""
+    body = json.dumps({"errorCode": "INVALID_ARGUMENT"}).encode()
+    adapter = _RecordingAdapter(status=400, headers={"content-type": "application/json"}, body=body)
+    stub = sql_pb2_grpc.SqlServiceStub(_recorded_channel(adapter))
+
+    responses = stub.Query(sql_pb2.SqlServiceQueryRequest(query="SELEC"))
+
+    with pytest.raises(grpc.RpcError) as exc_info:
+        next(responses)
+    assert exc_info.value.code() is grpc.StatusCode.INVALID_ARGUMENT
 
 
 def test_request_carries_the_clients_token_and_user_agent() -> None:
