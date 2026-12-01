@@ -1,31 +1,23 @@
 """Experimental: run the client's gRPC services over HTTP/JSON transcoding.
 
-For deployment environments where gRPC/HTTP-2 is blocked but ordinary HTTPS works. The core
-`NominalClient` is unchanged; `with_http_shim` returns a copy of a client whose gRPC-backed services
-are rebound onto an `HttpTranscodeChannel`.
+For networks where gRPC is blocked but ordinary HTTPS works. `with_http_shim` returns a copy of a
+client whose gRPC services send each unary call to its HTTP/JSON route:
 
-`with_http_shim` is a composable `client -> client` transform, so it works with any client:
+```python
+from nominal.core import NominalClient
+from nominal.experimental.grpc_hacks import with_http_shim
 
-    from nominal.core.client import NominalClient
-    from nominal.experimental.grpc_hacks import with_http_shim
+client = with_http_shim(NominalClient.from_profile("prod"))
+```
 
-    client = with_http_shim(NominalClient.from_profile("prod"))
+Apply the shim after `nominal.experimental.as_user`. ``as_user`` rebuilds the client on a gRPC
+channel, which discards a shim applied before it:
 
-Composing with impersonation
-----------------------------
-Impersonation (`nominal.experimental.impersonation.as_user`) is just an on-behalf-of header, which
-the shim propagates like any other. **Apply the shim last** so it inherits that header:
+```python
+client = with_http_shim(as_user(NominalClient.from_profile("prod"), user_rid))
+```
 
-    from nominal.experimental.impersonation import as_user
-    from nominal.experimental.grpc_hacks import with_http_shim
-
-    client = with_http_shim(as_user(NominalClient.from_profile("prod"), user_rid))  # correct
-
-The reverse order does NOT work: `as_user(...)` rebuilds the client from scratch with a real gRPC
-channel, silently discarding a shim applied earlier. There is deliberately no guard against this — get
-the order right.
-
-Experimental: unary RPCs only, and this API may change or be removed.
+Streaming RPCs are unavailable over the shim, and this API may change or be removed.
 """
 
 from __future__ import annotations
@@ -39,7 +31,6 @@ from nominal.experimental.grpc_hacks._transcode import HttpTranscodeChannel, Tra
 
 __all__ = [
     "with_http_shim",
-    "HttpTranscodeChannel",
     "TranscodeError",
 ]
 
@@ -59,27 +50,24 @@ def _is_grpc_stub(value: object) -> bool:
 def with_http_shim(client: NominalClient) -> NominalClient:
     """Return a copy of ``client`` whose gRPC services speak HTTP/JSON transcoding.
 
-    A composable ``client -> client`` transform. It discovers every gRPC stub on the client (no
-    hardcoded list) and rebinds each onto an ``HttpTranscodeChannel``, reusing the client's auth, TLS,
-    config, and header provider (so an on-behalf-of header from ``as_user`` is carried over).
-    Conjure/HTTP services are left untouched, and new gRPC services are picked up automatically.
-
-    Apply this last in a transform chain: ``as_user(with_http_shim(client))`` silently drops the shim
-    (``as_user`` rebuilds with a real gRPC channel), so use ``with_http_shim(as_user(client, rid))``.
+    Every gRPC service on the client is rebound onto an HTTP channel that reuses the client's auth, TLS,
+    retry configuration, and header provider. Conjure services are left as they are.
 
     Args:
-        client: A fully constructed client, e.g. from ``NominalClient.from_profile``.
+        client: The client to copy, e.g. from `NominalClient.from_profile`.
+
+            **Note:** Apply `nominal.experimental.as_user` first. ``as_user(with_http_shim(client))``
+            rebuilds the client on a gRPC channel and loses the shim.
 
     Returns:
         A copy of ``client`` with its gRPC services routed over HTTP transcoding.
 
     Raises:
-        TranscodeError: If a gRPC service cannot be transcoded because its methods lack
-            ``google.api.http`` annotations (the installed ``nominal-api-protos`` may predate them), or
-            if the client exposes no gRPC services to shim. Fails here rather than on a later call.
+        TranscodeError: If a gRPC service has a unary method without a ``google.api.http`` annotation
+            (the installed ``nominal-api-protos`` may predate it), or the client has no gRPC services.
 
     Note:
-        Experimental and unary-only; this API may change or be removed.
+        Streaming RPCs raise `TranscodeError` when called. This API may change or be removed.
     """
     cb = client._clients
     channel = HttpTranscodeChannel(
