@@ -13,7 +13,7 @@ from nominal.core._utils.networking import SslBypassRequestsAdapter
 from nominal.core.client import NominalClient
 from nominal.experimental import as_user
 from nominal.experimental.grpc_hacks import _is_grpc_stub, with_http_shim
-from nominal.experimental.grpc_hacks._transcode import _PATH_SEGMENT, _HttpUnaryUnary
+from nominal.experimental.grpc_hacks._transcode import _PATH_SEGMENT, _HttpRpc
 from nominal.protos.workspaces.v1 import workspaces_pb2
 
 _BASE_URL = "https://api.example.test/api"
@@ -90,7 +90,7 @@ def test_only_known_request_fields_lack_an_http_binding(offline_client: NominalC
     unbound = set()
     for stub in stubs:
         for call in vars(stub).values():
-            if not isinstance(call, _HttpUnaryUnary):
+            if not isinstance(call, _HttpRpc):
                 continue
             method = call._method_desc
             rule = method.GetOptions().Extensions[annotations_pb2.http]
