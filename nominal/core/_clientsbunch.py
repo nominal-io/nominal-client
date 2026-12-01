@@ -57,6 +57,15 @@ from nominal.protos.workspaces.v1 import workspaces_pb2, workspaces_pb2_grpc
 from nominal.ts import IntegralNanosecondsUTC
 
 ON_BEHALF_OF_USER_RID_HEADER = "X-Nominal-On-Behalf-Of-User"
+
+# A replay can mask a committed write with a refusal: skill writes would trigger incorrect skill-file
+# cleanup, and a created app version would surface as a taken tag.
+NO_RETRY_METHODS: tuple[tuple[str, str], ...] = (
+    ("nominal.file_store.v1.FilesService", "ApplyFileChanges"),
+    ("nominal.nova.v1.AppVersionService", "CreateAppVersion"),
+    ("nominal.skills.v1.SkillsService", "CreateSkill"),
+    ("nominal.skills.v1.SkillsService", "UpdateSkill"),
+)
 TService = TypeVar("TService", bound=Service)
 TStub = TypeVar("TStub")
 
@@ -315,14 +324,7 @@ class ClientsBunch:
             user_agent=agent,
             auth_header=f"Bearer {token}",
             header_provider=header_provider,
-            # A replay can mask a committed write with a refusal: skill writes would trigger incorrect skill-file
-            # cleanup, and a created app version would surface as a taken tag.
-            no_retry_methods=(
-                ("nominal.file_store.v1.FilesService", "ApplyFileChanges"),
-                ("nominal.nova.v1.AppVersionService", "CreateAppVersion"),
-                ("nominal.skills.v1.SkillsService", "CreateSkill"),
-                ("nominal.skills.v1.SkillsService", "UpdateSkill"),
-            ),
+            no_retry_methods=NO_RETRY_METHODS,
         )
 
         def grpc_factory(stub_class: GRPCStub[TStub]) -> TStub:
