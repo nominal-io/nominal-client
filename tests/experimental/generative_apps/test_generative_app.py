@@ -11,7 +11,7 @@ from nominal.core.client import NominalClient
 from nominal.experimental.generative_apps import (
     GenerativeApp,
     GenerativeAppVersion,
-    GenerativeAppVersionTrust,
+    NominalUnsupportedAppVersionError,
     get_generative_app,
 )
 from nominal.protos.nova.v1 import app_pb2, app_version_pb2
@@ -79,11 +79,7 @@ def test_publish_html_uploads_a_ustar_bundle_and_creates_a_sandboxed_version(upl
     assert request.sandboxed_bundle.upload_object_key == _KEY
     assert not request.HasField("signed_bundle")
     assert version == GenerativeAppVersion(
-        rid="ri.nova.main.app-version.3",
-        app_rid=_APP,
-        tag="release-1",
-        trust=GenerativeAppVersionTrust.SANDBOXED,
-        created_at=0,
+        rid="ri.nova.main.app-version.3", app_rid=_APP, tag="release-1", created_at=0
     )
 
 
@@ -112,7 +108,7 @@ def test_publish_html_rejects_an_invalid_tag_before_uploading(uploads, tag) -> N
 
 
 def test_list_versions_follows_pages() -> None:
-    """Listing reads every page of the app's versions and converts creation time and trust, unset trust included."""
+    """Listing reads every page of the app's versions and converts creation time."""
     app, clients = _app()
     created = Timestamp(seconds=1, nanos=5)
     clients.generative_app_versions.SearchAppVersions.side_effect = [
@@ -127,25 +123,47 @@ def test_list_versions_follows_pages() -> None:
         app_version_pb2.SearchAppVersionsResponse(
             app_versions=[
                 app_version_pb2.AppVersion(
-                    rid="v1", app_rid=_APP, tag="a", trust=app_version_pb2.APP_VERSION_TRUST_SIGNED, created_at=created
-                ),
-                app_version_pb2.AppVersion(rid="v0", app_rid=_APP, tag="0"),
+                    rid="v1",
+                    app_rid=_APP,
+                    tag="a",
+                    trust=app_version_pb2.APP_VERSION_TRUST_SANDBOXED,
+                    created_at=created,
+                )
             ]
         ),
     ]
 
     versions = app.list_versions()
 
-    assert [(v.rid, v.trust, v.created_at) for v in versions] == [
-        ("v2", GenerativeAppVersionTrust.SANDBOXED, 0),
-        ("v1", GenerativeAppVersionTrust.SIGNED, 1_000_000_005),
-        ("v0", GenerativeAppVersionTrust.UNKNOWN, 0),
-    ]
+    assert [(v.rid, v.created_at) for v in versions] == [("v2", 0), ("v1", 1_000_000_005)]
     requests = [call.args[0] for call in clients.generative_app_versions.SearchAppVersions.call_args_list]
     assert [(r.app_rid, r.HasField("page_token"), r.page_token) for r in requests] == [
         (_APP, False, ""),
         (_APP, True, "next"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("trust", "message"),
+    [
+        (app_version_pb2.APP_VERSION_TRUST_SIGNED, "signed bundle"),
+        (app_version_pb2.APP_VERSION_TRUST_UNSPECIFIED, "trust level 0"),
+        (99, "trust level 99"),
+    ],
+)
+def test_list_versions_refuses_a_version_that_is_not_sandboxed(trust, message) -> None:
+    """A signed, unset or newer trust level raises an error naming the version instead of returning it."""
+    app, clients = _app()
+    clients.generative_app_versions.SearchAppVersions.return_value = app_version_pb2.SearchAppVersionsResponse(
+        app_versions=[
+            app_version_pb2.AppVersion(rid="ri.nova.main.app-version.9", app_rid=_APP, tag="old", trust=trust)
+        ]
+    )
+
+    with pytest.raises(NominalUnsupportedAppVersionError, match=message) as error:
+        app.list_versions()
+
+    assert "ri.nova.main.app-version.9" in str(error.value) and "'old'" in str(error.value)
 
 
 @pytest.mark.parametrize("default_version_rid", [None, "ri.nova.main.app-version.3"])
