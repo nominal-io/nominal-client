@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Iterable, Protocol, Self, Sequence
+from typing import Iterable, Literal, Protocol, Self, Sequence
 
 from nominal.core import _display
 from nominal.core import asset as core_asset
@@ -37,13 +37,22 @@ from nominal.ts import (
 
 @dataclass(frozen=True)
 class EventDisposition:
-    """The disposition opened on an event. On the wire it also carries state and assignees, not yet exposed here."""
+    """The disposition opened on an event: its priority, review state, and assignees."""
 
     priority: Priority | None
+    state: Literal["pending_review", "closed_with_further_action", "closed_with_ignore"] | None = None
+    """Where review of the event stands, or None if the server reports no state this client recognizes."""
+    assignee_rids: Sequence[str] = ()
+    """RIDs of the users assigned to review the event."""
 
     @classmethod
     def _from_proto(cls, disposition: event_pb2.EventDisposition) -> Self:
-        return cls(priority=Priority._from_proto(disposition.priority))
+        return cls(
+            priority=Priority._from_proto(disposition.priority),
+            # An arm added to the oneof after this client was built is an unknown field, so it reads as None.
+            state=disposition.state.WhichOneof("disposition_state"),
+            assignee_rids=tuple(disposition.assignees),
+        )
 
 
 @dataclass(frozen=True)
