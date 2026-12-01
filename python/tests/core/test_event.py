@@ -113,6 +113,38 @@ def test_from_proto_reads_unset_or_unknown_priority_as_none(wire_priority: event
     assert event.disposition == EventDisposition(priority=None)
 
 
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        (event_pb2.DispositionState(pending_review=event_pb2.PendingReviewDispositionState()), "pending_review"),
+        (
+            event_pb2.DispositionState(closed_with_further_action=event_pb2.ClosedWithFurtherActionDispositionState()),
+            "closed_with_further_action",
+        ),
+        (
+            event_pb2.DispositionState(closed_with_ignore=event_pb2.ClosedWithIgnoreDispositionState()),
+            "closed_with_ignore",
+        ),
+        (event_pb2.DispositionState(), None),
+    ],
+    ids=["pending_review", "closed_with_further_action", "closed_with_ignore", "unset"],
+)
+def test_from_proto_reads_disposition_state_and_assignees(
+    state: event_pb2.DispositionState, expected: str | None
+) -> None:
+    """The state is read from the ``disposition_state`` oneof, and an unset state reads as None."""
+    proto = _proto_event()
+    proto.disposition.CopyFrom(
+        event_pb2.EventDisposition(priority=event_pb2.P1, state=state, assignees=["ri.user.a", "ri.user.b"])
+    )
+
+    disposition = Event._from_proto(MagicMock(), proto).disposition
+
+    assert disposition == EventDisposition(
+        priority=Priority.P1, state=expected, assignee_rids=("ri.user.a", "ri.user.b")
+    )
+
+
 def test_from_proto_degrades_unknown_event_types() -> None:
     """Event types are an open wire enum, so an unrecognized one must not raise on read."""
     event = Event._from_proto(MagicMock(), _proto_event(type=event_pb2.EVENT_TYPE_UNSPECIFIED))
