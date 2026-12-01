@@ -4,7 +4,6 @@ import io
 import re
 import tarfile
 from dataclasses import dataclass, field
-from enum import Enum
 from typing import Protocol, Self, Sequence
 
 from nominal.core import NominalClient
@@ -13,6 +12,7 @@ from nominal.core._utils.api_tools import HasRid, RefreshableGrpcMixin
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core._utils.multipart import _put_multipart_upload_to
 from nominal.core._utils.pagination_tools import DEFAULT_PAGE_SIZE, paginate_grpc
+from nominal.exceptions import NominalError
 from nominal.protos.nova.v1 import app_pb2, app_pb2_grpc, app_version_pb2, app_version_pb2_grpc
 from nominal.protos.uploads.v1 import uploads_pb2, uploads_pb2_grpc
 from nominal.ts import IntegralNanosecondsUTC
@@ -21,25 +21,8 @@ from nominal.ts import IntegralNanosecondsUTC
 _TAG_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}")
 
 
-class GenerativeAppVersionTrust(Enum):
-    """How far Nominal trusts a version's bundle, which decides how the app is shown."""
-
-    SIGNED = "SIGNED"
-    """Published with a signature and served as a trusted app."""
-    SANDBOXED = "SANDBOXED"
-    """Published unsigned, to be shown only inside a sandboxed frame."""
-    UNKNOWN = "UNKNOWN"
-    """Unset, or a trust level a newer server sent that this SDK doesn't know."""
-
-    @classmethod
-    def _from_proto(cls, value: app_version_pb2.AppVersionTrust.ValueType) -> GenerativeAppVersionTrust:
-        match value:
-            case app_version_pb2.APP_VERSION_TRUST_SIGNED:
-                return cls.SIGNED
-            case app_version_pb2.APP_VERSION_TRUST_SANDBOXED:
-                return cls.SANDBOXED
-            case _:
-                return cls.UNKNOWN
+class NominalUnsupportedAppVersionError(NominalError):
+    """An app version is not a sandboxed generative app version, the only kind this module works with."""
 
 
 @dataclass(frozen=True)
@@ -49,16 +32,29 @@ class GenerativeAppVersion:
     rid: str
     app_rid: str
     tag: str
-    trust: GenerativeAppVersionTrust
     created_at: IntegralNanosecondsUTC
 
     @classmethod
     def _from_proto(cls, version: app_version_pb2.AppVersion) -> Self:
+        # Generative apps are always sandboxed, so callers never choose or see a trust level. Every other
+        # level is refused by name here rather than returned as a version this module can't describe.
+        match version.trust:
+            case app_version_pb2.APP_VERSION_TRUST_SANDBOXED:
+                pass
+            case app_version_pb2.APP_VERSION_TRUST_SIGNED:
+                raise NominalUnsupportedAppVersionError(
+                    f"app version {version.rid!r} (tag {version.tag!r}) was published as a signed bundle; "
+                    "nominal.experimental.generative_apps supports only sandboxed generative app versions"
+                )
+            case unrecognized:
+                raise NominalUnsupportedAppVersionError(
+                    f"app version {version.rid!r} (tag {version.tag!r}) has trust level {unrecognized}, which "
+                    "this version of the client does not recognize; upgrade nominal to work with it"
+                )
         return cls(
             rid=version.rid,
             app_rid=version.app_rid,
             tag=version.tag,
-            trust=GenerativeAppVersionTrust._from_proto(version.trust),
             created_at=version.created_at.ToNanoseconds(),
         )
 
@@ -141,7 +137,12 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
         return GenerativeAppVersion._from_proto(response.app_version)
 
     def list_versions(self) -> Sequence[GenerativeAppVersion]:
-        """List the app's unarchived versions, newest first."""
+        """List the app's unarchived versions, newest first.
+
+        Raises:
+            NominalUnsupportedAppVersionError: If any of the versions is not a sandboxed generative app version,
+                such as one published as a signed bundle. The message names the version.
+        """
 
         def factory(page_token: str | None) -> app_version_pb2.SearchAppVersionsRequest:
             return app_version_pb2.SearchAppVersionsRequest(
