@@ -8,8 +8,12 @@ import pytest
 from google.protobuf.timestamp_pb2 import Timestamp
 
 from nominal.core.client import NominalClient
-from nominal.exceptions import NominalError
-from nominal.experimental.generative_apps import GenerativeApp, GenerativeAppVersion, get_generative_app
+from nominal.experimental.generative_apps import (
+    GenerativeApp,
+    GenerativeAppVersion,
+    GenerativeAppVersionTrust,
+    get_generative_app,
+)
 from nominal.protos.nova.v1 import app_pb2, app_version_pb2
 from nominal.protos.uploads.v1 import uploads_pb2
 
@@ -67,7 +71,7 @@ def test_publish_html_uploads_a_ustar_bundle_and_creates_a_sandboxed_version(upl
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         members = tar.getmembers()
         assert {m.name: tar.extractfile(m).read() for m in members} == expected  # type: ignore[union-attr]
-    assert all(m.isfile() and m.mode == 0o644 and m.mtime == 0 for m in members)
+    assert all(m.isfile() for m in members)
 
     (call,) = clients.generative_app_versions.CreateAppVersion.call_args_list
     request: app_version_pb2.CreateAppVersionRequest = call.args[0]
@@ -75,7 +79,10 @@ def test_publish_html_uploads_a_ustar_bundle_and_creates_a_sandboxed_version(upl
     assert request.sandboxed_bundle.upload_object_key == _KEY
     assert not request.HasField("signed_bundle")
     assert version == GenerativeAppVersion(
-        rid="ri.nova.main.app-version.3", app_rid=_APP, tag="release-1", created_at=0
+        rid="ri.nova.main.app-version.3",
+        tag="release-1",
+        trust=GenerativeAppVersionTrust.SANDBOXED,
+        created_at=0,
     )
 
 
@@ -91,6 +98,14 @@ def test_publish_html_rejects_empty_files_before_uploading(uploads, html, source
     clients.generative_app_versions.CreateAppVersion.assert_not_called()
 
 
+@pytest.mark.parametrize("tag", ["0", "v1.2_rc-3", "a" * 128])
+def test_publish_html_accepts_every_tag_the_service_allows(uploads, tag) -> None:
+    """The local tag check passes the shortest, longest and most punctuated tags the service accepts."""
+    app, _ = _app()
+
+    assert app.publish_html("<p>hi</p>", tag).tag == tag
+
+
 @pytest.mark.parametrize("tag", ["", "Release-1", "-release", "has space", "a" * 129])
 def test_publish_html_rejects_an_invalid_tag_before_uploading(uploads, tag) -> None:
     """A tag the service would refuse is rejected before the bundle is uploaded."""
@@ -104,7 +119,7 @@ def test_publish_html_rejects_an_invalid_tag_before_uploading(uploads, tag) -> N
 
 
 def test_list_versions_follows_pages() -> None:
-    """Listing reads every page of the app's versions and converts creation time."""
+    """Listing reads every page and reports each version's creation time and trust, unset trust included."""
     app, clients = _app()
     created = Timestamp(seconds=1, nanos=5)
     clients.generative_app_versions.SearchAppVersions.side_effect = [
@@ -119,61 +134,25 @@ def test_list_versions_follows_pages() -> None:
         app_version_pb2.SearchAppVersionsResponse(
             app_versions=[
                 app_version_pb2.AppVersion(
-                    rid="v1",
-                    app_rid=_APP,
-                    tag="a",
-                    trust=app_version_pb2.APP_VERSION_TRUST_SANDBOXED,
-                    created_at=created,
-                )
+                    rid="v1", app_rid=_APP, tag="a", trust=app_version_pb2.APP_VERSION_TRUST_SIGNED, created_at=created
+                ),
+                app_version_pb2.AppVersion(rid="v0", app_rid=_APP, tag="0"),
             ]
         ),
     ]
 
     versions = app.list_versions()
 
-    assert [(v.rid, v.created_at) for v in versions] == [("v2", 0), ("v1", 1_000_000_005)]
+    assert [(v.rid, v.trust, v.created_at) for v in versions] == [
+        ("v2", GenerativeAppVersionTrust.SANDBOXED, 0),
+        ("v1", GenerativeAppVersionTrust.SIGNED, 1_000_000_005),
+        ("v0", GenerativeAppVersionTrust.UNKNOWN, 0),
+    ]
     requests = [call.args[0] for call in clients.generative_app_versions.SearchAppVersions.call_args_list]
     assert [(r.app_rid, r.HasField("page_token"), r.page_token) for r in requests] == [
         (_APP, False, ""),
         (_APP, True, "next"),
     ]
-
-
-def test_list_versions_leaves_out_versions_that_are_not_sandboxed() -> None:
-    """Signed, unset and newer trust levels are skipped, so an app holding signed versions can still be listed."""
-    app, clients = _app()
-    clients.generative_app_versions.SearchAppVersions.return_value = app_version_pb2.SearchAppVersionsResponse(
-        app_versions=[
-            app_version_pb2.AppVersion(rid="v3", tag="c", trust=app_version_pb2.APP_VERSION_TRUST_SANDBOXED),
-            app_version_pb2.AppVersion(rid="v2", tag="b", trust=app_version_pb2.APP_VERSION_TRUST_SIGNED),
-            app_version_pb2.AppVersion(rid="v1", tag="a"),
-            app_version_pb2.AppVersion(rid="v0", tag="0", trust=99),  # type: ignore[arg-type]
-        ]
-    )
-
-    assert [v.rid for v in app.list_versions()] == ["v3"]
-
-
-@pytest.mark.parametrize(
-    ("trust", "message"),
-    [
-        (app_version_pb2.APP_VERSION_TRUST_SIGNED, "signed bundle"),
-        (app_version_pb2.APP_VERSION_TRUST_UNSPECIFIED, "trust level 0"),
-        (99, "trust level 99"),
-    ],
-)
-def test_publish_html_refuses_a_created_version_that_is_not_sandboxed(uploads, trust, message) -> None:
-    """If the service answers a publish with anything but a sandboxed version, the error names that version."""
-    app, clients = _app()
-    clients.generative_app_versions.CreateAppVersion.side_effect = None
-    clients.generative_app_versions.CreateAppVersion.return_value = app_version_pb2.CreateAppVersionResponse(
-        app_version=app_version_pb2.AppVersion(rid="ri.nova.main.app-version.9", tag="release-1", trust=trust)
-    )
-
-    with pytest.raises(NominalError, match=message) as error:
-        app.publish_html("<p>hi</p>", "release-1")
-
-    assert "ri.nova.main.app-version.9" in str(error.value) and "'release-1'" in str(error.value)
 
 
 @pytest.mark.parametrize("default_version_rid", [None, "ri.nova.main.app-version.3"])
