@@ -261,6 +261,23 @@ def _get_renamed_timestamp_column(channels: list[Channel]) -> str:
     return renamed_timestamp_col
 
 
+def _channels_named(datasource: Dataset, names: Sequence[str]) -> list[Channel]:
+    """The datasource's channels with exactly these names, in the given order.
+
+    Raises:
+        ValueError: If a name is not a channel of the datasource.
+    """
+    unique_names = list(dict.fromkeys(names))
+    if not unique_names:
+        # get_channels treats no names as every channel.
+        return []
+    found = {channel.name: channel for channel in datasource.get_channels(names=unique_names)}
+    missing = [name for name in unique_names if name not in found]
+    if missing:
+        raise ValueError(f"No channels named {missing} in datasource {datasource.rid!r}")
+    return [found[name] for name in unique_names]
+
+
 def datasource_to_dataframe(
     datasource: Dataset,
     channel_exact_match: Sequence[str] | None = None,
@@ -271,6 +288,7 @@ def datasource_to_dataframe(
     enable_gzip: bool = True,
     *,
     channels: Sequence[Channel] | None = None,
+    channel_names: Sequence[str] | None = None,
     num_workers: int = 1,
     channel_batch_size: int = 20,
     relative_to: datetime | ts.IntegralNanosecondsUTC | None = None,
@@ -284,10 +302,13 @@ def datasource_to_dataframe(
             (case insensitive).
             For example, a channel named 'engine_turbine_rpm' would match against ['engine', 'turbine', 'rpm'],
             whereas a channel named 'engine_turbine_flowrate' would not!
+            To select several channels by their full names, use ``channel_names``.
         channel_fuzzy_search_text: Filters the returned channels to those whose names fuzzily match the provided
             string.
         channels: List of channels to fetch data for. If provided, supercedes search parameters of
             `channel_exact_match` and `channel_fuzzy_search_text`.
+        channel_names: Exact names of the channels to fetch data for, as an alternative to ``channels``.
+            Also supercedes the search parameters. Unlike ``channel_exact_match``, each name selects one channel.
         tags: Dictionary of tags to filter channels by
         start: The minimum data updated time to filter channels by
         end: The maximum data start time to filter channels by
@@ -307,7 +328,12 @@ def datasource_to_dataframe(
 
     Returns:
         A pandas dataframe whose index is the timestamp of the data, and column names match those of the selected
-            channels.
+            channels. If no channel matches the search parameters, the dataframe has no columns and a warning is
+            logged.
+
+    Raises:
+        ValueError: If both ``channels`` and ``channel_names`` are given, or a name in ``channel_names`` is not a
+            channel of the datasource.
 
     Example:
         ```python
@@ -315,12 +341,17 @@ def datasource_to_dataframe(
         dataset = client.get_dataset(rid)
         df = datasource_to_dataframe(dataset)
         print(df.head())  # Show first few rows of data
+
+        df = datasource_to_dataframe(dataset, channel_names=["engine_rpm", "engine_temp"])
         ```
-
-
     """
     start_time = ts._SecondsNanos.from_flexible(start).to_api() if start else ts._MIN_TIMESTAMP.to_api()
     end_time = ts._SecondsNanos.from_flexible(end).to_api() if end else ts._MAX_TIMESTAMP.to_api()
+
+    if channel_names is not None:
+        if channels is not None:
+            raise ValueError("Pass either 'channels' or 'channel_names' to 'datasource_to_dataframe', not both.")
+        channels = _channels_named(datasource, channel_names)
 
     # Get all channels from the datasource
     if channels is None:
@@ -330,9 +361,16 @@ def datasource_to_dataframe(
                 fuzzy_search_text=channel_fuzzy_search_text or "",
             )
         )
+        if not channels and channel_exact_match and len(channel_exact_match) > 1:
+            logger.warning(
+                "No channel name in datasource %s contains all of %s. 'channel_exact_match' requires every string "
+                "to match one channel name; to select several channels by name, pass 'channel_names' instead.",
+                datasource.rid,
+                list(channel_exact_match),
+            )
     elif channel_exact_match is not None or channel_fuzzy_search_text is not None:
         logger.warning(
-            "'channel_exact_match' and 'channel_fuzzy_search_text' are ignored when a list of channels "
+            "'channel_exact_match' and 'channel_fuzzy_search_text' are ignored when 'channels' or 'channel_names' "
             "are provided to 'datasource_to_dataframe'."
         )
 
