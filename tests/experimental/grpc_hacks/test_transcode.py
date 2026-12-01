@@ -1,8 +1,8 @@
 """Unit tests for the HTTP/JSON transcoding channel.
 
 Each test drives a real generated stub bound to an `HttpTranscodeChannel` whose HTTP session is a
-MagicMock, so it asserts transcoding behavior (proto -> HTTP request, HTTP response -> proto, error
-mapping) with no network.
+MagicMock, so it asserts transcoding behavior (proto -> HTTP request, HTTP response -> proto, failure
+-> gRPC status) with no network.
 """
 
 from __future__ import annotations
@@ -11,21 +11,15 @@ import json
 from typing import Any
 from unittest.mock import MagicMock
 
+import grpc
 import pytest
 import requests
 from conjure_python_client import ServiceConfiguration, SslConfiguration
 from requests.adapters import BaseAdapter
 
+from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core._utils.networking import HeaderProvider
-from nominal.exceptions import (
-    HeaderConflictError,
-    NominalAlreadyExistsError,
-    NominalAuthenticationError,
-    NominalError,
-    NominalInvalidArgumentError,
-    NominalNotFoundError,
-    NominalPermissionDeniedError,
-)
+from nominal.exceptions import HeaderConflictError, NominalAlreadyExistsError, NominalConfigError
 from nominal.experimental.grpc_hacks import HttpTranscodeChannel, TranscodeError
 from nominal.protos.attachments.v2 import attachments_pb2, attachments_pb2_grpc
 from nominal.protos.authorization.markings.v1 import markings_pb2, markings_pb2_grpc
@@ -138,56 +132,81 @@ def test_response_body_wraps_singular_subfield() -> None:
 
 
 @pytest.mark.parametrize(
-    ("error_code", "expected"),
-    [
-        ("NOT_FOUND", NominalNotFoundError),
-        ("INVALID_ARGUMENT", NominalInvalidArgumentError),
-        ("ALREADY_EXISTS", NominalAlreadyExistsError),
-        ("PERMISSION_DENIED", NominalPermissionDeniedError),
-    ],
-)
-def test_json_error_code_selects_nominal_exception(error_code: str, expected: type[NominalError]) -> None:
-    """The JSON error body's errorCode selects the exception, independent of the HTTP status."""
-    # status 400 would otherwise map to NominalInvalidArgumentError; errorCode must win.
-    session = MagicMock(
-        spec=requests.Session,
-        request=MagicMock(return_value=_response(status=400, text=json.dumps({"errorCode": error_code}))),
-    )
-    stub = workspaces_pb2_grpc.WorkspaceServiceStub(_channel(session))
-    with pytest.raises(expected):
-        stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
-
-
-@pytest.mark.parametrize(
     ("status", "error_code", "expected"),
     [
-        (409, "CONFLICT", NominalAlreadyExistsError),
-        (401, "UNAUTHORIZED", NominalAuthenticationError),
+        (400, "INVALID_ARGUMENT", grpc.StatusCode.INVALID_ARGUMENT),
+        (401, "UNAUTHORIZED", grpc.StatusCode.UNAUTHENTICATED),
+        (403, "PERMISSION_DENIED", grpc.StatusCode.PERMISSION_DENIED),
+        (404, "NOT_FOUND", grpc.StatusCode.NOT_FOUND),
+        (409, "CONFLICT", grpc.StatusCode.ALREADY_EXISTS),
+        (500, "FAILED_PRECONDITION", grpc.StatusCode.FAILED_PRECONDITION),
+        (500, "TIMEOUT", grpc.StatusCode.DEADLINE_EXCEEDED),
+        (500, "INTERNAL", grpc.StatusCode.INTERNAL),
     ],
 )
-def test_gateway_codes_without_a_grpc_name_map_by_http_status(
-    status: int, error_code: str, expected: type[NominalError]
-) -> None:
-    """The gateway reports ALREADY_EXISTS and UNAUTHENTICATED under conjure names; the status maps them."""
+def test_gateway_error_code_maps_to_grpc_status(status: int, error_code: str, expected: grpc.StatusCode) -> None:
+    """A gateway error raises grpc.RpcError with the status the same failure has on a gRPC channel."""
     session = MagicMock(
         spec=requests.Session,
         request=MagicMock(return_value=_response(status=status, text=json.dumps({"errorCode": error_code}))),
     )
     stub = workspaces_pb2_grpc.WorkspaceServiceStub(_channel(session))
-    with pytest.raises(expected):
+    with pytest.raises(grpc.RpcError) as exc_info:
         stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
+    assert exc_info.value.code() is expected
 
 
-def test_unrecognized_error_code_falls_back_to_base_error() -> None:
-    """An unmapped errorCode and status surface as the base NominalError, not a subclass."""
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (429, grpc.StatusCode.RESOURCE_EXHAUSTED),
+        (503, grpc.StatusCode.UNAVAILABLE),
+        (504, grpc.StatusCode.DEADLINE_EXCEEDED),
+        (500, grpc.StatusCode.UNKNOWN),
+    ],
+)
+def test_error_without_an_error_code_maps_by_http_status(status: int, expected: grpc.StatusCode) -> None:
+    """The gateway's 429 and 503 and a proxy's error pages carry no errorCode, so the HTTP status decides."""
     session = MagicMock(
         spec=requests.Session,
-        request=MagicMock(return_value=_response(status=500, text=json.dumps({"errorCode": "INTERNAL"}))),
+        request=MagicMock(return_value=_response(status=status, text=json.dumps({"parameters": {}}))),
     )
     stub = workspaces_pb2_grpc.WorkspaceServiceStub(_channel(session))
-    with pytest.raises(NominalError) as exc_info:
+    with pytest.raises(grpc.RpcError) as exc_info:
         stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
-    assert type(exc_info.value) is NominalError
+    assert exc_info.value.code() is expected
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (requests.ConnectionError("connection refused"), grpc.StatusCode.UNAVAILABLE),
+        (requests.ConnectTimeout("connect timed out"), grpc.StatusCode.UNAVAILABLE),
+        (requests.exceptions.RetryError("too many 503 error responses"), grpc.StatusCode.UNAVAILABLE),
+        (requests.ReadTimeout("read timed out"), grpc.StatusCode.DEADLINE_EXCEEDED),
+    ],
+)
+def test_transport_failure_maps_to_grpc_status(failure: Exception, expected: grpc.StatusCode) -> None:
+    """A request with no usable response raises grpc.RpcError, not a requests exception."""
+    session = MagicMock(spec=requests.Session, request=MagicMock(side_effect=failure))
+    stub = workspaces_pb2_grpc.WorkspaceServiceStub(_channel(session))
+    with pytest.raises(grpc.RpcError) as exc_info:
+        stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
+    assert exc_info.value.code() is expected
+
+
+def test_failure_translates_to_the_sdk_error_with_its_status_as_the_cause() -> None:
+    """translate_grpc_errors gives the same NominalError as on gRPC, chained to an error callers can classify."""
+    session = MagicMock(
+        spec=requests.Session,
+        request=MagicMock(return_value=_response(status=409, text=json.dumps({"errorCode": "CONFLICT"}))),
+    )
+    stub = workspaces_pb2_grpc.WorkspaceServiceStub(_channel(session))
+    with pytest.raises(NominalAlreadyExistsError) as exc_info, translate_grpc_errors():
+        stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
+    cause = exc_info.value.__cause__
+    assert isinstance(cause, grpc.RpcError)
+    assert cause.code() is grpc.StatusCode.ALREADY_EXISTS
 
 
 def test_non_json_404_raises_route_level_transcode_error() -> None:
@@ -201,17 +220,14 @@ def test_non_json_404_raises_route_level_transcode_error() -> None:
         stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
 
 
-def test_header_provider_cannot_override_reserved_header() -> None:
-    """A header_provider that sets authorization is rejected when the channel is built."""
-    header_provider = MagicMock(spec=HeaderProvider)
-    header_provider.headers.return_value = {"authorization": "Bearer other"}
-    with pytest.raises(HeaderConflictError):
+def test_remote_plaintext_url_is_rejected() -> None:
+    """A plaintext URL for a remote host is refused, as on the gRPC channel, so the token never goes in clear."""
+    with pytest.raises(NominalConfigError):
         HttpTranscodeChannel(
-            api_base_url=_BASE_URL,
+            api_base_url="http://api.example.test/api",
             service_config=ServiceConfiguration(uris=[_BASE_URL]),
             user_agent="test",
             auth_header="Bearer test",
-            header_provider=header_provider,
         )
 
 
@@ -246,11 +262,12 @@ def test_streaming_rpc_is_refused_when_called_not_when_its_stub_is_built(
 
 
 class _RecordingAdapter(BaseAdapter):
-    """Answers every request with an empty JSON object and records the TLS setting it was sent with."""
+    """Answers every request with an empty JSON object and records what it was sent."""
 
     def send(
         self, request: requests.PreparedRequest, *args: Any, verify: Any = True, **kwargs: Any
     ) -> requests.Response:
+        self.request = request
         self.verify = verify
         response = requests.Response()
         response.status_code = 200
@@ -262,29 +279,48 @@ class _RecordingAdapter(BaseAdapter):
         pass
 
 
+def _recorded_channel(
+    adapter: _RecordingAdapter,
+    *,
+    security: SslConfiguration | None = None,
+    header_provider: HeaderProvider | None = None,
+) -> HttpTranscodeChannel:
+    """Build a channel whose real session sends through `adapter` instead of the network."""
+    channel = HttpTranscodeChannel(
+        api_base_url=_BASE_URL,
+        service_config=ServiceConfiguration(uris=[_BASE_URL], security=security),
+        user_agent="test-agent",
+        auth_header="Bearer test",
+        header_provider=header_provider,
+    )
+    channel._session.mount("https://", adapter)
+    return channel
+
+
+def test_request_carries_the_clients_token_and_user_agent() -> None:
+    """Each request is sent with the client's bearer token and user agent."""
+    adapter = _RecordingAdapter()
+    stub = workspaces_pb2_grpc.WorkspaceServiceStub(_recorded_channel(adapter))
+    stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
+    assert adapter.request.headers["authorization"] == "Bearer test"
+    assert adapter.request.headers["user-agent"] == "test-agent"
+
+
+def test_header_provider_cannot_override_reserved_header() -> None:
+    """A header_provider that returns authorization fails the call instead of replacing the token."""
+    header_provider = MagicMock(spec=HeaderProvider)
+    header_provider.headers.return_value = {"Authorization": "Bearer other"}
+    stub = workspaces_pb2_grpc.WorkspaceServiceStub(
+        _recorded_channel(_RecordingAdapter(), header_provider=header_provider)
+    )
+    with pytest.raises(HeaderConflictError):
+        stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
+
+
 def test_trust_store_wins_over_ca_bundle_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """The client's trust store verifies each request even when REQUESTS_CA_BUNDLE names another bundle."""
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/environment/bundle.pem")
-    channel = HttpTranscodeChannel(
-        api_base_url=_BASE_URL,
-        service_config=ServiceConfiguration(
-            uris=[_BASE_URL], security=SslConfiguration(trust_store_path="/client/trust-store.pem")
-        ),
-        user_agent="test",
-        auth_header="Bearer test",
-    )
     adapter = _RecordingAdapter()
-    channel._session.mount("https://", adapter)
+    channel = _recorded_channel(adapter, security=SslConfiguration(trust_store_path="/client/trust-store.pem"))
     workspaces_pb2_grpc.WorkspaceServiceStub(channel).GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
     assert adapter.verify == "/client/trust-store.pem"
-
-
-def test_numeric_error_code_does_not_crash_and_falls_back() -> None:
-    """A numeric JSON `code` is ignored rather than crashing, falling back to a NominalError."""
-    session = MagicMock(
-        spec=requests.Session,
-        request=MagicMock(return_value=_response(status=500, text=json.dumps({"code": 13, "message": "boom"}))),
-    )
-    stub = workspaces_pb2_grpc.WorkspaceServiceStub(_channel(session))
-    with pytest.raises(NominalError):
-        stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
