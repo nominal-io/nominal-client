@@ -14,6 +14,9 @@ Transport parity: the session is built from the same canonical pieces as the con
 ``create_retry_policy``), so TLS and retry behavior match the rest of the SDK — important because this
 transport exists for restrictive/corporate networks.
 
+Failures are raised as ``grpc.RpcError`` carrying the status a gRPC channel reports for the same failure,
+so ``translate_grpc_errors`` and callers that classify by status behave the same on both transports.
+
 Scope: unary-unary only; a streaming RPC raises `TranscodeError` when it is called. Field binding
 follows what the backend's gateway reads from a ``google.api.http`` route: path templates (including
 nested fields), body ``'*'``/``''``/named-field, ``response_body`` whole/named-field, and top-level
@@ -40,38 +43,40 @@ from google.protobuf.descriptor import MethodDescriptor
 from google.protobuf.message import Message
 from urllib3.util.retry import Retry
 
-from nominal.core._utils.grpc_tools import _GRPC_STATUS_TO_EXCEPTION
 from nominal.core._utils.networking import (
     SERVICE_SESSION_POOL_SIZE,
     HeaderProvider,
     HeaderProviderSession,
     SslBypassRequestsAdapter,
     create_retry_policy,
-    raise_header_conflict,
+    validate_api_base_url,
 )
-from nominal.exceptions import (
-    NominalAlreadyExistsError,
-    NominalAuthenticationError,
-    NominalError,
-    NominalInvalidArgumentError,
-    NominalNotFoundError,
-    NominalPermissionDeniedError,
-)
+from nominal.exceptions import NominalError
 
 logger = logging.getLogger(__name__)
 
-# The gateway's JSON errors carry a conjure errorCode. Where that name is also a gRPC StatusCode name,
-# take the exception from the gRPC status mapping so the two transports cannot drift.
-_ERROR_CODE_TO_EXCEPTION: dict[str, type[NominalError]] = {
-    status.name: exc for status, exc in _GRPC_STATUS_TO_EXCEPTION.items()
+# The gateway reports failures as conjure errorCodes, with ABORTED and ALREADY_EXISTS both as CONFLICT.
+_ERROR_CODE_TO_STATUS: dict[str, grpc.StatusCode] = {
+    "INVALID_ARGUMENT": grpc.StatusCode.INVALID_ARGUMENT,
+    "UNAUTHORIZED": grpc.StatusCode.UNAUTHENTICATED,
+    "PERMISSION_DENIED": grpc.StatusCode.PERMISSION_DENIED,
+    "NOT_FOUND": grpc.StatusCode.NOT_FOUND,
+    "CONFLICT": grpc.StatusCode.ALREADY_EXISTS,
+    "FAILED_PRECONDITION": grpc.StatusCode.FAILED_PRECONDITION,
+    "TIMEOUT": grpc.StatusCode.DEADLINE_EXCEEDED,
+    "INTERNAL": grpc.StatusCode.INTERNAL,
 }
-# Codes with no gRPC name (CONFLICT, UNAUTHORIZED) and bodies without a code map by HTTP status.
-_STATUS_TO_EXCEPTION: dict[int, type[NominalError]] = {
-    400: NominalInvalidArgumentError,
-    401: NominalAuthenticationError,
-    403: NominalPermissionDeniedError,
-    404: NominalNotFoundError,
-    409: NominalAlreadyExistsError,
+# Bodies without an errorCode: the gateway's 429 and 503, and error pages from proxies in front of it.
+_HTTP_STATUS_TO_STATUS: dict[int, grpc.StatusCode] = {
+    400: grpc.StatusCode.INVALID_ARGUMENT,
+    401: grpc.StatusCode.UNAUTHENTICATED,
+    403: grpc.StatusCode.PERMISSION_DENIED,
+    404: grpc.StatusCode.NOT_FOUND,
+    409: grpc.StatusCode.ALREADY_EXISTS,
+    429: grpc.StatusCode.RESOURCE_EXHAUSTED,
+    502: grpc.StatusCode.UNAVAILABLE,
+    503: grpc.StatusCode.UNAVAILABLE,
+    504: grpc.StatusCode.DEADLINE_EXCEEDED,
 }
 
 # Captures a path-template variable: group 1 = field path, group 2 = the "=pattern" part (if any),
@@ -83,6 +88,24 @@ class TranscodeError(NominalError):
     """A transcoding/route-level failure (the transcoder did not claim the route), as opposed to a
     real JSON API error.
     """
+
+
+class _HttpRpcError(grpc.RpcError):
+    """An HTTP failure in the shape callers classify gRPC failures by."""
+
+    def __init__(self, code: grpc.StatusCode, details: str) -> None:
+        super().__init__(f"{code}: {details}")
+        self._code = code
+        self._details = details
+
+    def code(self) -> grpc.StatusCode:
+        return self._code
+
+    def details(self) -> str:
+        return self._details
+
+    def trailing_metadata(self) -> tuple[()]:
+        return ()
 
 
 def _http_rule(method_desc: MethodDescriptor) -> Any:
@@ -167,13 +190,7 @@ def _query_params(full_method: str, as_dict: dict[str, Any]) -> list[tuple[str, 
     return params
 
 
-def _build_session(
-    service_config: ServiceConfiguration,
-    user_agent: str,
-    auth_header: str,
-    header_provider: HeaderProvider | None,
-    max_retries: Retry | int,
-) -> requests.Session:
+def _build_session(header_provider: HeaderProvider | None, max_retries: Retry | int) -> requests.Session:
     """Build a requests session with the SDK's canonical trust-store behavior.
 
     Reuses the conjure transport's `SslBypassRequestsAdapter` (OS/enterprise trust store via
@@ -181,17 +198,6 @@ def _build_session(
     routes are not guaranteed to decode gzipped request bodies.)
     """
     session = HeaderProviderSession(header_provider)
-    session.headers.update({"User-Agent": user_agent, "authorization": auth_header})
-    # Auth/user-agent are session defaults, which HeaderProviderSession's per-request conflict check
-    # does not cover. Mirror the gRPC interceptor's policy — a header_provider may not override them.
-    # Checked once here, so this assumes a static provider; a provider that returns `authorization`
-    # only on some later call would not be caught (the realistic providers — extra_headers and
-    # as_user's on-behalf-of header — are static).
-    if header_provider is not None:
-        reserved = {"authorization", "user-agent"}
-        for key in header_provider.headers():
-            if key.lower() in reserved:
-                raise_header_conflict(key)
     adapter = SslBypassRequestsAdapter(max_retries=max_retries, pool_maxsize=SERVICE_SESSION_POOL_SIZE)
     session.mount("https://", adapter)
     session.mount("http://", adapter)
@@ -211,11 +217,13 @@ class _HttpUnaryUnary:
         base_url: str,
         method_desc: MethodDescriptor,
         session: requests.Session,
+        headers: dict[str, str],
         timeout: tuple[float, float] | float | None,
         verify: str | None,
     ) -> None:
         self._base_url = base_url
         self._session = session
+        self._headers = headers
         self._timeout = timeout
         self._verify = verify
         self._full_method = method_desc.full_name
@@ -265,16 +273,27 @@ class _HttpUnaryUnary:
     def __call__(self, request: Message, **_: Any) -> Message:
         verb, url, params, body_json = self._build(request)
         logger.debug("transcode %s -> %s %s", self._full_method, verb, url)
-        resp = self._session.request(
-            verb,
-            url,
-            params=params or None,
-            data=body_json,
-            headers={"content-type": "application/json"} if body_json is not None else None,
-            timeout=self._timeout,
-            # Per request, as the conjure clients do: REQUESTS_CA_BUNDLE overrides Session.verify.
-            verify=self._verify,
-        )
+        headers = self._headers if body_json is None else {**self._headers, "content-type": "application/json"}
+        try:
+            resp = self._session.request(
+                verb,
+                url,
+                params=params or None,
+                data=body_json,
+                # Per request, so HeaderProviderSession refuses a provider header that collides with these.
+                headers=headers,
+                timeout=self._timeout,
+                # Per request, as the conjure clients do: REQUESTS_CA_BUNDLE overrides Session.verify.
+                verify=self._verify,
+            )
+        except (
+            requests.ConnectionError,
+            requests.exceptions.ChunkedEncodingError,
+            requests.exceptions.RetryError,
+        ) as e:
+            raise _HttpRpcError(grpc.StatusCode.UNAVAILABLE, str(e)) from e
+        except requests.Timeout as e:
+            raise _HttpRpcError(grpc.StatusCode.DEADLINE_EXCEEDED, str(e)) from e
         if resp.status_code >= 400:
             self._raise(resp)
         message = self._response_cls()
@@ -290,7 +309,7 @@ class _HttpUnaryUnary:
             json_format.Parse(text, message, ignore_unknown_fields=True)
         return message
 
-    def _raise(self, resp: requests.Response) -> None:
+    def _raise(self, resp: requests.Response) -> NoReturn:
         is_json = "json" in resp.headers.get("content-type", "")
         # A non-JSON 404/405 means the transcoder didn't claim the route (deploy/config issue),
         # distinct from a real API not-found, which comes back as a structured JSON error.
@@ -307,17 +326,17 @@ class _HttpUnaryUnary:
                 f"route-level {resp.status_code} for {resp.request.method} {resp.url} "
                 f"(transcoder did not claim this route; body[:120]={resp.text[:120]!r})"
             )
-        code = None
+        error_code = None
         if is_json:
             try:
                 payload = json.loads(resp.text)
-                if isinstance(payload, dict):
-                    code = payload.get("errorCode") or payload.get("code")  # conjure / twirp shapes
             except ValueError:
-                pass
-        # `code` may be a non-string (e.g. a numeric gRPC-JSON status); only string codes are keys.
-        code_key = code.upper() if isinstance(code, str) else ""
-        exc_type = _ERROR_CODE_TO_EXCEPTION.get(code_key) or _STATUS_TO_EXCEPTION.get(resp.status_code, NominalError)
+                payload = None
+            if isinstance(payload, dict):
+                error_code = payload.get("errorCode")
+        status = _ERROR_CODE_TO_STATUS.get(error_code) if isinstance(error_code, str) else None
+        if status is None:
+            status = _HTTP_STATUS_TO_STATUS.get(resp.status_code, grpc.StatusCode.UNKNOWN)
         # 5xx are server-side failures worth flagging; 4xx are usually client/business errors the caller
         # handles (e.g. NOT_FOUND existence checks, ALREADY_EXISTS in idempotent flows), so log those at
         # debug to avoid warning-spam — the raised exception still carries the full detail either way.
@@ -326,10 +345,10 @@ class _HttpUnaryUnary:
             "transcode call failed: %s -> HTTP %s (errorCode=%s) body=%s",
             self._full_method,
             resp.status_code,
-            code,
+            error_code,
             resp.text[:200],
         )
-        raise exc_type(f"HTTP {resp.status_code}: {resp.text[:500]}")
+        raise _HttpRpcError(status, f"HTTP {resp.status_code}: {resp.text[:500]}")
 
 
 def _refuse_streaming(method: str) -> Callable[..., NoReturn]:
@@ -365,21 +384,21 @@ class HttpTranscodeChannel(grpc.Channel):
                 client so HTTP behavior matches the rest of the SDK.
             user_agent: Value sent as the ``User-Agent`` header on every request.
             auth_header: Value sent as the ``authorization`` header (e.g. ``"Bearer <token>"``).
-            header_provider: Optional provider of extra headers added to every request. It may not
-                override ``authorization`` or ``user-agent``.
+            header_provider: Optional provider of extra headers added to every request. A call fails with
+                ``HeaderConflictError`` if it returns ``authorization`` or ``user-agent``.
             no_retry_methods: (service, method) pairs whose requests are never retried, as on the gRPC
                 channel.
 
         Raises:
-            HeaderConflictError: If ``header_provider`` returns a reserved header
-                (``authorization``/``user-agent``).
+            NominalConfigError: If the API URL is malformed, contains user information, or uses HTTP
+                without a literal loopback address.
         """
+        validate_api_base_url(api_base_url)
         self._base_url = api_base_url.rstrip("/")
         self._pool = descriptor_pool.Default()  # type: ignore[no-untyped-call]
-        self._session = _build_session(
-            service_config, user_agent, auth_header, header_provider, create_retry_policy(service_config)
-        )
-        self._no_retry_session = _build_session(service_config, user_agent, auth_header, header_provider, 0)
+        self._headers = {"authorization": auth_header, "User-Agent": user_agent}
+        self._session = _build_session(header_provider, create_retry_policy(service_config))
+        self._no_retry_session = _build_session(header_provider, 0)
         self._no_retry_methods = {f"/{service}/{method}" for service, method in no_retry_methods}
         self._timeout: tuple[float, float] = (service_config.connect_timeout, service_config.read_timeout)
         security = service_config.security
@@ -401,6 +420,7 @@ class HttpTranscodeChannel(grpc.Channel):
             base_url=self._base_url,
             method_desc=self._method_desc(method),
             session=self._no_retry_session if method in self._no_retry_methods else self._session,
+            headers=self._headers,
             timeout=self._timeout,
             verify=self._verify,
         )
