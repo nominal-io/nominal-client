@@ -136,14 +136,6 @@ def _http_rule(method_desc: MethodDescriptor) -> Any:
     return rule
 
 
-def _resolve_field(message: Message, dotted: str) -> Any:
-    """Return the value at a (possibly dotted) field path within a proto message."""
-    value: Any = message
-    for part in dotted.split("."):
-        value = getattr(value, part)
-    return value
-
-
 def _json_name(field_name: str) -> str:
     """Proto3 default JSON name (lowerCamelCase) for a snake_case field name.
 
@@ -153,31 +145,40 @@ def _json_name(field_name: str) -> str:
     return head + "".join(word[:1].upper() + word[1:] for word in tail)
 
 
-def _fill_path(template: str, message: Message) -> tuple[str, set[str]]:
-    """Substitute ``{field}`` / ``{field=**}`` path segments; return the path and consumed field names.
+def _param_text(value: Any) -> str:
+    """Spell a proto3-JSON scalar the way the gateway reads it from a URL."""
+    if isinstance(value, bool):
+        return "true" if value else "false"  # str(True) would be "True"
+    return str(value)
 
-    A ``=**`` pattern means the value may span multiple path segments, so its slashes are preserved;
-    a plain ``{field}`` is a single segment and its slashes are percent-encoded. A consumed name is
-    dotted when the template binds a nested field (``{skill.skill_rid}``).
+
+def _fill_path(full_method: str, template: str, as_dict: dict[str, Any]) -> str:
+    """Substitute ``{field}`` / ``{field=**}`` path segments, moving each bound field out of ``as_dict``.
+
+    Values come from the message's proto3-JSON dict, so an enum is sent by name, as it is in a query
+    parameter or body. A ``=**`` pattern means the value may span multiple path segments, so its slashes
+    are preserved; a plain ``{field}`` is a single segment and its slashes are percent-encoded. A
+    template may bind a nested field (``{skill.skill_rid}``).
+
+    Raises:
+        TranscodeError: If a bound field is unset or holds its default value. The path would lose a
+            segment and address a different route.
     """
-    consumed: set[str] = set()
 
     def sub(match: re.Match[str]) -> str:
         field_path = match.group(1)
         pattern = match.group(2) or ""
-        consumed.add(field_path)
+        *parents, leaf = (_json_name(part) for part in field_path.split("."))
+        holder = as_dict
+        for parent in parents:
+            holder = holder.get(parent, {})
+        value = holder.pop(leaf, None)
+        if value is None:
+            raise TranscodeError(f"{full_method}: path field {field_path!r} is unset, so the request has no HTTP route")
         safe = "/" if "**" in pattern else ""
-        return quote(str(_resolve_field(message, field_path)), safe=safe)
+        return quote(_param_text(value), safe=safe)
 
-    return _PATH_SEGMENT.sub(sub, template), consumed
-
-
-def _drop_field(as_dict: dict[str, Any], field_path: str) -> None:
-    """Remove a (possibly dotted) proto field path from the message's proto3-JSON dict."""
-    *parents, leaf = (_json_name(part) for part in field_path.split("."))
-    for parent in parents:
-        as_dict = as_dict.get(parent, {})
-    as_dict.pop(leaf, None)
+    return _PATH_SEGMENT.sub(sub, template)
 
 
 def _query_params(full_method: str, as_dict: dict[str, Any]) -> list[tuple[str, str]]:
@@ -194,10 +195,7 @@ def _query_params(full_method: str, as_dict: dict[str, Any]) -> list[tuple[str, 
                 raise TranscodeError(
                     f"{full_method}: field {key!r} is a message, which the HTTP route cannot carry as a query parameter"
                 )
-            if isinstance(item, bool):
-                params.append((key, "true" if item else "false"))  # str(True) would be "True"
-            else:
-                params.append((key, str(item)))
+            params.append((key, _param_text(item)))
     return params
 
 
@@ -255,11 +253,8 @@ class _HttpUnaryUnary:
         )
 
     def _build(self, request: Message) -> tuple[str, str, list[tuple[str, str]], str | None]:
-        path, consumed = _fill_path(self._path_template, request)
-        url = f"{self._base_url}{path}"
         as_dict = json_format.MessageToDict(request, preserving_proto_field_name=False)
-        for field_path in consumed:
-            _drop_field(as_dict, field_path)
+        url = f"{self._base_url}{_fill_path(self._full_method, self._path_template, as_dict)}"
         params: list[tuple[str, str]] = []
         body_json: str | None = None
         if self._body == "*":
@@ -307,13 +302,20 @@ class _HttpUnaryUnary:
         text = resp.text.strip()
         if not text:
             return message
-        if self._response_body_json_name is not None:
-            # The HTTP body is a single response field ("subresponse"). Wrapping it under the field's
-            # JSON name and using ParseDict handles singular, repeated, and map fields uniformly.
-            wrapped = {self._response_body_json_name: json.loads(text)}
-            json_format.ParseDict(wrapped, message, ignore_unknown_fields=True)
-        else:
-            json_format.Parse(text, message, ignore_unknown_fields=True)
+        try:
+            if self._response_body_json_name is not None:
+                # The HTTP body is a single response field ("subresponse"). Wrapping it under the field's
+                # JSON name and using ParseDict handles singular, repeated, and map fields uniformly.
+                wrapped = {self._response_body_json_name: json.loads(text)}
+                json_format.ParseDict(wrapped, message, ignore_unknown_fields=True)
+            else:
+                json_format.Parse(text, message, ignore_unknown_fields=True)
+        except (ValueError, json_format.ParseError) as e:
+            # A proxy in front of the gateway can answer 200 with its own page, such as a WAF block page.
+            raise TranscodeError(
+                f"{verb} {resp.url} answered HTTP {resp.status_code} with a body that is not the JSON response "
+                f"of {self._full_method} (did something other than the gateway answer? body[:120]={text[:120]!r})"
+            ) from e
         return message
 
     def _raise(self, resp: requests.Response) -> NoReturn:
