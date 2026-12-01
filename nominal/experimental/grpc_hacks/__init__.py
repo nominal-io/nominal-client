@@ -17,7 +17,8 @@ channel, which discards a shim applied before it:
 client = with_http_shim(as_user(NominalClient.from_profile("prod"), user_rid))
 ```
 
-Server-streaming RPCs are unavailable over the shim, and this API may change or be removed.
+A server-streaming RPC yields its response as chunks of raw bytes rather than the messages a gRPC
+channel yields. This API may change or be removed.
 """
 
 from __future__ import annotations
@@ -67,7 +68,7 @@ def with_http_shim(client: NominalClient) -> NominalClient:
             (the installed ``nominal-api-protos`` may predate it), or the client has no gRPC services.
 
     Note:
-        Server-streaming RPCs raise `TranscodeError` when called. This API may change or be removed.
+        This API may change or be removed.
     """
     cb = client._clients
     channel = HttpTranscodeChannel(

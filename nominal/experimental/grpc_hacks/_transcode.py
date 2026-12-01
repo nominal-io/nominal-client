@@ -18,7 +18,8 @@ Failures are raised as ``grpc.RpcError`` carrying the status a gRPC channel repo
 so ``translate_grpc_errors`` and callers that classify by status behave the same on both transports.
 
 Scope: unary RPCs, and client-streaming RPCs whose route takes each request message whole (sent as
-newline-delimited JSON). A server-streaming RPC raises `TranscodeError` when it is called. Field binding
+newline-delimited JSON), and server-streaming RPCs whose response stream is raw bytes. Any other
+streaming RPC raises `TranscodeError` when it is called. Field binding
 follows what the backend's gateway reads from a ``google.api.http`` route: path templates (including
 nested fields), body ``'*'``/``''``/named-field, ``response_body`` whole/named-field, and top-level
 scalar query parameters (repeated -> repeated key). A message-typed field that would have to travel as
@@ -31,7 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import Any, Callable, NoReturn
 from urllib.parse import quote
 
@@ -82,6 +83,10 @@ _HTTP_STATUS_TO_STATUS: dict[int, grpc.StatusCode] = {
     503: grpc.StatusCode.UNAVAILABLE,
     504: grpc.StatusCode.DEADLINE_EXCEEDED,
 }
+
+_HTTP_BODY = "google.api.HttpBody"
+# Bytes read per message of a raw response stream, the size the gateway chunks raw bodies to.
+_STREAM_CHUNK_BYTES = 1024 * 1024
 
 # Captures a path-template variable: group 1 = field path, group 2 = the "=pattern" part (if any),
 # e.g. "{rid}" -> ("rid", None); "{name=**}" -> ("name", "=**").
@@ -222,8 +227,8 @@ class _HttpRpc:
     """The transcoding replacement for a stub's MultiCallable.
 
     Calling it (``stub.Method(request)``) issues the annotated HTTP request and returns the parsed
-    response proto — exactly what the blocking gRPC MultiCallable returns. ``send_stream`` does the same
-    for a client-streaming RPC.
+    response proto — exactly what the blocking gRPC MultiCallable returns. ``send_stream`` and
+    ``receive_stream`` do the same for client-streaming and server-streaming RPCs.
     """
 
     def __init__(
@@ -255,6 +260,7 @@ class _HttpRpc:
         self._response_body_json_name = (
             _json_name(self._response_body) if self._response_body and self._response_body != "*" else None
         )
+        self._raw_response_field = _raw_response_field(method_desc)
 
     def _build(self, request: Message) -> tuple[str, str, list[tuple[str, str]], str | None]:
         as_dict = json_format.MessageToDict(request, preserving_proto_field_name=False)
@@ -282,6 +288,28 @@ class _HttpRpc:
         verb, url, params, body_json = self._build(request)
         return self._send(verb, url, params, body_json, "application/json")
 
+    def receive_stream(self, request: Message, **_: Any) -> Iterator[Message]:
+        """Send a server-streaming call whose response stream the gateway writes as raw bytes.
+
+        Each chunk of bytes is yielded as a response message carrying it, so joining the chunks gives the
+        same bytes as joining the gRPC messages. Message boundaries and the other response fields are lost,
+        except that the first ``google.api.HttpBody`` carries the content type, as it does over gRPC.
+        """
+        assert self._raw_response_field is not None  # the channel binds this only to routes that have one
+        verb, url, params, body_json = self._build(request)
+        with self._request(verb, url, params, body_json, "application/json", stream=True) as resp:
+            first_only: dict[str, str] = {}
+            if self._method_desc.output_type.full_name == _HTTP_BODY:
+                first_only["content_type"] = resp.headers.get("content-type", "")
+            try:
+                for chunk in resp.iter_content(chunk_size=_STREAM_CHUNK_BYTES):
+                    yield self._response_cls(**{self._raw_response_field: chunk}, **first_only)
+                    first_only = {}
+            except (requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as e:
+                raise _HttpRpcError(grpc.StatusCode.UNAVAILABLE, str(e)) from e
+            except requests.Timeout as e:
+                raise _HttpRpcError(grpc.StatusCode.DEADLINE_EXCEEDED, str(e)) from e
+
     def send_stream(self, request_iterator: Iterable[Message], **_: Any) -> Message:
         """Send a client-streaming call, which the gateway reads as one JSON line per request message.
 
@@ -295,28 +323,7 @@ class _HttpRpc:
         )
 
     def _send(self, verb: str, url: str, params: list[tuple[str, str]], body: str | None, content_type: str) -> Message:
-        logger.debug("transcode %s -> %s %s", self._full_method, verb, url)
-        headers = self._headers if body is None else {**self._headers, "content-type": content_type}
-        try:
-            resp = self._session.request(
-                verb,
-                url,
-                params=params or None,
-                data=body,
-                # Per request, so HeaderProviderSession refuses a provider header that collides with these.
-                headers=headers,
-                timeout=self._timeout,
-                # Per request, as the conjure clients do: REQUESTS_CA_BUNDLE overrides Session.verify.
-                verify=self._verify,
-                # A followed 307 or 308 resends the body, replaying a call the no-retry list protects.
-                allow_redirects=False,
-            )
-        except (requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as e:
-            raise _HttpRpcError(grpc.StatusCode.UNAVAILABLE, str(e)) from e
-        except requests.Timeout as e:
-            raise _HttpRpcError(grpc.StatusCode.DEADLINE_EXCEEDED, str(e)) from e
-        if resp.status_code >= 300:
-            self._raise(resp)
+        resp = self._request(verb, url, params, body, content_type)
         message = self._response_cls()
         text = resp.text.strip()
         if not text:
@@ -336,6 +343,41 @@ class _HttpRpc:
                 f"of {self._full_method} (did something other than the gateway answer? body[:120]={text[:120]!r})"
             ) from e
         return message
+
+    def _request(
+        self,
+        verb: str,
+        url: str,
+        params: list[tuple[str, str]],
+        body: str | None,
+        content_type: str,
+        *,
+        stream: bool = False,
+    ) -> requests.Response:
+        logger.debug("transcode %s -> %s %s", self._full_method, verb, url)
+        headers = self._headers if body is None else {**self._headers, "content-type": content_type}
+        try:
+            resp = self._session.request(
+                verb,
+                url,
+                params=params or None,
+                data=body,
+                # Per request, so HeaderProviderSession refuses a provider header that collides with these.
+                headers=headers,
+                timeout=self._timeout,
+                # Per request, as the conjure clients do: REQUESTS_CA_BUNDLE overrides Session.verify.
+                verify=self._verify,
+                # A followed 307 or 308 resends the body, replaying a call the no-retry list protects.
+                allow_redirects=False,
+                stream=stream,
+            )
+        except (requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as e:
+            raise _HttpRpcError(grpc.StatusCode.UNAVAILABLE, str(e)) from e
+        except requests.Timeout as e:
+            raise _HttpRpcError(grpc.StatusCode.DEADLINE_EXCEEDED, str(e)) from e
+        if resp.status_code >= 300:
+            self._raise(resp)
+        return resp
 
     def _raise(self, resp: requests.Response) -> NoReturn:
         is_json = "json" in resp.headers.get("content-type", "")
@@ -389,6 +431,21 @@ def _carries_request_stream(method_desc: MethodDescriptor) -> bool:
     return verb is not None and rule.body == "*" and "{" not in getattr(rule, verb)
 
 
+def _raw_response_field(method_desc: MethodDescriptor) -> str | None:
+    """Name the bytes field the gateway writes as the raw HTTP body of a response stream, if it does so.
+
+    That is ``data`` of a ``google.api.HttpBody`` response, or a singular bytes field named by
+    ``response_body``. The gateway writes any other response stream as JSON lines, which the shim does not read.
+    """
+    output_type = method_desc.output_type
+    if output_type.full_name == _HTTP_BODY:
+        return "data"
+    field = output_type.fields_by_name.get(method_desc.GetOptions().Extensions[annotations_pb2.http].response_body)
+    if field is not None and field.type == field.TYPE_BYTES and not field.is_repeated:
+        return str(field.name)
+    return None
+
+
 def _refuse_streaming(method: str) -> Callable[..., NoReturn]:
     def call(*args: Any, **kwargs: Any) -> NoReturn:
         raise TranscodeError(f"{method} is a streaming RPC the HTTP shim cannot send")
@@ -400,7 +457,7 @@ class HttpTranscodeChannel(grpc.Channel):
     """A gRPC channel that speaks HTTP/JSON transcoding instead of gRPC/HTTP-2.
 
     Mirrors ``create_grpc_channel``'s signature so it drops into the same place: bind any generated
-    stub to it and every unary or client-streaming RPC transparently uses the annotated REST route.
+    stub to it and every RPC the shim can send transparently uses the annotated REST route.
     """
 
     def __init__(
@@ -476,9 +533,13 @@ class HttpTranscodeChannel(grpc.Channel):
         # Never retried, as on the gRPC channel: the caller owns replaying a request stream.
         return self._rpc(method_desc, self._no_retry_session).send_stream
 
-    # Stubs call these while they are constructed, so a response stream can only be refused when invoked.
+    # Stubs call these while they are constructed, so an RPC the shim cannot send is refused when invoked.
     def unary_stream(self, method: str, *args: Any, **kwargs: Any) -> Any:
-        return _refuse_streaming(method)
+        method_desc = self._method_desc(method)
+        rule = method_desc.GetOptions().Extensions[annotations_pb2.http]
+        if not rule.WhichOneof("pattern") or _raw_response_field(method_desc) is None:
+            return _refuse_streaming(method)
+        return self._rpc(method_desc, self._session).receive_stream
 
     def stream_stream(self, method: str, *args: Any, **kwargs: Any) -> Any:
         return _refuse_streaming(method)
