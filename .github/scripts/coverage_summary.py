@@ -4,10 +4,11 @@ The summary gives the total coverage. With --changed it also lists the measured 
 pull request changes, and with --base it compares the numbers with the base branch.
 """
 
-import argparse
 import json
 from pathlib import Path
 from typing import Literal, TypedDict
+
+import click
 
 
 class Summary(TypedDict):
@@ -101,22 +102,33 @@ def summarize(head: Path, base: Path | None, changed: Path | None) -> tuple[str,
     return "\n".join(lines), bool(measured)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("head", type=Path, help="`coverage json` report of this run")
-    parser.add_argument("--base", type=Path, help="`coverage json` report of the base branch")
-    parser.add_argument(
-        "--changed", type=Path, help="file with the `git diff --name-status` lines of the changed paths"
-    )
-    parser.add_argument(
-        "--comment", type=Path, help="also write the summary to this file, when it lists a changed file"
-    )
-    args = parser.parse_args()
-    summary, lists_a_file = summarize(args.head, args.base, args.changed)
-    print(summary)
+@click.command()
+@click.argument("head", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option(
+    "--base",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="`coverage json` report of the base branch",
+)
+@click.option(
+    "--changed",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="file with the `git diff --name-status` lines of the changed paths",
+)
+@click.option(
+    "--comment",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="also write the summary to this file, when it lists a changed file",
+)
+def main(head: Path, base: Path | None, changed: Path | None, comment: Path | None) -> None:
+    """Print the test coverage summary of a CI run as Markdown.
+
+    HEAD is the `coverage json` report of this run.
+    """
+    summary, lists_a_file = summarize(head, base, changed)
+    click.echo(summary)
     # A pull request comment is worth posting only when it has a file to show.
-    if args.comment is not None and lists_a_file:
-        args.comment.write_text(f"{summary}\n")
+    if comment is not None and lists_a_file:
+        comment.write_text(f"{summary}\n")
 
 
 if __name__ == "__main__":
