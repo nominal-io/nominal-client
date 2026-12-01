@@ -136,7 +136,7 @@ def client_options(func: typing.Callable[Param, T]) -> typing.Callable[..., T]:
         is_flag=True,
         help=(
             "Send the client's gRPC calls as HTTP/JSON requests instead. Use on networks where gRPC is blocked "
-            "but ordinary HTTPS works. Experimental: server-streaming RPCs are unavailable."
+            "but ordinary HTTPS works. Experimental."
         ),
     )
 
