@@ -8,6 +8,10 @@ MagicMock, so it asserts transcoding behavior (proto -> HTTP request, HTTP respo
 from __future__ import annotations
 
 import json
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -28,6 +32,7 @@ from nominal.protos.ingest.v2 import containerized_extractor_pb2 as ce_pb2
 from nominal.protos.ingest.v2 import containerized_extractor_pb2_grpc
 from nominal.protos.ingest.v2.internal import internal_ingest_service_pb2_grpc
 from nominal.protos.registry.v2 import registry_pb2, registry_pb2_grpc
+from nominal.protos.skills.v1 import skills_pb2, skills_pb2_grpc
 from nominal.protos.sql.v1 import sql_pb2, sql_pb2_grpc
 from nominal.protos.uploads.v1 import uploads_pb2_grpc
 from nominal.protos.workspaces.v1 import workspaces_pb2, workspaces_pb2_grpc
@@ -123,6 +128,14 @@ def test_message_field_bound_to_query_raises_instead_of_being_dropped() -> None:
     session.request.assert_not_called()
 
 
+def test_boolean_query_field_is_sent_in_json_spelling() -> None:
+    """A boolean query parameter is sent as true or false, not as Python spells it."""
+    session = MagicMock(spec=requests.Session, request=MagicMock(return_value=_response()))
+    stub = files_pb2_grpc.FilesServiceStub(_channel(session))
+    stub.ListFiles(files_pb2.ListFilesRequest(drive_rid="ri.drive.1", include_removed=True))
+    assert session.request.call_args.kwargs["params"] == [("includeRemoved", "true")]
+
+
 def test_response_body_wraps_singular_subfield() -> None:
     """A singular response_body field is wrapped back into the full response message."""
     session = MagicMock(spec=requests.Session, request=MagicMock(return_value=_response(text='{"rid": "ri.m.1"}')))
@@ -157,6 +170,23 @@ def test_gateway_error_code_maps_to_grpc_status(status: int, error_code: str, ex
 
 
 @pytest.mark.parametrize(
+    ("error_name", "expected"),
+    [
+        ("NominalSkillsV1:SkillErrorVersionConflict", grpc.StatusCode.ABORTED),
+        ("NominalSkillsV1:SkillErrorSkillAlreadyExists", grpc.StatusCode.ALREADY_EXISTS),
+    ],
+)
+def test_conflict_takes_the_status_its_service_error_declares(error_name: str, expected: grpc.StatusCode) -> None:
+    """The gateway reports a stale update and a duplicate both as CONFLICT; the named error's status differs."""
+    body = json.dumps({"errorCode": "CONFLICT", "errorName": error_name})
+    session = MagicMock(spec=requests.Session, request=MagicMock(return_value=_response(status=409, text=body)))
+    stub = skills_pb2_grpc.SkillsServiceStub(_channel(session))
+    with pytest.raises(grpc.RpcError) as exc_info:
+        stub.UpdateSkill(skills_pb2.UpdateSkillRequest(skill=skills_pb2.Skill(skill_rid="ri.skill.1")))
+    assert exc_info.value.code() is expected
+
+
+@pytest.mark.parametrize(
     ("status", "expected"),
     [
         (429, grpc.StatusCode.RESOURCE_EXHAUSTED),
@@ -182,7 +212,6 @@ def test_error_without_an_error_code_maps_by_http_status(status: int, expected: 
     [
         (requests.ConnectionError("connection refused"), grpc.StatusCode.UNAVAILABLE),
         (requests.ConnectTimeout("connect timed out"), grpc.StatusCode.UNAVAILABLE),
-        (requests.exceptions.RetryError("too many 503 error responses"), grpc.StatusCode.UNAVAILABLE),
         (requests.ReadTimeout("read timed out"), grpc.StatusCode.DEADLINE_EXCEEDED),
     ],
 )
@@ -262,17 +291,25 @@ def test_streaming_rpc_is_refused_when_called_not_when_its_stub_is_built(
 
 
 class _RecordingAdapter(BaseAdapter):
-    """Answers every request with an empty JSON object and records what it was sent."""
+    """Answers every request with one canned response and records what it was sent."""
+
+    def __init__(self, status: int = 200, headers: dict[str, str] | None = None) -> None:
+        super().__init__()
+        self._status = status
+        self._headers = headers or {}
+        self.requests: list[requests.PreparedRequest] = []
 
     def send(
         self, request: requests.PreparedRequest, *args: Any, verify: Any = True, **kwargs: Any
     ) -> requests.Response:
-        self.request = request
+        self.requests.append(request)
         self.verify = verify
         response = requests.Response()
-        response.status_code = 200
+        response.status_code = self._status
+        response.headers.update(self._headers)
         response._content = b"{}"
         response.request = request
+        response.url = request.url or ""
         return response
 
     def close(self) -> None:
@@ -302,8 +339,19 @@ def test_request_carries_the_clients_token_and_user_agent() -> None:
     adapter = _RecordingAdapter()
     stub = workspaces_pb2_grpc.WorkspaceServiceStub(_recorded_channel(adapter))
     stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
-    assert adapter.request.headers["authorization"] == "Bearer test"
-    assert adapter.request.headers["user-agent"] == "test-agent"
+    assert adapter.requests[0].headers["authorization"] == "Bearer test"
+    assert adapter.requests[0].headers["user-agent"] == "test-agent"
+
+
+def test_netrc_entry_does_not_replace_the_token(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A .netrc entry for the API host is ignored, so the request keeps the client's bearer token."""
+    netrc = tmp_path / "netrc"
+    netrc.write_text("machine api.example.test login someone password secret\n")
+    monkeypatch.setenv("NETRC", str(netrc))
+    adapter = _RecordingAdapter()
+    stub = workspaces_pb2_grpc.WorkspaceServiceStub(_recorded_channel(adapter))
+    stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
+    assert adapter.requests[0].headers["authorization"] == "Bearer test"
 
 
 def test_header_provider_cannot_override_reserved_header() -> None:
@@ -315,6 +363,64 @@ def test_header_provider_cannot_override_reserved_header() -> None:
     )
     with pytest.raises(HeaderConflictError):
         stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
+
+
+def test_redirect_fails_the_call_instead_of_being_followed() -> None:
+    """A 307 is an error, not a second request, so a write's body is sent once."""
+    adapter = _RecordingAdapter(status=307, headers={"location": f"{_BASE_URL}/elsewhere"})
+    stub = skills_pb2_grpc.SkillsServiceStub(_recorded_channel(adapter))
+    with pytest.raises(grpc.RpcError):
+        stub.CreateSkill(skills_pb2.CreateSkillRequest(skill=skills_pb2.Skill(workspace_rid="ri.ws.1")))
+    assert len(adapter.requests) == 1
+
+
+class _ThrottlingGateway(HTTPServer):
+    request_count = 0
+
+
+class _ThrottlingHandler(BaseHTTPRequestHandler):
+    """Answers every request as the gateway answers a throttled one, and counts the requests."""
+
+    server: _ThrottlingGateway
+
+    def do_GET(self) -> None:
+        self.server.request_count += 1
+        body = b'{"parameters": {}}'
+        self.send_response(429)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def throttling_gateway() -> Iterator[_ThrottlingGateway]:
+    server = _ThrottlingGateway(("127.0.0.1", 0), _ThrottlingHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+def test_exhausted_retries_surface_the_last_status(throttling_gateway: _ThrottlingGateway) -> None:
+    """When every attempt is throttled, the call fails with the gateway's status, not a requests error."""
+    url = f"http://127.0.0.1:{throttling_gateway.server_port}"
+    channel = HttpTranscodeChannel(
+        api_base_url=url,
+        service_config=ServiceConfiguration(uris=[url], max_num_retries=1, backoff_slot_size=1),
+        user_agent="test",
+        auth_header="Bearer test",
+    )
+    stub = workspaces_pb2_grpc.WorkspaceServiceStub(channel)
+    with pytest.raises(grpc.RpcError) as exc_info:
+        stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
+    assert exc_info.value.code() is grpc.StatusCode.RESOURCE_EXHAUSTED
+    assert throttling_gateway.request_count == 2
 
 
 def test_trust_store_wins_over_ca_bundle_environment(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -36,8 +36,7 @@ def test_search_containerized_extractors_over_http(http_client: NominalClient) -
 
 
 def test_impersonation_composes_with_shim(client: NominalClient) -> None:
-    """A shimmed, impersonating client sends the on-behalf-of header without auth errors over HTTP."""
+    """The gateway accepts a shimmed call made on behalf of the token's own user."""
     me = client.get_user()
     impersonated = with_http_shim(as_user(client, me.rid))
-    # A shimmed workspace call carrying the on-behalf-of header must be accepted by the REST auth filter.
     assert impersonated.get_workspace().rid == client.get_workspace().rid

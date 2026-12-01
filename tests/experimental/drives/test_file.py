@@ -82,13 +82,13 @@ def test_list_files_mixes_directories_and_files_and_follows_pages() -> None:
 
 
 def test_list_files_defaults_to_the_drive_root() -> None:
-    """Listing with no parent path lists the drive root, which the backend spells as the empty path."""
+    """Listing with no parent path lists the drive root, which the request spells as no parent path."""
     clients = mock_clients()
     clients.drive_files.ListFiles.side_effect = [files_pb2.ListFilesResponse(entries=[])]
 
     managed_drive(clients).list_files()
 
-    assert clients.drive_files.ListFiles.call_args.args[0].parent_path.path == ""
+    assert not clients.drive_files.ListFiles.call_args.args[0].HasField("parent_path")
 
 
 def test_revisions_are_returned_in_backend_order_across_pages() -> None:

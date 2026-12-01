@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 import grpc
 import pytest
 import requests
+from conjure_python_client import ServiceConfiguration
 
 from nominal.core import ArchiveStatusFilter
 from nominal.core.client import NominalClient
@@ -21,8 +22,9 @@ from nominal.exceptions import (
 )
 from nominal.experimental import analyst
 from nominal.experimental.analyst import Skill
+from nominal.experimental.grpc_hacks import HttpTranscodeChannel
 from nominal.protos.file_store.v1 import file_store_pb2, files_pb2
-from nominal.protos.skills.v1 import skills_pb2
+from nominal.protos.skills.v1 import skills_pb2, skills_pb2_grpc
 from nominal.protos.uploads.v1 import uploads_pb2
 
 _RID = "ri.file-store.main.skill.0b8f6c1e-0d3c-4c43-9a55-6f0d3c1e2b7a"
@@ -141,7 +143,7 @@ def _skill_clients() -> MagicMock:
     clients.skills.GetSkill.return_value = skills_pb2.GetSkillResponse(skill=_proto_skill())
     clients.drive_files.GetFileByIdentity.return_value = files_pb2.GetFileByIdentityResponse(file=_entry("rev-1"))
     clients.drive_files.GetDownloadUrl.side_effect = lambda request: files_pb2.GetDownloadUrlResponse(
-        url=f"https://storage/{request.source_ref.managed.file_revision_rid}"
+        url=f"https://storage/{request.file_revision_rid}"
     )
     return clients
 
@@ -257,6 +259,29 @@ def test_create_removes_the_revisions_it_saved_when_the_skill_cant_be_registered
     assert (removal.drive_rid, removal.failure_policy) == (_DRIVE, files_pb2.FAILURE_POLICY_ABORT)
     # The revisions come from the save, not from listing the folder again.
     assert clients.drive_files.ListFiles.call_count == 1
+    assert not getattr(raised.value, "__notes__", [])
+
+
+def test_create_removes_the_revisions_it_saved_when_the_refusal_arrives_over_http(uploads) -> None:
+    """A refusal that comes through the HTTP shim is recognized as one, so create still removes what it saved."""
+    client, clients = _client()
+    refusal = requests.Response()
+    refusal.status_code = 409
+    refusal.headers["content-type"] = "application/json"
+    refusal._content = b'{"errorCode": "CONFLICT", "errorName": "NominalSkillsV1:SkillErrorSkillAlreadyExists"}'
+    channel = HttpTranscodeChannel(
+        api_base_url="https://api.example.test/api",
+        service_config=ServiceConfiguration(uris=["https://api.example.test/api"]),
+        user_agent="test",
+        auth_header="Bearer test",
+    )
+    channel._session = MagicMock(spec=requests.Session, request=MagicMock(return_value=refusal))
+    clients.skills.CreateSkill = skills_pb2_grpc.SkillsServiceStub(channel).CreateSkill
+
+    with pytest.raises(NominalAlreadyExistsError) as raised:
+        analyst.create_skill(client, _SKILL_MD)
+
+    assert clients.drive_files.ApplyFileChanges.call_count == 2
     assert not getattr(raised.value, "__notes__", [])
 
 
@@ -777,8 +802,7 @@ def test_read_file_downloads_the_current_revision_as_text(downloads) -> None:
 
     assert skill.read_file("methods/a.md") == "Méthode A.\n"
     assert clients.drive_files.GetFile.call_args.args[0].path.path == f"{_FOLDER}/methods/a.md"
-    # The download names the revision reference File Store returned, as it is.
-    assert clients.drive_files.GetDownloadUrl.call_args.args[0].source_ref == _ref("rev-a")
+    assert clients.drive_files.GetDownloadUrl.call_args.args[0].file_revision_rid == "rev-a"
 
 
 def test_read_file_refuses_a_file_that_is_not_text(downloads) -> None:
