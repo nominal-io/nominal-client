@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import pytest
+import requests
 
+from nominal.core._clientsbunch import ON_BEHALF_OF_USER_RID_HEADER
+from nominal.core._utils.networking import SslBypassRequestsAdapter
 from nominal.core.client import NominalClient
+from nominal.experimental import as_user
 from nominal.experimental.grpc_hacks import _is_grpc_stub, with_http_shim
+from nominal.protos.workspaces.v1 import workspaces_pb2
 
 _BASE_URL = "https://api.example.test/api"
 
@@ -42,3 +47,25 @@ def test_with_http_shim_does_not_retry_the_clients_no_retry_methods(offline_clie
     skills = with_http_shim(offline_client)._clients.skills
     assert skills.UpdateSkill._session.get_adapter(_BASE_URL).max_retries.total == 0
     assert skills.GetSkill._session.get_adapter(_BASE_URL).max_retries.total > 0
+
+
+def test_with_http_shim_sends_the_impersonation_header(
+    offline_client: NominalClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shim applied over as_user sends the on-behalf-of header with its HTTP requests."""
+    sent: list[requests.PreparedRequest] = []
+
+    def send(adapter: object, request: requests.PreparedRequest, **kwargs: object) -> requests.Response:
+        sent.append(request)
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b"{}"
+        response.request = request
+        return response
+
+    monkeypatch.setattr(SslBypassRequestsAdapter, "send", send)
+    shimmed = with_http_shim(as_user(offline_client, "ri.authn.test.user.1"))
+
+    shimmed._clients.workspace.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
+
+    assert sent[0].headers[ON_BEHALF_OF_USER_RID_HEADER] == "ri.authn.test.user.1"
