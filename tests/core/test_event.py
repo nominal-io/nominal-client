@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Mapping, Sequence
 from unittest.mock import MagicMock
 
@@ -143,6 +144,15 @@ def test_from_proto_reads_disposition_state_and_assignees(
     assert disposition == EventDisposition(
         priority=Priority.P1, state=expected, assignee_rids=("ri.user.a", "ri.user.b")
     )
+
+
+def test_datetime_accessors_truncate_to_microseconds() -> None:
+    """The datetime views floor sub-microsecond nanos rather than rounding past the true instant."""
+    event = Event._from_proto(MagicMock(), _proto_event(seconds=1_700_000_000, nanos=999_999_999))
+
+    assert event.start_datetime == datetime(2023, 11, 14, 22, 13, 20, 999_999, tzinfo=UTC)
+    # The fixture's duration is 1 s + 500 ns, which carries the end over into the next second.
+    assert event.end_datetime == datetime(2023, 11, 14, 22, 13, 22, 0, tzinfo=UTC)
 
 
 def test_from_proto_degrades_unknown_event_types() -> None:
