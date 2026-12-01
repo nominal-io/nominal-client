@@ -205,6 +205,8 @@ def test_create_grpc_channel_wires_credentials_options_and_interceptors(monkeypa
     assert "retryPolicy" in options["grpc.service_config"]
     assert options["grpc.max_send_message_length"] == 2**31 - 1
     assert options["grpc.max_receive_message_length"] == 2**31 - 1
+    # Shorter than the few minutes after which network paths drop an idle connection without notice.
+    assert options["grpc.client_idle_timeout_ms"] == 60_000
     assert intercept_channel.call_args.args[0] == "raw-channel"
     assert len(intercept_channel.call_args.args[1:]) == 2
 
