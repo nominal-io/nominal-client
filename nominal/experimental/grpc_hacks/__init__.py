@@ -1,7 +1,7 @@
 """Experimental: run the client's gRPC services over HTTP/JSON transcoding.
 
 For networks where gRPC is blocked but ordinary HTTPS works. `with_http_shim` returns a copy of a
-client whose gRPC services send each unary call to its HTTP/JSON route:
+client whose gRPC services send each call to its HTTP/JSON route:
 
 ```python
 from nominal.core import NominalClient
@@ -17,7 +17,7 @@ channel, which discards a shim applied before it:
 client = with_http_shim(as_user(NominalClient.from_profile("prod"), user_rid))
 ```
 
-Streaming RPCs are unavailable over the shim, and this API may change or be removed.
+Server-streaming RPCs are unavailable over the shim, and this API may change or be removed.
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ def with_http_shim(client: NominalClient) -> NominalClient:
             (the installed ``nominal-api-protos`` may predate it), or the client has no gRPC services.
 
     Note:
-        Streaming RPCs raise `TranscodeError` when called. This API may change or be removed.
+        Server-streaming RPCs raise `TranscodeError` when called. This API may change or be removed.
     """
     cb = client._clients
     channel = HttpTranscodeChannel(

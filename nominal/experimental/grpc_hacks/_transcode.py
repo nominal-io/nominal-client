@@ -1,6 +1,6 @@
 """An HTTP/JSON-transcoding drop-in for a gRPC channel (experimental).
 
-Routes unary gRPC calls over the backend's ``google.api.http``-annotated JSON transcoding surface,
+Routes gRPC calls over the backend's ``google.api.http``-annotated JSON transcoding surface,
 for environments where gRPC/HTTP-2 does not survive the network path but ordinary HTTPS does.
 
 The seam: generated stubs are built as ``StubClass(channel)`` and only call
@@ -17,7 +17,8 @@ transport exists for restrictive/corporate networks.
 Failures are raised as ``grpc.RpcError`` carrying the status a gRPC channel reports for the same failure,
 so ``translate_grpc_errors`` and callers that classify by status behave the same on both transports.
 
-Scope: unary-unary only; a streaming RPC raises `TranscodeError` when it is called. Field binding
+Scope: unary RPCs, and client-streaming RPCs whose route takes each request message whole (sent as
+newline-delimited JSON). A server-streaming RPC raises `TranscodeError` when it is called. Field binding
 follows what the backend's gateway reads from a ``google.api.http`` route: path templates (including
 nested fields), body ``'*'``/``''``/named-field, ``response_body`` whole/named-field, and top-level
 scalar query parameters (repeated -> repeated key). A message-typed field that would have to travel as
@@ -30,6 +31,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Iterable
 from typing import Any, Callable, NoReturn
 from urllib.parse import quote
 
@@ -216,11 +218,12 @@ def _build_session(header_provider: HeaderProvider | None, max_retries: Retry | 
     return session
 
 
-class _HttpUnaryUnary:
-    """The transcoding replacement for a stub's unary-unary MultiCallable.
+class _HttpRpc:
+    """The transcoding replacement for a stub's MultiCallable.
 
     Calling it (``stub.Method(request)``) issues the annotated HTTP request and returns the parsed
-    response proto — exactly what the blocking gRPC MultiCallable returns.
+    response proto — exactly what the blocking gRPC MultiCallable returns. ``send_stream`` does the same
+    for a client-streaming RPC.
     """
 
     def __init__(
@@ -277,14 +280,29 @@ class _HttpUnaryUnary:
 
     def __call__(self, request: Message, **_: Any) -> Message:
         verb, url, params, body_json = self._build(request)
+        return self._send(verb, url, params, body_json, "application/json")
+
+    def send_stream(self, request_iterator: Iterable[Message], **_: Any) -> Message:
+        """Send a client-streaming call, which the gateway reads as one JSON line per request message.
+
+        The messages are buffered into a single body, so the request carries a length instead of using
+        chunked transfer encoding.
+        """
+        lines = (json.dumps(json_format.MessageToDict(request)) for request in request_iterator)
+        body = "".join(f"{line}\n" for line in lines)
+        return self._send(
+            self._verb.upper(), f"{self._base_url}{self._path_template}", [], body, "application/x-ndjson"
+        )
+
+    def _send(self, verb: str, url: str, params: list[tuple[str, str]], body: str | None, content_type: str) -> Message:
         logger.debug("transcode %s -> %s %s", self._full_method, verb, url)
-        headers = self._headers if body_json is None else {**self._headers, "content-type": "application/json"}
+        headers = self._headers if body is None else {**self._headers, "content-type": content_type}
         try:
             resp = self._session.request(
                 verb,
                 url,
                 params=params or None,
-                data=body_json,
+                data=body,
                 # Per request, so HeaderProviderSession refuses a provider header that collides with these.
                 headers=headers,
                 timeout=self._timeout,
@@ -364,9 +382,16 @@ class _HttpUnaryUnary:
         raise _HttpRpcError(status, f"HTTP {resp.status_code}: {resp.text[:500]}")
 
 
+def _carries_request_stream(method_desc: MethodDescriptor) -> bool:
+    """True if the route takes every request message whole, leaving none to bind to a path or query."""
+    rule = method_desc.GetOptions().Extensions[annotations_pb2.http]
+    verb = rule.WhichOneof("pattern")
+    return verb is not None and rule.body == "*" and "{" not in getattr(rule, verb)
+
+
 def _refuse_streaming(method: str) -> Callable[..., NoReturn]:
     def call(*args: Any, **kwargs: Any) -> NoReturn:
-        raise TranscodeError(f"{method} is a streaming RPC; the HTTP shim only sends unary RPCs")
+        raise TranscodeError(f"{method} is a streaming RPC the HTTP shim cannot send")
 
     return call
 
@@ -375,7 +400,7 @@ class HttpTranscodeChannel(grpc.Channel):
     """A gRPC channel that speaks HTTP/JSON transcoding instead of gRPC/HTTP-2.
 
     Mirrors ``create_grpc_channel``'s signature so it drops into the same place: bind any generated
-    stub to it and every unary RPC transparently uses the annotated REST route.
+    stub to it and every unary or client-streaming RPC transparently uses the annotated REST route.
     """
 
     def __init__(
@@ -430,21 +455,29 @@ class HttpTranscodeChannel(grpc.Channel):
         request_serializer: Callable[[Message], bytes] | None = None,
         response_deserializer: Callable[[bytes], Message] | None = None,
         **_: Any,
-    ) -> _HttpUnaryUnary:
-        return _HttpUnaryUnary(
+    ) -> _HttpRpc:
+        retried = method not in self._no_retry_methods
+        return self._rpc(self._method_desc(method), self._session if retried else self._no_retry_session)
+
+    def _rpc(self, method_desc: MethodDescriptor, session: requests.Session) -> _HttpRpc:
+        return _HttpRpc(
             base_url=self._base_url,
-            method_desc=self._method_desc(method),
-            session=self._no_retry_session if method in self._no_retry_methods else self._session,
+            method_desc=method_desc,
+            session=session,
             headers=self._headers,
             timeout=self._timeout,
             verify=self._verify,
         )
 
-    # Stubs call these while they are constructed, so a streaming RPC can only be refused when invoked.
-    def unary_stream(self, method: str, *args: Any, **kwargs: Any) -> Any:
-        return _refuse_streaming(method)
-
     def stream_unary(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        method_desc = self._method_desc(method)
+        if not _carries_request_stream(method_desc):
+            return _refuse_streaming(method)
+        # Never retried, as on the gRPC channel: the caller owns replaying a request stream.
+        return self._rpc(method_desc, self._no_retry_session).send_stream
+
+    # Stubs call these while they are constructed, so a response stream can only be refused when invoked.
+    def unary_stream(self, method: str, *args: Any, **kwargs: Any) -> Any:
         return _refuse_streaming(method)
 
     def stream_stream(self, method: str, *args: Any, **kwargs: Any) -> Any:
