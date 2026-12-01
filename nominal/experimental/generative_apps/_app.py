@@ -21,10 +21,6 @@ from nominal.ts import IntegralNanosecondsUTC
 _TAG_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}")
 
 
-class NominalUnsupportedAppVersionError(NominalError):
-    """An app version is not a sandboxed generative app version, the only kind this module works with."""
-
-
 @dataclass(frozen=True)
 class GenerativeAppVersion:
     """One immutable bundle of a generative app, identified within its app by tag."""
@@ -36,18 +32,21 @@ class GenerativeAppVersion:
 
     @classmethod
     def _from_proto(cls, version: app_version_pb2.AppVersion) -> Self:
-        # Generative apps are always sandboxed, so callers never choose or see a trust level. Every other
-        # level is refused by name here rather than returned as a version this module can't describe.
+        # The service has two kinds of app version: signed bundles and sandboxed bundles. A generative app
+        # version is a sandboxed bundle. This module publishes only sandboxed versions and deliberately has
+        # no trust field, so callers never have to think about the difference.
+        # Every level in the API's enum is still handled here: anything other than sandboxed is refused by
+        # name, because a GenerativeAppVersion could not say what it was.
         match version.trust:
             case app_version_pb2.APP_VERSION_TRUST_SANDBOXED:
                 pass
             case app_version_pb2.APP_VERSION_TRUST_SIGNED:
-                raise NominalUnsupportedAppVersionError(
+                raise NominalError(
                     f"app version {version.rid!r} (tag {version.tag!r}) was published as a signed bundle; "
                     "nominal.experimental.generative_apps supports only sandboxed generative app versions"
                 )
             case unrecognized:
-                raise NominalUnsupportedAppVersionError(
+                raise NominalError(
                     f"app version {version.rid!r} (tag {version.tag!r}) has trust level {unrecognized}, which "
                     "this version of the client does not recognize; upgrade nominal to work with it"
                 )
@@ -128,6 +127,8 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
             destination=uploads_pb2.UPLOAD_DESTINATION_STANDALONE_OBJECT,
             max_workers=1,
         ).key
+        # Always a sandboxed bundle, never a signed one: that is what makes this a generative app version.
+        # It is fixed here rather than an argument so callers have no trust level to choose.
         request = app_version_pb2.CreateAppVersionRequest(
             app_version=app_version_pb2.AppVersion(app_rid=self.rid, tag=tag),
             sandboxed_bundle=app_version_pb2.SandboxedAppBundle(upload_object_key=upload_key),
@@ -137,11 +138,9 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
         return GenerativeAppVersion._from_proto(response.app_version)
 
     def list_versions(self) -> Sequence[GenerativeAppVersion]:
-        """List the app's unarchived versions, newest first.
+        """List the app's unarchived sandboxed versions, newest first.
 
-        Raises:
-            NominalUnsupportedAppVersionError: If any of the versions is not a sandboxed generative app version,
-                such as one published as a signed bundle. The message names the version.
+        Versions published any other way, such as signed bundles, are left out.
         """
 
         def factory(page_token: str | None) -> app_version_pb2.SearchAppVersionsRequest:
@@ -155,6 +154,10 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
                 self._clients.generative_app_versions.SearchAppVersions, request_factory=factory
             )
             for version in response.app_versions
+            # The search has no trust filter, and an app can hold signed versions beside its sandboxed
+            # ones. Those are skipped rather than converted, since converting one raises and a single
+            # signed version would make the whole app impossible to list.
+            if version.trust == app_version_pb2.APP_VERSION_TRUST_SANDBOXED
         ]
 
     @classmethod

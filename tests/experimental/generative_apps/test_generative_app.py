@@ -8,12 +8,8 @@ import pytest
 from google.protobuf.timestamp_pb2 import Timestamp
 
 from nominal.core.client import NominalClient
-from nominal.experimental.generative_apps import (
-    GenerativeApp,
-    GenerativeAppVersion,
-    NominalUnsupportedAppVersionError,
-    get_generative_app,
-)
+from nominal.exceptions import NominalError
+from nominal.experimental.generative_apps import GenerativeApp, GenerativeAppVersion, get_generative_app
 from nominal.protos.nova.v1 import app_pb2, app_version_pb2
 from nominal.protos.uploads.v1 import uploads_pb2
 
@@ -143,6 +139,21 @@ def test_list_versions_follows_pages() -> None:
     ]
 
 
+def test_list_versions_leaves_out_versions_that_are_not_sandboxed() -> None:
+    """Signed, unset and newer trust levels are skipped, so an app holding signed versions can still be listed."""
+    app, clients = _app()
+    clients.generative_app_versions.SearchAppVersions.return_value = app_version_pb2.SearchAppVersionsResponse(
+        app_versions=[
+            app_version_pb2.AppVersion(rid="v3", tag="c", trust=app_version_pb2.APP_VERSION_TRUST_SANDBOXED),
+            app_version_pb2.AppVersion(rid="v2", tag="b", trust=app_version_pb2.APP_VERSION_TRUST_SIGNED),
+            app_version_pb2.AppVersion(rid="v1", tag="a"),
+            app_version_pb2.AppVersion(rid="v0", tag="0", trust=99),  # type: ignore[arg-type]
+        ]
+    )
+
+    assert [v.rid for v in app.list_versions()] == ["v3"]
+
+
 @pytest.mark.parametrize(
     ("trust", "message"),
     [
@@ -151,19 +162,18 @@ def test_list_versions_follows_pages() -> None:
         (99, "trust level 99"),
     ],
 )
-def test_list_versions_refuses_a_version_that_is_not_sandboxed(trust, message) -> None:
-    """A signed, unset or newer trust level raises an error naming the version instead of returning it."""
+def test_publish_html_refuses_a_created_version_that_is_not_sandboxed(uploads, trust, message) -> None:
+    """If the service answers a publish with anything but a sandboxed version, the error names that version."""
     app, clients = _app()
-    clients.generative_app_versions.SearchAppVersions.return_value = app_version_pb2.SearchAppVersionsResponse(
-        app_versions=[
-            app_version_pb2.AppVersion(rid="ri.nova.main.app-version.9", app_rid=_APP, tag="old", trust=trust)
-        ]
+    clients.generative_app_versions.CreateAppVersion.side_effect = None
+    clients.generative_app_versions.CreateAppVersion.return_value = app_version_pb2.CreateAppVersionResponse(
+        app_version=app_version_pb2.AppVersion(rid="ri.nova.main.app-version.9", tag="release-1", trust=trust)
     )
 
-    with pytest.raises(NominalUnsupportedAppVersionError, match=message) as error:
-        app.list_versions()
+    with pytest.raises(NominalError, match=message) as error:
+        app.publish_html("<p>hi</p>", "release-1")
 
-    assert "ri.nova.main.app-version.9" in str(error.value) and "'old'" in str(error.value)
+    assert "ri.nova.main.app-version.9" in str(error.value) and "'release-1'" in str(error.value)
 
 
 @pytest.mark.parametrize("default_version_rid", [None, "ri.nova.main.app-version.3"])
