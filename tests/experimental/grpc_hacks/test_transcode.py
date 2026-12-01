@@ -24,9 +24,11 @@ from requests.adapters import BaseAdapter
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core._utils.networking import HeaderProvider
 from nominal.exceptions import HeaderConflictError, NominalAlreadyExistsError, NominalConfigError
-from nominal.experimental.grpc_hacks import HttpTranscodeChannel, TranscodeError
+from nominal.experimental.grpc_hacks import TranscodeError
+from nominal.experimental.grpc_hacks._transcode import HttpTranscodeChannel
 from nominal.protos.attachments.v2 import attachments_pb2, attachments_pb2_grpc
 from nominal.protos.authorization.markings.v1 import markings_pb2, markings_pb2_grpc
+from nominal.protos.comments.v1 import comments_pb2, comments_pb2_grpc
 from nominal.protos.file_store.v1 import file_store_pb2, files_pb2, files_pb2_grpc
 from nominal.protos.ingest.v2 import containerized_extractor_pb2 as ce_pb2
 from nominal.protos.ingest.v2 import containerized_extractor_pb2_grpc
@@ -97,6 +99,25 @@ def test_nested_path_field_is_bound_and_left_out_of_the_body() -> None:
     assert verb == "PATCH"
     assert url == f"{_BASE_URL}/attachments/v2/attachments/ri.att.1"
     assert json.loads(session.request.call_args.kwargs["data"]) == {"attachment": {"title": "t"}}
+
+
+def test_enum_path_field_is_sent_by_name() -> None:
+    """An enum bound to the path is sent as its name, the spelling the route's other fields use."""
+    session = MagicMock(spec=requests.Session, request=MagicMock(return_value=_response()))
+    stub = comments_pb2_grpc.CommentsServiceStub(_channel(session))
+    stub.GetConversation(
+        comments_pb2.GetConversationRequest(resource_type=comments_pb2.ResourceType.RUN, resource_rid="ri.run.1")
+    )
+    assert session.request.call_args.args == ("GET", f"{_BASE_URL}/comments/v2/conversations/RUN/ri.run.1")
+
+
+def test_unset_path_field_fails_instead_of_addressing_another_route() -> None:
+    """A request missing a path field is refused, since its URL would name the collection route."""
+    session = MagicMock(spec=requests.Session, request=MagicMock(return_value=_response()))
+    stub = registry_pb2_grpc.RegistryServiceStub(_channel(session))
+    with pytest.raises(TranscodeError, match="'rid' is unset"):
+        stub.GetImage(registry_pb2.GetImageRequest(workspace_rid="ri.ws.1"))
+    session.request.assert_not_called()
 
 
 def test_named_body_sends_only_that_field() -> None:
@@ -246,6 +267,15 @@ def test_non_json_404_raises_route_level_transcode_error() -> None:
     )
     stub = workspaces_pb2_grpc.WorkspaceServiceStub(_channel(session))
     with pytest.raises(TranscodeError):
+        stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
+
+
+def test_non_json_success_body_raises_transcode_error() -> None:
+    """A 200 carrying a proxy's own page, such as a WAF block page, fails as an SDK error."""
+    page = _response(text="<html>Request Rejected</html>", content_type="text/html")
+    session = MagicMock(spec=requests.Session, request=MagicMock(return_value=page))
+    stub = workspaces_pb2_grpc.WorkspaceServiceStub(_channel(session))
+    with pytest.raises(TranscodeError, match="Request Rejected"):
         stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
 
 
