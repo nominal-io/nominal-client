@@ -141,7 +141,7 @@ Files that failed or are still ingesting have no bounds and are left out.
 
 ## Find jobs
 
-{py:meth}`~nominal.core.NominalClient.search_ingestion_jobs` filters by dataset, creator, status, text and start time:
+{py:meth}`~nominal.core.NominalClient.search_ingestion_jobs` filters by dataset, creator, status, origin path text and creation time. This example finds failed jobs created in the past day.
 
 ```python
 from datetime import datetime, timedelta, timezone
@@ -153,7 +153,7 @@ failed = client.search_ingestion_jobs(
     start_time_after=datetime.now(timezone.utc) - timedelta(days=1),
 )
 for job in failed:
-    print(job.ingest_type, job.origin_files, job.nominal_url)
+    print(job.ingest_type, job.nominal_url)
 ```
 
-A job's `status` doesn't change until you call `job.refresh()`.
+Call `job.refresh()` on a search result to update its status and load its origin paths into `job.origin_files`.

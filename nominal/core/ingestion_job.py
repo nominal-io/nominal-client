@@ -6,12 +6,11 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import AbstractSet, Collection, Iterable, Protocol, Self, Sequence
 
-from nominal_api import ingest_api
-
 from nominal.core._utils.api_tools import HasRid, RefreshableGrpcMixin
 from nominal.core._utils.frontend_urls import ingestion_job_url
-from nominal.core.bounds import Bounds
 from nominal.core._utils.grpc_tools import translate_grpc_errors
+from nominal.core._utils.pagination_tools import paginate_grpc
+from nominal.core.bounds import Bounds
 from nominal.core.dataset_file import (
     DatasetFile,
     _dataset_file_from_conjure,
@@ -21,7 +20,7 @@ from nominal.core.dataset_file import (
 )
 from nominal.exceptions import NominalIngestFailed, NominalIngestTimeout
 from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2, ingest_jobs_pb2_grpc
-from nominal.ts import IntegralNanosecondsUTC, _SecondsNanos
+from nominal.ts import IntegralNanosecondsUTC
 
 logger = logging.getLogger(__name__)
 
@@ -55,50 +54,10 @@ class IngestionJobStatus(Enum):
             ingest_jobs_pb2.INGEST_JOB_STATUS_DELETED: cls.DELETED,
         }.get(value, cls.UNKNOWN)
 
-    @classmethod
-    def _from_conjure(cls, status: ingest_api.IngestJobStatus) -> IngestionJobStatus:
-        match status.name:
-            case "SUBMITTED":
-                result = cls.SUBMITTED
-            case "QUEUED":
-                result = cls.QUEUED
-            case "IN_PROGRESS":
-                result = cls.IN_PROGRESS
-            case "COMPLETED":
-                result = cls.COMPLETED
-            case "FAILED":
-                result = cls.FAILED
-            case "CANCELLED":
-                result = cls.CANCELLED
-            case "DELETION_IN_PROGRESS":
-                result = cls.DELETION_IN_PROGRESS
-            case "DELETED":
-                result = cls.DELETED
-            case _:
-                result = cls.UNKNOWN
-        return result
-
-    def _to_conjure(self) -> ingest_api.IngestJobStatus:
-        match self.name:
-            case "SUBMITTED":
-                result = ingest_api.IngestJobStatus.SUBMITTED
-            case "QUEUED":
-                result = ingest_api.IngestJobStatus.QUEUED
-            case "IN_PROGRESS":
-                result = ingest_api.IngestJobStatus.IN_PROGRESS
-            case "COMPLETED":
-                result = ingest_api.IngestJobStatus.COMPLETED
-            case "FAILED":
-                result = ingest_api.IngestJobStatus.FAILED
-            case "CANCELLED":
-                result = ingest_api.IngestJobStatus.CANCELLED
-            case "DELETION_IN_PROGRESS":
-                result = ingest_api.IngestJobStatus.DELETION_IN_PROGRESS
-            case "DELETED":
-                result = ingest_api.IngestJobStatus.DELETED
-            case _:
-                result = ingest_api.IngestJobStatus.UNKNOWN
-        return result
+    def _to_proto(self) -> ingest_jobs_pb2.IngestJobStatus.ValueType:
+        if self is IngestionJobStatus.UNKNOWN:
+            return ingest_jobs_pb2.INGEST_JOB_STATUS_UNSPECIFIED
+        return ingest_jobs_pb2.IngestJobStatus.Value(f"INGEST_JOB_STATUS_{self.name}")
 
 
 _RUNNING_JOB_STATUSES = frozenset(
@@ -140,45 +99,10 @@ class IngestType(Enum):
             ingest_jobs_pb2.INGEST_JOB_TYPE_MULTI: cls.MULTI,
         }.get(value, cls.UNKNOWN)
 
-    @classmethod
-    def _from_conjure(cls, ingest_type: ingest_api.IngestType) -> IngestType:
-        match ingest_type.name:
-            case "TABULAR":
-                result = cls.TABULAR
-            case "MCAP":
-                result = cls.MCAP
-            case "DATAFLASH":
-                result = cls.DATAFLASH
-            case "JOURNAL_JSON":
-                result = cls.JOURNAL_JSON
-            case "CONTAINERIZED":
-                result = cls.CONTAINERIZED
-            case "VIDEO":
-                result = cls.VIDEO
-            case "AVRO_STREAM":
-                result = cls.AVRO_STREAM
-            case "POINT_CLOUD":
-                result = cls.POINT_CLOUD
-            case "MULTI":
-                result = cls.MULTI
-            case _:
-                result = cls.UNKNOWN
-        return result
-
-
-def _optional_iso_to_nanos(value: str | None) -> IntegralNanosecondsUTC | None:
-    if value is None:
-        return None
-    return _SecondsNanos.from_flexible(value).to_nanoseconds()
-
 
 @dataclass(frozen=True)
 class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
-    """A trackable record of one ingestion request moving through the async pipeline.
-
-    Reads and refreshes recover truncated origin lists through the legacy service. That
-    compatibility read can raise ``conjure_python_client.ConjureHTTPError``.
-    """
+    """A trackable record of one ingestion request moving through the async pipeline."""
 
     rid: str
     status: IngestionJobStatus
@@ -194,31 +118,12 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
 
     class _Clients(DatasetFile._Clients, Protocol):
         @property
-        def ingest_jobs(self) -> ingest_api.IngestJobService: ...
-
-        @property
-        def grpc_ingest_jobs(self) -> ingest_jobs_pb2_grpc.IngestJobServiceStub: ...
+        def ingest_jobs(self) -> ingest_jobs_pb2_grpc.IngestJobServiceStub: ...
 
     @property
     def nominal_url(self) -> str:
         """Returns a link to the page for this ingest job in the Nominal app."""
         return ingestion_job_url(self._clients, self.rid)
-
-    @classmethod
-    def _from_conjure(cls, clients: _Clients, job: ingest_api.IngestJob) -> Self:
-        return cls(
-            rid=job.ingest_job_rid,
-            status=IngestionJobStatus._from_conjure(job.status),
-            ingest_type=IngestType._from_conjure(job.ingest_type),
-            dataset_rid=job.dataset_rid,
-            origin_files=tuple(job.origin_files or ()),
-            produced_file_count=job.produced_file_count,
-            created_by_rid=job.created_by_rid,
-            created_at=_optional_iso_to_nanos(job.created_at),
-            start_time=_optional_iso_to_nanos(job.start_time),
-            end_time=_optional_iso_to_nanos(job.end_time),
-            _clients=clients,
-        )
 
     @classmethod
     def _from_proto(cls, clients: _Clients, job: ingest_jobs_pb2.IngestJob) -> Self:
@@ -236,27 +141,31 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
             _clients=clients,
         )
 
+    @classmethod
+    def _get(cls, clients: _Clients, rid: str) -> Self:
+        """Fetch a job with its complete origin list."""
+        return cls._from_proto(clients, _get_ingest_job(clients, rid))
+
     def _get_latest_api(self) -> ingest_jobs_pb2.IngestJob:
         return _get_ingest_job(self._clients, self.rid)
 
     def cancel(self) -> Self:
         """Cancel this ingest job and refresh this instance from the response.
 
-        SUBMITTED/QUEUED jobs transition directly to CANCELLED. IN_PROGRESS jobs have their
-        underlying workflow cancelled.
+        Submitted and queued jobs transition directly to CANCELLED. An in-progress job may
+        finish cancelling asynchronously. Cancelling an already-cancelled job succeeds.
 
         Raises:
-            NominalError: The request fails, including when the job is already in a terminal state.
-            conjure_python_client.ConjureHTTPError: Cancellation succeeded, but recovery of the complete
-                origin list failed. This instance reflects the cancellation response, including its
-                possibly truncated origins. Call ``refresh()`` to retry the origin lookup.
+            NominalError: The cancellation request or a subsequent request for origin paths failed.
+                If cancellation succeeded, this instance reflects the returned status and available
+                origin paths. Call ``refresh()`` to retrieve the complete list.
         """
         with translate_grpc_errors():
-            response = self._clients.grpc_ingest_jobs.CancelIngestJob(
+            response = self._clients.ingest_jobs.CancelIngestJob(
                 ingest_jobs_pb2.CancelIngestJobRequest(ingest_job_rid=self.rid)
             )
         if response.ingest_job.origins.truncated:
-            # Preserve the committed cancellation even if the subsequent compatibility read fails.
+            # Preserve the committed cancellation even if the subsequent origin read fails.
             self._refresh_from_api(response.ingest_job)
             _populate_complete_origins(self._clients, response.ingest_job)
         return self._refresh_from_api(response.ingest_job)
@@ -436,14 +345,19 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
 def _get_ingest_job(clients: IngestionJob._Clients, rid: str) -> ingest_jobs_pb2.IngestJob:
     """Fetch a job and restore complete origins when the gRPC response is truncated."""
     with translate_grpc_errors():
-        response = clients.grpc_ingest_jobs.GetIngestJob(ingest_jobs_pb2.GetIngestJobRequest(ingest_job_rid=rid))
+        response = clients.ingest_jobs.GetIngestJob(ingest_jobs_pb2.GetIngestJobRequest(ingest_job_rid=rid))
     _populate_complete_origins(clients, response.ingest_job)
     return response.ingest_job
 
 
 def _populate_complete_origins(clients: IngestionJob._Clients, job: ingest_jobs_pb2.IngestJob) -> None:
-    """Preserve the public origin list using the legacy endpoint only for truncated responses."""
-    if job.origins.truncated:
-        legacy_job = clients.ingest_jobs.get_ingest_job(clients.auth_header, job.rid)
-        job.origins.paths[:] = legacy_job.origin_files or ()
-        job.origins.truncated = False
+    """Read every origin page in recorded order before replacing a truncated list."""
+    if not job.origins.truncated:
+        return
+
+    def request(page_token: str | None) -> ingest_jobs_pb2.ListIngestJobOriginsRequest:
+        return ingest_jobs_pb2.ListIngestJobOriginsRequest(ingest_job_rid=job.rid, page_token=page_token or "")
+
+    pages = paginate_grpc(clients.ingest_jobs.ListIngestJobOrigins, request_factory=request)
+    job.origins.paths[:] = [path for page in pages for path in page.paths]
+    job.origins.truncated = False
