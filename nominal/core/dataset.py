@@ -15,7 +15,6 @@ from nominal_api import (
     ingest_api,
     scout_catalog,
     scout_video_api,
-    storage_writer_api,
 )
 
 from nominal._utils import batched
@@ -57,6 +56,7 @@ from nominal.core.video_dataset_file import VideoDatasetFile
 from nominal.exceptions import NominalIngestError, NominalVideoTimestampModeError
 from nominal.protos.authentication.users.v1 import users_pb2_grpc
 from nominal.protos.authorization.roles.v1 import roles_pb2_grpc
+from nominal.protos.channel_writer.v1 import nominal_channel_writer_pb2_grpc
 from nominal.protos.channelmetadata.v1 import channel_metadata_pb2
 from nominal.protos.seriesmetadata.v1 import series_metadata_pb2, series_metadata_pb2_grpc
 from nominal.protos.storage.v1 import dataset_retention_pb2, dataset_retention_pb2_grpc
@@ -110,7 +110,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
         @property
         def units(self) -> units_pb2_grpc.UnitsServiceStub: ...
         @property
-        def storage_writer(self) -> storage_writer_api.NominalChannelWriterService: ...
+        def storage_writer(self) -> nominal_channel_writer_pb2_grpc.NominalChannelWriterServiceStub: ...
         @property
         def proto_write(self) -> ProtoWriteService: ...
         @property
@@ -1566,9 +1566,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
         return WriteStream.create(
             batch_size=batch_size,
             max_wait=max_wait,
-            process_batch=lambda batch: process_log_batch(
-                batch, self.rid, auth_header=self._clients.auth_header, storage_writer=self._clients.storage_writer
-            ),
+            process_batch=lambda batch: process_log_batch(batch, self.rid, storage_writer=self._clients.storage_writer),
         )
 
     def write_logs(self, logs: Iterable[LogPoint], channel_name: str = "logs", batch_size: int = 1000) -> None:
@@ -1581,6 +1579,9 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
             logs: LogPoints to stream to Nominal.
             channel_name: Name of the channel to stream logs to.
             batch_size: Number of logs to send to the API at a time.
+
+        Raises:
+            NominalError: If a log batch cannot be written. Earlier batches may already have been written.
 
         Example:
             ```python
@@ -1602,7 +1603,6 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
 
         """
         _write_logs(
-            auth_header=self._clients.auth_header,
             client=self._clients.storage_writer,
             data_source_rid=self.rid,
             logs=logs,

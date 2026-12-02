@@ -15,7 +15,6 @@ from nominal_api import (
     scout_dataexport_api,
     scout_datasource,
     scout_video,
-    storage_writer_api,
 )
 
 from nominal._utils.dataclass_tools import LazyField
@@ -32,6 +31,7 @@ from nominal.protos.authentication.users.v1 import users_pb2_grpc
 from nominal.protos.authorization.apikeys.v1 import api_keys_pb2_grpc
 from nominal.protos.authorization.markings.v1 import markings_pb2_grpc
 from nominal.protos.authorization.roles.v1 import roles_pb2_grpc
+from nominal.protos.channel_writer.v1 import nominal_channel_writer_pb2_grpc
 from nominal.protos.channelmetadata.v1 import channel_metadata_pb2_grpc
 from nominal.protos.comments.v1 import comments_pb2_grpc
 from nominal.protos.compute.v1 import compute_pb2_grpc
@@ -153,7 +153,6 @@ class ClientsBunch:
     notebook: scout.NotebookService
     proto_write: ProtoWriteService
     series_metadata: series_metadata_pb2_grpc.SeriesMetadataServiceStub
-    storage_writer: storage_writer_api.NominalChannelWriterService
     template: scout.TemplateService
     video_file: scout_video.VideoFileService
     video: scout_video.VideoService
@@ -184,6 +183,7 @@ class ClientsBunch:
     skills: skills_pb2_grpc.SkillsServiceStub
     spatial: spatial_pb2_grpc.SpatialServiceStub
     sql: sql_pb2_grpc.SqlServiceStub
+    storage_writer: nominal_channel_writer_pb2_grpc.NominalChannelWriterServiceStub
     units: units_pb2_grpc.UnitsServiceStub
     users: users_pb2_grpc.UserServiceStub
     workspace: workspaces_pb2_grpc.WorkspaceServiceStub
@@ -346,7 +346,6 @@ class ClientsBunch:
             notebook=client_factory(scout.NotebookService),
             proto_write=client_factory(ProtoWriteService),
             series_metadata=grpc_factory(series_metadata_pb2_grpc.SeriesMetadataServiceStub),
-            storage_writer=client_factory(storage_writer_api.NominalChannelWriterService),
             template=client_factory(scout.TemplateService),
             video_file=client_factory(scout_video.VideoFileService),
             video=client_factory(scout_video.VideoService),
@@ -376,6 +375,7 @@ class ClientsBunch:
             skills=grpc_factory(skills_pb2_grpc.SkillsServiceStub),
             spatial=grpc_factory(spatial_pb2_grpc.SpatialServiceStub),
             sql=grpc_factory(sql_pb2_grpc.SqlServiceStub),
+            storage_writer=grpc_factory(nominal_channel_writer_pb2_grpc.NominalChannelWriterServiceStub),
             units=grpc_factory(units_pb2_grpc.UnitsServiceStub),
             users=grpc_factory(users_pb2_grpc.UserServiceStub),
             workspace=grpc_factory(workspaces_pb2_grpc.WorkspaceServiceStub),
