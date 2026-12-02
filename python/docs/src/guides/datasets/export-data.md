@@ -26,7 +26,9 @@ df = datasource_to_dataframe(dataset, channel_exact_match=["temperature"], start
 ```
 
 Leave out the filters to read every channel. `start` and `end` also take datetimes and epoch nanoseconds.
-For charts of long recordings, read fewer points with [Decimate data](/guides/datasets/decimating-data.md).
+The SDK splits pandas and Polars export requests at 10,000 channels. Each gRPC export request gets one hour,
+or the configured read timeout if longer, for the entire transfer. On a legacy HTTP export the read timeout
+applies between reads. For charts of long recordings, read fewer points with [Decimate data](/guides/datasets/decimating-data.md).
 
 ## Export in batches
 
