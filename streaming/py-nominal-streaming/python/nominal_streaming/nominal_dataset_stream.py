@@ -209,6 +209,20 @@ class NominalDatasetStream:
         self._impl = self._impl.with_file_fallback(path)
         return self
 
+    def with_upload_on_close(self, delete_after_ingest: bool = False, timeout_secs: float = 300.0) -> Self:
+        """Upload the fallback file and ingest it into the dataset when the stream closes
+
+        Requires `with_core_consumer` and `with_file_fallback`. Batches that failed or timed out reach the dataset
+        once `close()` returns. If the upload fails or takes longer than `timeout_secs`, the file is left on disk and
+        the failure is logged. `close()` blocks while the upload runs.
+
+        Args:
+            delete_after_ingest: Delete the fallback file once Nominal accepts it for ingest.
+            timeout_secs: Upper bound on the time `close()` spends uploading.
+        """
+        self._impl = self._impl.with_upload_on_close(delete_after_ingest, timeout_secs)
+        return self
+
     def open(self) -> Self:
         """Create the stream as a context manager.
 

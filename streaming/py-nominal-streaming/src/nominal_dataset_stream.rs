@@ -7,9 +7,11 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+use ::nominal_streaming::close::UploadOnCloseOpts;
 use ::nominal_streaming::prelude::*;
 use nominal_streaming::prelude::BearerToken;
 use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::PyDict;
@@ -138,6 +140,7 @@ impl PyNominalDatasetStream {
                 log_level: None,
                 opts,
                 targets: StreamTargets::default(),
+                upload_on_close: None,
             },
             runtime_task: None,
             runtime: None,
@@ -193,6 +196,23 @@ impl PyNominalDatasetStream {
         path: PathBuf,
     ) -> PyResult<PyRefMut<'py, Self>> {
         slf.builder.targets.file_fallback = Some(path);
+        Ok(slf)
+    }
+
+    #[pyo3(signature = (delete_after_ingest = false, timeout_secs = 300.0))]
+    #[pyo3(text_signature = "(self, delete_after_ingest=False, timeout_secs=300.0)")]
+    pub fn with_upload_on_close<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        delete_after_ingest: bool,
+        timeout_secs: f64,
+    ) -> PyResult<PyRefMut<'py, Self>> {
+        let timeout = std::time::Duration::try_from_secs_f64(timeout_secs)
+            .map_err(|e| PyValueError::new_err(format!("invalid timeout_secs: {e}")))?;
+        slf.builder.upload_on_close = Some(
+            UploadOnCloseOpts::default()
+                .with_timeout(timeout)
+                .with_delete_after_ingest(delete_after_ingest),
+        );
         Ok(slf)
     }
 
