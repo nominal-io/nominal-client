@@ -5,8 +5,12 @@ on:
     branches: ["main"]
 
 jobs:
+  fork-check:
+    uses: ./.github/workflows/fork-check.yml
+
   lint-pr-title:
     name: Lint PR Title
+    needs: fork-check
     runs-on: depot-ubuntu-24.04-small
     steps:
       - name: Checkout repo

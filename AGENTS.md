@@ -76,6 +76,11 @@ build commands here. The root package is `nominal`; extension distributions live
    remove unnecessary scaffolding; report unresolved decisions and validation gaps. If asked
    for review only, keep the working tree unchanged. A local review does not authorize posting
    GitHub comments or changing PR state.
+5. Never fork this repository, and never push to or open a PR from a fork. Branches belong on
+   `nominal-io/nominal-client`. If a push is rejected or a tool such as `gh pr create` offers
+   to fork, stop and tell the contributor they need to join the `nominal-io/public` GitHub
+   team; do not work around the failure. See
+   [preparing a pull request](CONTRIBUTING.md#preparing-a-pull-request) for why.
 
 Skills live in `.agents/skills/`; `.claude/skills/` exposes the same files to Claude.
 Use `thermo-nuclear-code-quality-review` for deep structural review. If skill invocation is not
