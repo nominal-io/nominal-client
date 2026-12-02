@@ -39,10 +39,10 @@ not optional background. Read only relevant routes; changes can need more than o
 | Task | Required guidance |
 | --- | --- |
 | Write or review Python, imports, dependencies, or performance-sensitive code | [Python quality](.agents/conventions/python.md), affected `pyproject.toml` and callers |
-| Expose or deprecate an API, add a route, or change public behavior, conversion, or failure semantics | [SDK contracts](.agents/conventions/sdk.md), relevant callers and neighboring wrappers |
+| Expose or deprecate an API, compose operations, or change public behavior, results, conversion, or failure semantics | [SDK contracts](.agents/conventions/sdk.md), relevant callers and neighboring wrappers |
 | Add/change nontrivial behavior, fix a regression, or author/review/prune tests | [Test policy](.agents/conventions/testing.md), existing coverage for the affected contract |
-| Change public docstrings, examples, or documentation rendering | [Documentation policy](.agents/conventions/documentation.md), [site setup](docs/AGENTS.md), [renderer configuration](docs/conf.py) |
-| Upgrade `nominal-api` or `nominal-api-protos` | [API upgrade skill](.agents/skills/reviewing-nominal-api-bumps/SKILL.md), plus affected contracts above |
+| Change public docstrings, examples, or documentation rendering | [Documentation policy](.agents/conventions/documentation.md), [site setup](docs/AGENTS.md), [renderer configuration](docs/conf.py), `nominal-docs` skill |
+| Upgrade `nominal-api`, `nominal-api-protos`, or `nominal-compute` | Pin all three to the same published version in one change. Follow the [API upgrade skill](.agents/skills/reviewing-nominal-api-bumps/SKILL.md) and affected contracts above. |
 | Review or simplify structure | [Structural review skill](.agents/skills/thermo-nuclear-code-quality-review/SKILL.md), plus affected contracts above |
 | Change AI instructions, review automation, or shared skills | [Guidance ownership](.agents/conventions/README.md) |
 | Prepare or update a PR | [PR template](.github/pull_request_template.md), [contributor guidance](CONTRIBUTING.md#preparing-a-pull-request) |
@@ -76,11 +76,20 @@ build commands here. The root package is `nominal`; extension distributions live
    remove unnecessary scaffolding; report unresolved decisions and validation gaps. If asked
    for review only, keep the working tree unchanged. A local review does not authorize posting
    GitHub comments or changing PR state.
+5. Never fork this repository, and never push to or open a PR from a fork. Branches belong on
+   `nominal-io/nominal-client`. If a push is rejected or a tool such as `gh pr create` offers
+   to fork, stop and tell the contributor they need to join the `nominal-io/public` GitHub
+   team; do not work around the failure. See
+   [preparing a pull request](CONTRIBUTING.md#preparing-a-pull-request) for why.
 
 Skills live in `.agents/skills/`; `.claude/skills/` exposes the same files to Claude.
-Use `reviewing-nominal-api-bumps` when changing `nominal-api` or `nominal-api-protos`, and
-`thermo-nuclear-code-quality-review` for deep structural review. If skill invocation is not
+Use `thermo-nuclear-code-quality-review` for deep structural review. If skill invocation is not
 available in the current tool, read the relevant `SKILL.md` directly.
+
+Nominal's shared writing rules for docs and docstrings come from the `nominal-docs` skill in
+[nominal-sphinx-theme](https://github.com/nominal-io/nominal-sphinx-theme/tree/main/skills/nominal-docs).
+`.claude/settings.json` enables it as a Claude Code plugin; other tools read its `SKILL.md`
+there. This repository's documentation policy and site setup add the SDK-specific rules.
 
 The CI review job is explicitly static and read-only; its no-execution rule does not apply
 to local implementation work. An explicit review-only/no-execution request still takes

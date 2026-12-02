@@ -17,6 +17,7 @@ from ibis.backends import NoUrl
 from ibis.backends.sql import SQLBackend
 from ibis.backends.sql.compilers.postgres import PostgresCompiler
 from ibis.backends.sql.datatypes import PostgresType
+from ibis.backends.sql.rewrites import FirstValue, LastValue
 from ibis.formats.pandas import PandasData
 from ibis.formats.pyarrow import PyArrowSchema
 from sqlglot.dialects.postgres import Postgres
@@ -123,6 +124,10 @@ class NominalCompiler(PostgresCompiler):
             return item
         return self.f.coalesce(item, default)
 
+    def visit_Round(self, op: ibis_operations.Round, *, arg: Any, digits: Any) -> Any:
+        # The API rounds doubles directly; Postgres's bare DECIMAL cast loses fractional digits.
+        return self.cast(self.f.round(arg, digits), op.dtype)
+
     def _anon_agg(self, name: str, *args: Any, where: Any = None) -> Any:
         func = self.f.anon[name](*args)
         if where is not None:
@@ -149,7 +154,7 @@ class NominalCompiler(PostgresCompiler):
     def _minimize_spec(op: ibis_operations.WindowFunction, spec: Any) -> Any:
         # The API rejects ROW/RANGE frames on RANK/ROW_NUMBER/LAG/LEAD.
         if isinstance(op.func, ibis_operations.Analytic) and not isinstance(
-            op.func, (ibis_operations.First, ibis_operations.Last, ibis_operations.NthValue)
+            op.func, (FirstValue, LastValue, ibis_operations.NthValue)
         ):
             return None
         return spec
@@ -204,6 +209,12 @@ class Backend(SQLBackend, NoUrl):
         self._catalog = response.sql_catalog
 
     def list_tables(self, *, like: str | None = None, database: tuple[str, str] | str | None = None) -> list[str]:
+        """Return the sorted names of the tables in the Nominal SQL catalog.
+
+        Args:
+            like: Regular expression; return only names that contain a match.
+            database: Ignored. The catalog has a single database.
+        """
         return self._filter_with_like(sorted(table.name for table in self._catalog.tables), like)
 
     def get_schema(

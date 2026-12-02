@@ -24,10 +24,12 @@ from typing import (
 from nominal_api import scout_compute_api
 
 from nominal._utils.dataclass_tools import update_dataclass
-from nominal.core._utils.api_types import NominalProperties
+from nominal.protos.compute.v1 import constants_pb2, source_selection_pb2
 from nominal.protos.types import types_pb2
 
 logger = logging.getLogger(__name__)
+
+USER_AGENT_NAME = "nominal-python"
 
 T = TypeVar("T")
 T_co = TypeVar("T_co", covariant=True)
@@ -102,11 +104,6 @@ def label_update(labels: Iterable[str] | None) -> types_pb2.LabelUpdateWrapper |
     return None if labels is None else types_pb2.LabelUpdateWrapper(labels=list(labels))
 
 
-def property_update(properties: NominalProperties | None) -> types_pb2.PropertyUpdateWrapper | None:
-    """Wrap properties for a proto update request: None omits the field, any mapping replaces it."""
-    return None if properties is None else types_pb2.PropertyUpdateWrapper(properties=dict(properties))
-
-
 def construct_user_agent_string() -> str:
     """Constructs a user-agent string with system & Python metadata.
     E.g.: nominal-python/1.0.0b0 (macOS-14.4-arm64-arm-64bit) cpython/3.12.4
@@ -116,17 +113,19 @@ def construct_user_agent_string() -> str:
         p = platform.platform()
         impl = sys.implementation
         py = platform.python_version()
-        return f"nominal-python/{v} ({p}) {impl.name}/{py}"
+        return f"{USER_AGENT_NAME}/{v} ({p}) {impl.name}/{py}"
     except Exception as e:
         # I believe all of the above are cross-platform, but just in-case...
         logger.error("failed to construct user-agent string", exc_info=e)
-        return "nominal-python/unknown"
+        return f"{USER_AGENT_NAME}/unknown"
 
 
 Link: TypeAlias = tuple[str, str]
 
 
 class LinkDict(TypedDict):
+    """A resource link with a URL and an optional display title."""
+
     url: str
     title: NotRequired[str]
 
@@ -156,6 +155,17 @@ def create_api_tags(tags: Mapping[str, str] | None = None) -> dict[str, scout_co
         return {}
 
     return {key: scout_compute_api.StringConstant(literal=value) for key, value in tags.items()}
+
+
+def create_compute_tag_constraints(tags: Mapping[str, str] | None) -> source_selection_pb2.ChannelTagConstraints | None:
+    """Omit empty tag filters; exact-value constraints require at least one entry."""
+    if not tags:
+        return None
+    return source_selection_pb2.ChannelTagConstraints(
+        exact_values=source_selection_pb2.ExactTagValues(
+            values={key: constants_pb2.StringConstant(literal=value) for key, value in tags.items()}
+        )
+    )
 
 
 def build_compute_tag_filter(tags: Mapping[str, str] | None) -> scout_compute_api.TagFilters | None:

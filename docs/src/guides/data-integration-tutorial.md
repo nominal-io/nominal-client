@@ -1,141 +1,109 @@
 ---
 myst:
   html_meta:
-    description: "Learn how to use the python client for automating the most common data"
+    description: "Design an upload script for a fleet: one asset per vehicle, one dataset per data source and one run per test."
 ---
 
-# Data Integration Tutorial for Python
+# Data integration tutorial
 
 {.lead}
-Learn how to use the python client for automating the most common data
+Plan a script that uploads every test's telemetry, MCAP recordings, video and logs for a fleet of vehicles, and marks each test as a run.
+It applies the [asset](/guides/assets.md), [dataset](/guides/datasets/overview.md) and [run](/guides/runs.md) guides to one example.
 
-The [quickstart](/guides/quickstart.md) covered the mechanics of setting up the Nominal Python client and uploading simple datasets.
-This tutorial considers the broader steps in data capture, how those steps correspond to the Nominal data model, and how to automate uploads using Python.
-
-## Working with assets
-
-```{include} /guides/_snippets/explaining-assets.md
+```{include} /guides/_snippets/connect-the-client.md
 ```
 
-## Case study: Electric gliders
+## The example
 
-Consider a hypothetical company producing electric gliders.
-The company has two generations of product, codenamed `shimmer` and `sidewinder`.
-Each glider has a uniquely identifying tail number, `sn-001` through `sn-999`.
+A company flies two models of electric glider, `shimmer` and `sidewinder`, with serial numbers `SN-001` to `SN-999`.
+After each test flight, a glider has:
 
-While operating these gliders, the team generates the following types of data:
+- telemetry as CSV and in a proprietary binary format,
+- an MCAP recording with telemetry and a camera,
+- MP4 video from other cameras, and
+- logs from `journald`.
 
-* a variety of files containing timeseries data, ranging from `.csv` files to proprietary binary file formats;
-* an `.mcap` recording containing timeseries data and camera data;
-* several `.mp4` videos from several cameras; and
-* log files from `systemd` (read using [`journalctl`](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html)).
+The script runs after every flight, so each step finds what already exists rather than creating it again.
 
-A test event is coming up, and flight artifacts must be ingested for analysis in Nominal afterwards.
+## One asset per glider
 
-::::::{container} steps
+Properties that identify the physical glider let the script find its asset every time:
 
-:::{container} step
-
-**Creating an Asset**
-
-```{include} /guides/_snippets/python/creating-an-asset.md
+```python
+asset = client.get_or_create_asset_by_properties(
+    {"platform": "shimmer", "serial_num": "SN-001"},
+    name="Shimmer SN-001",
+)
 ```
-:::
 
-:::::{container} step
+Choose properties your organization already uses, such as a model and tail number.
 
-**Normalizing the data to a Nominal supported format**
+## One dataset per data source
 
-The Nominal platform requires uploaded data to be in one of several supported file formats.
-After the flight, post-process the data to convert any proprietary format to a known format and otherwise normalize the data to be compliant.
+Each data source on the glider gets a dataset under a data scope name that's the same on every glider, such as `flight_data` or `front_camera`.
+{py:meth}`~nominal.core.Asset.get_or_create_dataset` returns the existing dataset after the first flight, so each upload adds to it:
 
-See below for how to set up processing for each data modality in the flight data:
-
-::::{tab-set}
-
-:::{tab-item} Tabular data files
-
-```{include} /guides/_snippets/python/normalizing-tabular-data.md
+```python
+telemetry = asset.get_or_create_dataset("flight_data", prefix_tree_delimiter=".")
+mcap = asset.get_or_create_dataset("mcap_data")
+front_camera = asset.get_or_create_dataset("front_camera")
+logs = asset.get_or_create_dataset("flight_controller_logs")
 ```
-:::
 
-:::{tab-item} Mcap Files
+Matching data scope names let one workbook template or checklist work on every glider.
 
-```{include} /guides/_snippets/python/normalizing-mcap-data.md
+## Convert each format
+
+Convert anything Nominal can't read before uploading it:
+
+- **Tabular data:** write CSV or Parquet with one timestamp column, as in [CSV and Parquet](/guides/datasets/csv.md). Parquet files are smaller and ingest faster.
+  Flatten nested values into dotted column names, such as `gps.lat`, and the `prefix_tree_delimiter` above groups them in the UI.
+  For a proprietary format you upload often, a [file extractor](/guides/extractors/overview.md) can convert it during ingest.
+- **MCAP:** no conversion needed for protobuf, ROS and ROS 2 messages, or H.264 and H.265 video.
+- **Video:** convert to H.264 with [`normalize_video`](/guides/video/video-ingest.md#convert-the-video).
+- **Logs:** export them with `journalctl --output json`, as in [Journal JSON](/guides/datasets/journal-json.md).
+  Programs can log to `journald` with libraries such as [systemd-python](https://pypi.org/project/systemd-python/) for Python, [spdlog](https://github.com/gabime/spdlog) for C++ and [systemd-journal-logger](https://docs.rs/systemd-journal-logger/) for Rust.
+
+Splitting data across many files is fine. Every file uploaded to a dataset adds to the same channels, and new columns add new channels.
+Uploading the same channel and timestamp twice overwrites the earlier value.
+
+## Upload the flight
+
+```python
+from datetime import datetime, timezone
+from pathlib import Path
+
+for path in sorted(Path("flight_042").glob("*.parquet")):
+    telemetry.add_tabular_data(path, timestamp_column="unix_time", timestamp_type="epoch_seconds")
+
+mcap.add_mcap("flight_042/recording.mcap")
+mcap.add_mcap_video("flight_042/recording.mcap", channel="cockpit_cam", topic="video")
+
+front_camera.add_video(
+    "flight_042/front.mp4",
+    channel="front_camera",
+    start=datetime(2026, 9, 10, 14, 38, 19, tzinfo=timezone.utc),
+)
+logs.add_journal_json("flight_042/controller.jsonl")
 ```
-:::
 
-:::{tab-item} Video Files
+To upload many files as one tracked batch, use an [ingest job](/guides/ingest/ingestion-jobs.md) instead.
+For ArduPilot dataflash `.bin` files, use {py:meth}`~nominal.core.Dataset.add_ardupilot_dataflash`.
 
-```{include} /guides/_snippets/python/normalizing-video-data.md
+## One run per flight
+
+An asset collects every flight. A run selects one:
+
+```python
+run = asset.create_run(
+    "Flight 042: unpowered glide",
+    start=datetime(2026, 9, 10, 14, 30, tzinfo=timezone.utc),
+    end=datetime(2026, 9, 10, 15, 30, tzinfo=timezone.utc),
+    properties={"flight": "042"},
+)
 ```
-:::
 
-:::{tab-item} Log Files
+The run's bounds decide what workbooks and checklists on it see.
+If you only know them once the data is read, create the run with `end=None` first and set the bounds later with {py:meth}`~nominal.core.Run.update`.
 
-```{include} /guides/_snippets/python/normalizing-log-data.md
-```
-:::
-::::
-:::::
-
-:::::{container} step
-
-**Uploading data to Nominal**
-
-Once your data has been transformed into a neutral / normalized format, uploading and ingesting the data into Nominal is straightforward.
-
-The first time data is uploaded to an asset, Nominal creates new datasets and video datasources for the asset.
-On subsequent uploads, Nominal appends new files directly to existing datasources (datasets, videos, and so on).
-
-See below for instructions on uploading data to an asset in each case:
-
-:::{tip}
-
-The following examples associate datasources with an asset using a "refname".
-Refnames are a mechanism for performing two common tasks within Nominal:
-
-    * Looking up a datasource on an asset to later edit / append data to, and
-    * Comparing likewise datasources on different assets in multi-asset workflows.
-
-Use a descriptive but terse refname when associating a datasource with an asset.
-For example, if the gliders communicate data over mavlink, a common refname for data associated with that connection is `"mavlink_data"`.
-For camera data and video files, a refname based on the context of the camera works well, such as `"front_center_camera"` or `"night_vision_camera"`.
-:::
-
-::::{tab-set}
-
-:::{tab-item} Tabular data files
-
-```{include} /guides/_snippets/python/uploading-tabular-data.md
-```
-:::
-
-:::{tab-item} Mcap Files
-
-```{include} /guides/_snippets/python/uploading-mcap-data.md
-```
-:::
-
-:::{tab-item} Video Files
-
-```{include} /guides/_snippets/python/uploading-video-data.md
-```
-:::
-
-:::{tab-item} Log Files
-
-```{include} /guides/_snippets/python/uploading-log-data.md
-```
-:::
-::::
-:::::
-
-:::{container} step
-
-**Creating runs in Nominal**
-
-```{include} /guides/_snippets/python/creating-a-run.md
-```
-:::
-::::::
+From here, create [workbooks](/guides/workbooks.md) from templates and run [data reviews](/guides/checklists/data-review.md) on each flight's run.

@@ -8,16 +8,15 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from io import BytesIO, TextIOBase, TextIOWrapper
 from types import MappingProxyType
-from typing import BinaryIO, Protocol, Self, Sequence, overload
+from typing import BinaryIO, Mapping, Protocol, Self, Sequence, overload
 
-from nominal_api import api, ingest_api, scout_catalog, scout_video, scout_video_api, upload_api
+from nominal_api import api, ingest_api, scout_catalog, scout_video, scout_video_api
 from typing_extensions import deprecated
 
 from nominal.core._clientsbunch import HasScoutParams
 from nominal.core._types import PathLike
 from nominal.core._utils.api_tools import HasRid, RefreshableConjureMixin
-from nominal.core._utils.api_types import NominalProperties
-from nominal.core._utils.multipart import path_upload_name, upload_multipart_io
+from nominal.core._utils.multipart import upload_multipart_io
 from nominal.core._utils.networking import HeaderProvider
 from nominal.core.filetype import FileType, FileTypes
 from nominal.core.marking import MarkableMixin
@@ -30,6 +29,7 @@ from nominal.exceptions import (
     NominalVideoTimestampModeError,
 )
 from nominal.protos.authorization.markings.v1 import markings_pb2_grpc
+from nominal.protos.uploads.v1 import uploads_pb2_grpc
 from nominal.ts import IntegralNanosecondsUTC, _SecondsNanos
 
 logger = logging.getLogger(__name__)
@@ -43,7 +43,7 @@ class Video(HasRid, MarkableMixin, RefreshableConjureMixin[scout_video_api.Video
     rid: str
     name: str
     description: str | None
-    properties: NominalProperties
+    properties: Mapping[str, str]
     labels: Sequence[str]
     created_at: IntegralNanosecondsUTC
     is_archived: bool
@@ -54,7 +54,7 @@ class Video(HasRid, MarkableMixin, RefreshableConjureMixin[scout_video_api.Video
         @property
         def video(self) -> scout_video.VideoService: ...
         @property
-        def upload(self) -> upload_api.UploadService: ...
+        def upload(self) -> uploads_pb2_grpc.UploadServiceStub: ...
         @property
         def ingest(self) -> ingest_api.IngestService: ...
         @property
@@ -125,7 +125,7 @@ class Video(HasRid, MarkableMixin, RefreshableConjureMixin[scout_video_api.Video
         *,
         name: str | None = None,
         description: str | None = None,
-        properties: NominalProperties | None = None,
+        properties: Mapping[str, str] | None = None,
         labels: Sequence[str] | None = None,
     ) -> Self:
         """Replace video metadata.
@@ -243,7 +243,7 @@ class Video(HasRid, MarkableMixin, RefreshableConjureMixin[scout_video_api.Video
             if start is not None:
                 return self.add_from_io(
                     video_file,
-                    name=path_upload_name(path, file_type),
+                    name=path.name,
                     start=start,
                     description=description,
                     file_type=file_type,
@@ -252,7 +252,7 @@ class Video(HasRid, MarkableMixin, RefreshableConjureMixin[scout_video_api.Video
             elif frame_timestamps is not None:
                 return self.add_from_io(
                     video_file,
-                    name=path_upload_name(path, file_type),
+                    name=path.name,
                     frame_timestamps=frame_timestamps,
                     description=description,
                     file_type=file_type,
@@ -304,7 +304,7 @@ class Video(HasRid, MarkableMixin, RefreshableConjureMixin[scout_video_api.Video
 
         Args:
             video: File-like object containing video data encoded in H264 or H265.
-            name: Name of the file to use when uploading to S3.
+            name: Upload filename. An existing extension is preserved; otherwise the selected type supplies the default.
             start: Starting timestamp of the video file in absolute UTC time
             frame_timestamps: Per-frame absolute nanosecond timestamps. Most usecases should instead use the 'start'
                 parameter, unless precise per-frame metadata is available and desired.
@@ -328,22 +328,22 @@ class Video(HasRid, MarkableMixin, RefreshableConjureMixin[scout_video_api.Video
 
         workspace_rid = self._clients.resolve_default_workspace_rid()
         timestamp_manifest = _build_video_file_timestamp_manifest(
-            self._clients.auth_header,
             workspace_rid,
             self._clients.upload,
             start,
             frame_timestamps,
             header_provider=self._clients.header_provider,
+            verify=self._clients.trust_store_path,
         )
         file_type = FileType(*file_type)
         s3_path = upload_multipart_io(
-            self._clients.auth_header,
             workspace_rid,
             video,
             name,
             file_type,
             self._clients.upload,
             header_provider=self._clients.header_provider,
+            verify=self._clients.trust_store_path,
         )
         request = ingest_api.IngestRequest(
             ingest_api.IngestOptions(
@@ -405,7 +405,7 @@ class Video(HasRid, MarkableMixin, RefreshableConjureMixin[scout_video_api.Video
         with path.open("rb") as video_file:
             return self.add_mcap_from_io(
                 video_file,
-                name=path_upload_name(path, file_type),
+                name=path.name,
                 topic=topic,
                 description=description,
                 file_type=file_type,
@@ -432,7 +432,7 @@ class Video(HasRid, MarkableMixin, RefreshableConjureMixin[scout_video_api.Video
 
         Args:
             mcap: File-like binary object containing MCAP data to upload.
-            name: Name of the file to create in S3 during upload
+            name: Upload filename. An existing extension is preserved; otherwise the selected type supplies the default.
             topic: Topic pointing to video data within the MCAP file.
             description: Description of the video file.
 
@@ -450,13 +450,13 @@ class Video(HasRid, MarkableMixin, RefreshableConjureMixin[scout_video_api.Video
         file_type = FileType(*file_type)
         workspace_rid = self._clients.resolve_default_workspace_rid()
         s3_path = upload_multipart_io(
-            self._clients.auth_header,
             workspace_rid,
             mcap,
             name,
             file_type,
             self._clients.upload,
             header_provider=self._clients.header_provider,
+            verify=self._clients.trust_store_path,
         )
         request = ingest_api.IngestRequest(
             options=ingest_api.IngestOptions(
@@ -516,11 +516,11 @@ class Video(HasRid, MarkableMixin, RefreshableConjureMixin[scout_video_api.Video
 
 
 def _upload_frame_timestamps(
-    auth_header: str,
     workspace_rid: str | None,
-    upload_client: upload_api.UploadService,
+    upload_client: uploads_pb2_grpc.UploadServiceStub,
     frame_timestamps: Sequence[IntegralNanosecondsUTC],
     header_provider: HeaderProvider | None = None,
+    verify: bool | str | None = None,
 ) -> str:
     """Uploads per-frame video timestamps to S3 and provides a path to the uploaded resource."""
     # Dump timestamp array into an in-memory file-like IO object
@@ -532,24 +532,24 @@ def _upload_frame_timestamps(
 
     logger.debug("Uploading timestamp manifests to s3")
     return upload_multipart_io(
-        auth_header,
         workspace_rid,
         json_io,
         "timestamp_manifest",
         FileTypes.JSON,
         upload_client,
         header_provider=header_provider,
+        verify=verify,
     )
 
 
 def _build_video_file_timestamp_manifest(
-    auth_header: str,
     workspace_rid: str | None,
-    upload_client: upload_api.UploadService,
+    upload_client: uploads_pb2_grpc.UploadServiceStub,
     start: datetime | IntegralNanosecondsUTC | None = None,
     frame_timestamps: Sequence[IntegralNanosecondsUTC] | None = None,
     mcap_topic: str | None = None,
     header_provider: HeaderProvider | None = None,
+    verify: bool | str | None = None,
 ) -> scout_video_api.VideoFileTimestampManifest:
     """Build a timestamp manifest for video ingest.
 
@@ -565,7 +565,7 @@ def _build_video_file_timestamp_manifest(
         )
     elif frame_timestamps is not None:
         manifest_s3_path = _upload_frame_timestamps(
-            auth_header, workspace_rid, upload_client, frame_timestamps, header_provider=header_provider
+            workspace_rid, upload_client, frame_timestamps, header_provider=header_provider, verify=verify
         )
         return scout_video_api.VideoFileTimestampManifest(s3path=manifest_s3_path)
     elif start is not None:
@@ -594,7 +594,7 @@ def _create_video(
     *,
     description: str | None = None,
     labels: Sequence[str] = (),
-    properties: NominalProperties | None = None,
+    properties: Mapping[str, str] | None = None,
     workspace_rid: str | None = None,
     marking_rids: Sequence[str] | None = None,
 ) -> scout_video_api.Video:

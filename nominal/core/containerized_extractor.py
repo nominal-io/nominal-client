@@ -10,22 +10,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Protocol, Self, Sequence
-
-from nominal_api import upload_api
+from typing import Iterable, Mapping, Protocol, Self, Sequence
 
 from nominal import ts
 from nominal.core._utils.api_tools import (
     HasRid,
     RefreshableGrpcMixin,
     label_update,
-    property_update,
     rid_from_instance_or_string,
 )
-from nominal.core._utils.api_types import NominalProperties
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core._utils.multipart import upload_multipart_file
 from nominal.core._utils.pagination_tools import search_containerized_extractors_paginated
+from nominal.core._utils.properties import property_update
 from nominal.core.container_image import (
     REGISTERABLE_OUTPUT_FORMATS,
     ContainerImage,
@@ -41,6 +38,7 @@ from nominal.core.container_image import (
 from nominal.exceptions import NominalContainerImageError
 from nominal.protos.ingest.v2 import containerized_extractor_pb2, containerized_extractor_pb2_grpc
 from nominal.protos.registry.v2 import registry_pb2
+from nominal.protos.uploads.v1 import uploads_pb2_grpc
 from nominal.ts import IntegralNanosecondsUTC
 
 
@@ -55,7 +53,7 @@ class ContainerizedExtractor(HasRid, RefreshableGrpcMixin[containerized_extracto
     active_image: ContainerImage | None
     created_at: IntegralNanosecondsUTC
     labels: Sequence[str]
-    properties: NominalProperties
+    properties: Mapping[str, str]
     _workspace_rid: str = field(repr=False)
     _clients: _Clients = field(repr=False)
 
@@ -63,7 +61,7 @@ class ContainerizedExtractor(HasRid, RefreshableGrpcMixin[containerized_extracto
         @property
         def containerized_extractor(self) -> containerized_extractor_pb2_grpc.ContainerizedExtractorServiceStub: ...
         @property
-        def upload(self) -> upload_api.UploadService: ...
+        def upload(self) -> uploads_pb2_grpc.UploadServiceStub: ...
 
     def _get_latest_api(self) -> containerized_extractor_pb2.ContainerizedExtractor:
         with translate_grpc_errors():
@@ -81,7 +79,7 @@ class ContainerizedExtractor(HasRid, RefreshableGrpcMixin[containerized_extracto
         is_archived: bool | None = None,
         active_container_image: ContainerImage | str | None = None,
         labels: Iterable[str] | None = None,
-        properties: NominalProperties | None = None,
+        properties: Mapping[str, str] | None = None,
     ) -> Self:
         """Update the extractor in-place.
 
@@ -245,11 +243,11 @@ class ContainerizedExtractor(HasRid, RefreshableGrpcMixin[containerized_extracto
             resources=resources._to_proto(),
         )
         request.object_path = upload_multipart_file(
-            self._clients.auth_header,
             self._workspace_rid,
             Path(tarball),
             self._clients.upload,
             header_provider=self._clients.header_provider,
+            verify=self._clients.trust_store_path,
         )
         with translate_grpc_errors():
             response = self._clients.registry.CreateImage(request)
@@ -303,7 +301,7 @@ def _create_containerized_extractor(
     *,
     description: str | None,
     labels: Sequence[str] | None,
-    properties: NominalProperties | None,
+    properties: Mapping[str, str] | None,
 ) -> ContainerizedExtractor:
     request = containerized_extractor_pb2.CreateContainerizedExtractorRequest(
         workspace_rid=clients.resolve_default_workspace_rid(),
@@ -333,7 +331,7 @@ def _iter_search_containerized_extractors(
     include_archived: bool,
     file_extension: str | None,
     labels: Sequence[str] | None,
-    properties: NominalProperties | None,
+    properties: Mapping[str, str] | None,
     workspace_rid: str | None,
 ) -> Iterable[ContainerizedExtractor]:
     ws = clients.resolve_workspace(workspace_rid).rid
@@ -355,7 +353,7 @@ def _search_containerized_extractors(
     include_archived: bool,
     file_extension: str | None,
     labels: Sequence[str] | None,
-    properties: NominalProperties | None,
+    properties: Mapping[str, str] | None,
     workspace_rid: str | None,
 ) -> Sequence[ContainerizedExtractor]:
     return list(

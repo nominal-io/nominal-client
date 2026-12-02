@@ -1,186 +1,102 @@
 ---
 myst:
   html_meta:
-    description: "Overview and recipes for working with Nominal datasets and streaming"
+    description: "Stream values to a dataset as they're produced, tune batching, and filter streamed data by tags."
 ---
 
 # Stream data
 
 {.lead}
-Overview and recipes for working with Nominal datasets and streaming
+A write stream sends values to a dataset as your program produces them, batching them in the background.
+Use it for live telemetry. For files, see [Datasets](/guides/datasets/overview.md).
 
-```{include} /guides/_snippets/install-warning.md
+For log messages, see [Stream logs](/guides/streaming/logs.md).
+
+```{include} /guides/_snippets/connect-the-client.md
 ```
 
-This guide covers additional patterns for streaming channel data to Nominal. For an end-to-end walkthrough, see the [Python Quickstart](/guides/quickstart.md#stream-data-to-nominal).
+## Stream values
 
-:::{tip}
-
-Streaming is the likeliest place for a channel to be assigned the wrong data type.
-[Pre-register the channel](/guides/datasets/channels.md) to pin it first.
-
-If the link drops mid-test, [Avro stream files](/guides/datasets/avro-streams.md) carry
-the same record shape as this API, so a local backup uploads afterwards without reshaping.
-:::
-
-```{video} /guides/images/b5/stream-gif.mp4
-:loop:
-:alt: Streaming data to Nominal from a Python client
-```
-
-## Create a dataset with additional metadata
+{py:meth}`~nominal.core.Dataset.get_write_stream` returns a stream. Leaving the `with` block sends what's left and closes it.
 
 ```python
-from nominal.core import NominalClient
+import time
+from datetime import datetime, timezone
 
-client = NominalClient.from_profile("default")
+from nominal.core import ChannelDataType
 
-# Create a dataset with labels, properties, and prefix tree delimiter
-dataset = client.create_dataset(
-    name="Sensor Data Collection",
-    description="Real-time sensor data from multiple devices",
-    labels=["sensors", "real-time", "production"],
-    properties={
-        "environment": "production",
-        "data_type": "telemetry",
-        "owner": "engineering-team"
-    },
-    prefix_tree_delimiter="."  # For hierarchical channel organization
-)
+dataset = client.create_dataset("Motor test telemetry", prefix_tree_delimiter=".")
+dataset.add_channel("motor.temperature", ChannelDataType.DOUBLE, unit="K")
+dataset.add_channel("motor.mode", ChannelDataType.STRING)
 
-dataset_rid = dataset.rid
-print(f"Dataset RID: {dataset_rid}")
-print(f"Dataset name: {dataset.name}")
-print(f"Dataset labels: {dataset.labels}")
-print(f"Dataset properties: {dataset.properties}")
-```
-
-## Stream multi-channel data to the dataset
-
-The stream allows for streaming multiple channels, with different intervals simultaneously.
-```python
-
-import random
-from datetime import datetime, timedelta
-from time import sleep
-
-from nominal.core import NominalClient
-
-client = NominalClient.from_profile("default")
-dataset = client.get_dataset("<DATASET_RID>")
-
-with dataset.get_write_stream(max_wait=timedelta(seconds=2)) as stream:
-    for i in range(1000):
-        now = datetime.now()
-        value1 = random.random()
-        msg = f"Sending data at {now}: channel1={value1}"
-
-        stream.enqueue(channel_name="my_channel_name", timestamp=now, value=value1)
-        if int(now.timestamp()) % 2 == 0:
-            value2 = random.random()
-            msg += f", channel2={value2}"
-            stream.enqueue(channel_name="my_channel_name_2", timestamp=now, value=value2)
-        print(msg)
-        sleep(0.1)
-```
-
-After executing the code above, refresh your workbook in the browser. In the "Channel Search" section, you should now see "my_channel_name_2". Drag and drop it into the "Time Series Chart" and click the play button at the top middle of the page to view the data.
-
-## Write string data
-
-In addition to numeric time series, Nominal supports storing string values in channels. This feature can be especially useful for logging discrete states, operational modes, or textual annotations that accompany numeric telemetry.
-
-To write string data, you follow the same steps as for numeric data; the only difference is that the value you enqueue is a string. For example, you might log a series of system "modes" or "states" over time:
-```python
-from datetime import datetime
-from time import sleep
-
-from nominal.core import NominalClient
-
-client = NominalClient.from_profile("default")
-dataset = client.get_dataset("<DATASET_RID>")
-
+start = datetime.now(timezone.utc)
 with dataset.get_write_stream() as stream:
-    # We'll cycle through three mode states repeatedly
-    for value in ["mode A", "mode B", "mode C"] * 10:
-        now = datetime.now()
-        print(f"Sending data point at {now}: {value}")
-        stream.enqueue(channel_name="my_string_channel_name", timestamp=now, value=value)
-        sleep(3)
+    for i in range(50):
+        now = datetime.now(timezone.utc)
+        for motor, baseline in [("left", 295.0), ("right", 297.0)]:
+            stream.enqueue("motor.temperature", now, baseline + 0.1 * i, tags={"motor_id": motor})
+            stream.enqueue("motor.mode", now, "idle" if i < 10 else "running", tags={"motor_id": motor})
+        time.sleep(0.2)
+end = datetime.now(timezone.utc)
 ```
 
-![Write string to stream](/guides/images/b4/write_stream_string_lfoixj.png)
+Registering channels first sets their types. See [Channels and data types](/guides/datasets/channels.md).
+Timestamps can be timezone-aware datetimes, ISO 8601 strings or epoch nanoseconds.
+Use the time each value was measured, not the time you enqueue it.
+
+To write several channels at one timestamp, use `enqueue_from_dict`.
+To write many points of one channel, use `enqueue_batch`.
+Arrays and structs have `enqueue_float_array`, `enqueue_string_array` and `enqueue_struct`.
+
+## Batching and delivery
+
+The stream sends a batch when it reaches `batch_size` points, 250,000 by default, or after `max_wait`, 0.25 seconds by default.
+Smaller values lower latency. Larger values lower request overhead.
+
+`enqueue` doesn't confirm delivery, and there's no file to poll.
+The two implementations report failures differently:
+
+- **Rust**, the default where `nominal-streaming` is installed, can save failed batches to an `.avro` file with `file_fallback` for [later upload](/guides/datasets/avro-streams.md).
+  It also supports `num_workers` and `track_metrics`.
+- **Python** logs failed uploads and doesn't raise them when the stream closes.
+
+Choose one with `implementation="rust"` or `implementation="python"`.
+After streaming, check that the channels cover the expected time range.
 
 ## Add tags to filter data in a run or asset
 
-### When to use tags
-
-Tags help you filter time series data when multiple sources write to the same dataset. Use tags for **low-cardinality identifiers** like:
-- Asset or component IDs (`satellite_id`, `motor_id`)
-- Test or simulation IDs (`sim_id`, `test_run_id`)
-- Environment or configuration (`environment: sim`, `position: left`)
-
-```{include} /guides/_snippets/tag-anti-patterns-warning.md
-```
-
-For more guidance on organizing your data model, see [Organizing your test data](https://docs.nominal.io/core/documentation/guides/organizing-test-data).
-
-When multiple assets write data to the same dataset, you can use tags to filter data within runs or assets. Tags are specified when adding the dataset to a run or asset.
-
-### Filter data with tags in a run
-
-When creating a run, specify the tags to filter the data on:
+Tags tell apart points in the same channel, such as the two motors above.
+A [run](/guides/runs.md) or [asset](/guides/assets.md) can select one tag value with `series_tags`:
 
 ```python
-from datetime import datetime
-
-from nominal.core import NominalClient
-
-client = NominalClient.from_profile("default")
-dataset = client.get_dataset("<DATASET_RID>")
-now = datetime.now()
-
-run = client.create_run(name="my_run_name", start=now, end=None)
-run.add_dataset(
-    "satellite",
-    dataset,
-    series_tags={"satellite_id": "xc01"}
-)
+asset = client.get_or_create_asset_by_properties({"serial": "<serial number>"}, name="Left motor")
+asset.add_dataset("motor", dataset, series_tags={"motor_id": "left"})
+run = asset.create_run("Left motor test", start=start, end=end)
 ```
 
-### Log data with tags
+Use tags for a small set of values, such as component, vehicle or test configuration.
+Don't tag with values that change every point, such as a counter or a UUID per sample, because each tag combination adds query work.
 
-Log data to the dataset using the specified tags:
+## View streamed data
+
+Open the dataset's asset or run in a workbook and click **Go Live** to follow new points.
+For a full walkthrough, see the [upload and stream tutorial](/guides/longstart.md#stream-data-to-the-asset).
+
+```{video} /guides/images/b5/stream-gif.mp4
+:loop:
+:alt: Streamed data in a Nominal workbook
+```
+
+## Migrate from connections
+
+`Connection` and `StreamingConnection` were removed. Stream to a dataset instead:
 
 ```python
-from datetime import datetime, timedelta
-
-from nominal.core import NominalClient
-
-client = NominalClient.from_profile("default")
 dataset = client.get_dataset("<DATASET_RID>")
-
-with dataset.get_write_stream(max_wait=timedelta(seconds=2)) as stream:
-    stream.enqueue(
-        channel_name="temperature",
-        timestamp=datetime.now(),
-        value=0.1,
-        tags={"satellite_id": "xc01"}
-    )
-    stream.enqueue(
-        channel_name="temperature",
-        timestamp=datetime.now(),
-        value=0.2,
-        tags={"satellite_id": "xc02"}
-    )
+with dataset.get_write_stream() as stream:
+    stream.enqueue("temperature", "2026-01-01T00:00:00Z", 42.0)
 ```
 
-When viewing the data in a workbook for the run, you will see that the temperature channel only has the value 0.1. The value 0.2 will be in a run that has `series_tags={"satellite_id": "xc02"}`.
-
----
-
-## Stream data using deprecated connections
-
-The connection workflow is deprecated. Nominal recommends using datasets for new implementations.
-
-To learn more how to stream data using connections, see the [Using connections](/guides/streaming/using-connections.md) guide.
+Get a migrated connection's dataset RID from Nominal. A connection RID passed to `get_dataset` doesn't resolve.
+External datasets read from their provider and don't accept streamed writes.
+`nominal.experimental.stream_v2.create_write_stream()` now takes a `Dataset` as its first argument.

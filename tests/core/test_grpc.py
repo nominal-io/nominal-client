@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import json
+import socket
+import threading
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock
 
 import grpc
@@ -25,6 +29,7 @@ from nominal.exceptions import (
     NominalAuthenticationError,
     NominalConfigError,
     NominalError,
+    NominalFailedPreconditionError,
     NominalInvalidArgumentError,
     NominalNotFoundError,
     NominalPermissionDeniedError,
@@ -97,8 +102,8 @@ def test_root_certificates_on_linux_union_the_default_cafile(tmp_path, monkeypat
     assert b"SYSTEM-CA" in result
 
 
-def test_service_config_json_applies_conjure_retry_to_every_method() -> None:
-    """The retry service-config applies conjure-derived retry uniformly to all methods on the channel."""
+def test_service_config_json_preserves_default_conjure_retry() -> None:
+    """The default retry policy stays unchanged for methods without a specific override."""
     config = json.loads(_service_config_json(_config()))["methodConfig"][0]
     assert config["name"] == [{}]  # every method
     policy = config["retryPolicy"]
@@ -113,6 +118,24 @@ def test_auth_interceptor_injects_the_bearer_authorization_header() -> None:
     continuation = MagicMock()
     _AuthMetadataInterceptor("Bearer tok", None).intercept_unary_unary(continuation, _details(), object())
     assert ("authorization", "Bearer tok") in continuation.call_args.args[0].metadata
+
+
+def test_auth_interceptor_sends_the_ai_agent_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every call carries the detected AI agent, or "none"."""
+    for value, expected in [("codex", "codex"), ("0", "none")]:
+        monkeypatch.setenv("AI_AGENT", value)
+        continuation = MagicMock()
+        _AuthMetadataInterceptor("Bearer tok", None).intercept_unary_unary(continuation, _details(), object())
+        assert dict(continuation.call_args.args[0].metadata)["x-nominal-ai-agent"] == expected
+
+
+def test_auth_interceptor_lets_a_header_provider_set_the_ai_agent_header() -> None:
+    """A HeaderProvider value for the AI agent header wins instead of conflicting."""
+    provider = StaticHeaderProvider({"X-Nominal-AI-Agent": "custom"})
+    continuation = MagicMock()
+    _AuthMetadataInterceptor("Bearer tok", provider).intercept_unary_unary(continuation, _details(), object())
+    metadata = continuation.call_args.args[0].metadata
+    assert [v for k, v in metadata if k == "x-nominal-ai-agent"] == ["custom"]
 
 
 def test_auth_interceptor_lowercases_header_provider_keys() -> None:
@@ -186,8 +209,74 @@ def test_create_grpc_channel_wires_credentials_options_and_interceptors(monkeypa
     assert "retryPolicy" in options["grpc.service_config"]
     assert options["grpc.max_send_message_length"] == 2**31 - 1
     assert options["grpc.max_receive_message_length"] == 2**31 - 1
+    assert options["grpc.client_idle_timeout_ms"] == 60_000
     assert intercept_channel.call_args.args[0] == "raw-channel"
     assert len(intercept_channel.call_args.args[1:]) == 2
+
+
+@pytest.fixture
+def relayed_server() -> Iterator[tuple[str, list[threading.Event]]]:
+    """Run a local plaintext gRPC server behind a relay, with one event per relayed connection.
+
+    Setting a connection's event makes the relay swallow its bytes without closing it, as a dead network path would.
+    """
+    silenced: list[threading.Event] = []
+    sockets = [socket.create_server(("127.0.0.1", 0))]
+
+    def forward(source: socket.socket, sink: socket.socket, silent: threading.Event) -> None:
+        try:
+            while data := source.recv(65536):
+                if not silent.is_set():
+                    sink.sendall(data)
+        except OSError:
+            pass  # the fixture closed the sockets
+
+    def relay(server_port: int) -> None:
+        while True:
+            try:
+                client, _ = sockets[0].accept()
+            except OSError:
+                return
+            server_side = socket.create_connection(("127.0.0.1", server_port))
+            sockets.extend([client, server_side])
+            silenced.append(threading.Event())
+            for source, sink in ((client, server_side), (server_side, client)):
+                threading.Thread(target=forward, args=(source, sink, silenced[-1]), daemon=True).start()
+
+    handler = grpc.unary_unary_rpc_method_handler(lambda request, context: b"ok")
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        server = grpc.server(executor)
+        server.add_generic_rpc_handlers([grpc.method_handlers_generic_handler("test.Service", {"Method": handler})])
+        threading.Thread(target=relay, args=(server.add_insecure_port("127.0.0.1:0"),), daemon=True).start()
+        server.start()
+        try:
+            yield f"http://127.0.0.1:{sockets[0].getsockname()[1]}/api", silenced
+        finally:
+            for sock in sockets:
+                sock.close()
+            server.stop(0).wait()
+
+
+def test_idle_channel_reconnects_instead_of_reusing_a_connection_that_died(monkeypatch, relayed_server) -> None:
+    """A channel that sat idle drops its connection, so the next call does not go out on one that died meanwhile."""
+    base_url, silenced = relayed_server
+    monkeypatch.setattr(grpc_tools, "_CLIENT_IDLE_TIMEOUT_MS", 1000)  # the shortest timeout gRPC accepts
+    channel = create_grpc_channel(
+        api_base_url=base_url,
+        service_config=_config(),
+        user_agent="test-agent",
+        auth_header="Bearer tok",
+        header_provider=None,
+    )
+    call = channel.unary_unary("/test.Service/Method")
+    went_idle = threading.Event()
+    with channel:
+        assert call(b"") == b"ok"
+        channel.subscribe(lambda state: went_idle.set() if state is grpc.ChannelConnectivity.IDLE else None)
+        assert went_idle.wait(timeout=10)
+        silenced[0].set()
+        assert call(b"", timeout=10) == b"ok"
+    assert len(silenced) == 2
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "127.12.34.56", "[::1]"])
@@ -270,6 +359,7 @@ def test_http_grpc_channel_rejects_nonliteral_or_remote_hosts_before_channel_cre
         (grpc.StatusCode.NOT_FOUND, NominalNotFoundError),
         (grpc.StatusCode.ALREADY_EXISTS, NominalAlreadyExistsError),
         (grpc.StatusCode.INVALID_ARGUMENT, NominalInvalidArgumentError),
+        (grpc.StatusCode.FAILED_PRECONDITION, NominalFailedPreconditionError),
     ],
 )
 def test_translate_grpc_errors_maps_known_status_codes(code, expected, fake_rpc_error) -> None:

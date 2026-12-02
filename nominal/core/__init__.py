@@ -1,4 +1,5 @@
 from nominal.core._checklist_types import Priority
+from nominal.core._display import DisplayOptions, get_display_options, set_display_options
 from nominal.core._event_types import EventType, SearchEventOriginType
 from nominal.core._stream.write_stream import DataStream, LogStream, WriteStream
 from nominal.core._utils.api_tools import LinkDict
@@ -6,13 +7,24 @@ from nominal.core._utils.api_types import NominalProperties
 from nominal.core._utils.networking import HeaderProvider
 from nominal.core._utils.query_tools import ArchiveStatusFilter
 from nominal.core.asset import Asset
+from nominal.core.asset_type import (
+    AssetType,
+    AssetTypeProperty,
+    AssetTypePropertyValueType,
+    SeriesType,
+)
 from nominal.core.attachment import Attachment
 from nominal.core.bounds import Bounds
-from nominal.core.channel import Channel, ChannelDataType, filter_channels_with_data
+from nominal.core.channel import (
+    BatchAddChannelsResult,
+    Channel,
+    ChannelDataType,
+    CreateChannelRequest,
+    filter_channels_with_data,
+)
 from nominal.core.checklist import Checklist
 from nominal.core.client import NominalClient, WorkspaceSearchType
 from nominal.core.comment import Comment
-from nominal.core.connection import Connection
 from nominal.core.container_image import (
     ContainerImage,
     ContainerImageStatus,
@@ -27,7 +39,6 @@ from nominal.core.containerized_extractor import ContainerizedExtractor
 from nominal.core.data_review import CheckViolation, DataReview, DataReviewBuilder
 from nominal.core.dataset import Dataset
 from nominal.core.dataset_file import DatasetFile, IngestWaitType, as_files_ingested, wait_for_files_to_ingest
-from nominal.core.datasource import DataSource
 from nominal.core.elements import Symbol, SymbolKind
 from nominal.core.event import Event, EventDisposition
 from nominal.core.filetype import FileType, FileTypes
@@ -49,8 +60,23 @@ from nominal.core.integration import (
 )
 from nominal.core.log import LogPoint
 from nominal.core.marking import Marking
+from nominal.core.retention import (
+    KeepForever,
+    KeepUntilExpiry,
+    RetentionExemption,
+    RetentionPolicy,
+    UnknownRetentionPolicy,
+)
 from nominal.core.run import Run
 from nominal.core.secret import Secret
+from nominal.core.streaming_checklist import (
+    StreamingChecklistConfiguration,
+    StreamingChecklistState,
+    StreamingChecklistStatus,
+    StreamingCheckState,
+    StreamingCheckStatus,
+    StreamingNotificationConfig,
+)
 from nominal.core.unit import Unit, UnitLike
 from nominal.core.user import User
 from nominal.core.video import Video
@@ -64,14 +90,18 @@ __all__ = [
     "ArchiveStatusFilter",
     "as_files_ingested",
     "Asset",
+    "AssetType",
+    "AssetTypeProperty",
+    "AssetTypePropertyValueType",
     "Attachment",
     "Bounds",
+    "BatchAddChannelsResult",
     "Channel",
     "ChannelDataType",
+    "CreateChannelRequest",
     "filter_channels_with_data",
     "Checklist",
     "CheckViolation",
-    "Connection",
     "ContainerImage",
     "ContainerImageStatus",
     "ContainerizedExtractor",
@@ -80,7 +110,7 @@ __all__ = [
     "DataReviewBuilder",
     "Dataset",
     "DatasetFile",
-    "DataSource",
+    "DisplayOptions",
     "DataStream",
     "Event",
     "EventDisposition",
@@ -91,6 +121,7 @@ __all__ = [
     "FileOutputFormat",
     "FileType",
     "FileTypes",
+    "get_display_options",
     "HeaderProvider",
     "IngestionJob",
     "IngestionJobStatus",
@@ -98,6 +129,8 @@ __all__ = [
     "IngestWaitType",
     "Integration",
     "IntegrationDetails",
+    "KeepForever",
+    "KeepUntilExpiry",
     "LinkDict",
     "LogPoint",
     "LogStream",
@@ -109,12 +142,22 @@ __all__ = [
     "OpsgenieRegion",
     "PagerDutyIntegrationDetails",
     "Priority",
+    "RetentionExemption",
+    "RetentionPolicy",
     "Run",
     "SearchEventOriginType",
     "Secret",
     "SecureWebhookIntegrationDetails",
+    "SeriesType",
+    "set_display_options",
     "SlackInstanceType",
     "SlackWebhookIntegrationDetails",
+    "StreamingChecklistConfiguration",
+    "StreamingChecklistState",
+    "StreamingChecklistStatus",
+    "StreamingCheckState",
+    "StreamingCheckStatus",
+    "StreamingNotificationConfig",
     "Symbol",
     "SymbolKind",
     "TeamsIntegrationDetails",
@@ -122,6 +165,7 @@ __all__ = [
     "Unit",
     "UnitLike",
     "UnknownIntegrationDetails",
+    "UnknownRetentionPolicy",
     "User",
     "Video",
     "VideoDatasetFile",

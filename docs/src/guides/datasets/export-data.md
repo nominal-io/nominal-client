@@ -1,106 +1,90 @@
 ---
 myst:
   html_meta:
-    description: "Export time-series data from Nominal to Polars DataFrames and Parquet files using the Python SDK"
+    description: "Read channel data into DataFrames, export it in batches to CSV or Parquet, or download stored files."
 ---
 
 # Export data
 
 {.lead}
-Export time-series data from Nominal to Polars DataFrames and Parquet files using the Python SDK
+Read channel data into a DataFrame, export long time ranges in batches, or download the files a dataset was built from.
 
-```{include} /guides/_snippets/install-warning.md
+To download data from the terminal instead, see [Download data](/guides/cli/downloading-data.md).
+
+```{include} /guides/_snippets/connect-the-client.md
 ```
 
-:::{warning}
+## Read a dataset into pandas
 
-The `PolarsExportHandler` is experimental. If you encounter bugs or unexpected behavior, report them to the Nominal team.
-:::
-
-This guide shows how to programmatically export data from Nominal using the Python SDK. If you prefer an interactive CLI-based workflow, see [Download data](/guides/cli/downloading-data.md).
-
-## Download dataset files
-
-If your dataset contains uploaded files (CSV, Parquet, HDF5, etc.), you can download those files directly using `dataset.list_files()` and `file.download()`. The following example collects all datasets attached to a run and downloads their files within the run's time bounds:
-
-```{literalinclude} /guides/_snippets/code/data_retrieval/export_data_download.py
-:language: python
-```
-
-Each `DatasetFile` is downloaded in its ingested format to the specified directory.
-
-## Export data from runs
-
-Use `PolarsExportHandler` to export {abbr}`channel (A named signal for a series of measurements or computed values (example: voltage, pressure, system state).)` data from runs as [Polars](https://pola.rs/) DataFrames. Install the additional dependency first:
-
-```bash
-pip install polars
-```
-
-The following example searches for runs by label, collects channels across all datasets on each run using `run.list_datasets()`, and exports each run's data to CSV files:
-
-```{literalinclude} /guides/_snippets/code/data_retrieval/export_data_1.py
-:language: python
-```
-
-:::{note}
-
-The `start` and `end` parameters accept `run.start` and `run.end` directly, but if you specify your own time range, you must provide the time as epoch nanoseconds in integer form. You can convert a `datetime` to epoch nanoseconds using `int(dt.timestamp() * 1e9)`:
+{py:func}`~nominal.thirdparty.pandas.datasource_to_dataframe` returns a DataFrame indexed by timestamp, with one column per channel:
 
 ```python
-from datetime import datetime, timedelta, timezone
+from nominal.thirdparty.pandas import datasource_to_dataframe
 
-start = datetime(2026, 3, 23, 23, 50, 27, tzinfo=timezone.utc)
-end   = datetime(2026, 3, 23, 23, 58, 31, tzinfo=timezone.utc)
-
-for idx, df in enumerate(
-    exporter.export(
-        channels,
-        start=int(start.timestamp() * 1e9),
-        end=int(end.timestamp() * 1e9),
-        batch_duration=timedelta(seconds=600),
-    )
-):
-    ...
+dataset = client.get_dataset("<DATASET_RID>")
+df = datasource_to_dataframe(dataset, channel_exact_match=["temperature"], start="2026-09-10T14:38:00Z")
 ```
-:::
 
-Use `batch_duration` to control how much data each batch covers. The exporter may yield `pl.Series` in some cases, so the snippet converts them to DataFrames before writing.
+Leave out the filters to read every channel. `start` and `end` also take datetimes and epoch nanoseconds.
+For charts of long recordings, read fewer points with [Decimate data](/guides/datasets/decimating-data.md).
 
-:::{tip}
+## Export in batches
 
-Use `dataset.search_channels(exact_match=["keyword"])` to find channels by name. To combine results from multiple keyword searches, call `search_channels` multiple times and concatenate the results.
-:::
+{py:class}`~nominal.thirdparty.polars.polars_export_handler.PolarsExportHandler` yields Polars DataFrames one time window at a time, so long exports don't need to fit in memory.
+This example writes a run's `temperature` and `speed` channels to Parquet:
 
-The `export()` method yields DataFrames in batches. With `join_batches=True`, each yielded DataFrame contains all requested channels joined on a shared timestamp column.
+```python
+import time
+from datetime import timedelta
+from pathlib import Path
 
-Timestamps where a channel has no data are filled with `NaN`.
+from nominal.thirdparty.polars.polars_export_handler import PolarsExportHandler
 
-With `join_batches=False`, each yielded DataFrame contains a subset of channels for that batch of time. This can be faster for large channel counts.
+run = client.get_run("<RUN_RID>")
+dataset = run.get_dataset("telemetry")
+channels = [dataset.get_channel("temperature"), dataset.get_channel("speed")]
+end = run.end or time.time_ns()  # a run that's still going has no end
 
-:::{note}
+out = Path("exports") / run.rid
+out.mkdir(parents=True, exist_ok=True)
+for i, df in enumerate(
+    PolarsExportHandler(client).export(channels, start=run.start, end=end, batch_duration=timedelta(minutes=10))
+):
+    df.write_parquet(out / f"batch_{i:04d}.parquet")  # or df.write_csv(...)
+```
 
-You can also write to binary Parquet with `df.write_parquet(path)` for better compression and faster read times on large datasets.
-:::
+`start` and `end` are integer epoch nanoseconds.
+For data on the run's asset, get the dataset with {py:meth}`~nominal.core.Asset.get_dataset` instead, as in [Runs](/guides/runs.md#create-a-run-from-datasets).
 
-:::{note}
+Some behavior to check before you rely on an export:
 
-CSV output may include quotes around column names and string (enum) values. Ensure your CSV parser is configured to handle quoted fields.
-:::
+- The handler is experimental. It exports `DOUBLE`, `INT` and `STRING` channels, and skips other types with a warning.
+- A batch that fails to download is logged and skipped, so check the logs and the row coverage.
+- Output timestamps are `Float64`, which can't tell apart every nanosecond at current epoch values.
+- Batches outer-join channels on timestamp by default, so missing values are nulls. Pass `join_batches=False` for one frame per channel group.
 
 ## Filter by tags
 
-If your dataset was ingested using data scopes with tags (e.g. `ingest_uuid`), pass the same tags when exporting to select the correct data:
+A run or asset can select part of a dataset by [tags](/guides/streaming/overview.md#add-tags-to-filter-data-in-a-run-or-asset).
+Exports don't apply that selection automatically, so pass the same tags:
 
-```{literalinclude} /guides/_snippets/code/data_retrieval/export_data_2.py
-:language: python
+```python
+for df in PolarsExportHandler(client).export(channels, start=run.start, end=end, tags={"test_id": "flight-042"}):
+    print(df.head())
 ```
 
-You can find the tags for a dataset's data scope on the asset detail page in the Nominal UI, or by inspecting the data source programmatically.
+## Download stored files
 
-## See also
+{py:meth}`~nominal.core.Dataset.search_files` finds the files whose time range overlaps an interval, and {py:meth}`~nominal.core.DatasetFile.download` saves each whole file:
 
-- [Download data (CLI)](/guides/cli/downloading-data.md): interactive CLI wizard for downloading data to disk
-- [Decimate data](/guides/datasets/decimating-data.md): retrieve decimated data points for visualization
-- [Datasets overview](/guides/datasets/overview.md): create, upload, and manage datasets
-- [SQL interface](https://docs.nominal.io/developers/sql/overview): query data with `SELECT` statements and export a result set as CSV
+```python
+for file in dataset.search_files(start=run.start, end=run.end):
+    out = Path("downloads") / file.id  # one folder per file, as names can repeat
+    out.mkdir(parents=True, exist_ok=True)
+    file.download(out)
+```
+
+Downloads include samples outside the interval.
+For the inputs an [extractor](/guides/extractors/overview.md) processed, use {py:meth}`~nominal.core.DatasetFile.download_original_files`.
+
+To query data with SQL, see the [SQL interface](https://docs.nominal.io/developers/sql/overview).

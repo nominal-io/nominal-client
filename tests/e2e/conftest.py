@@ -4,6 +4,9 @@ Connection setup
 ----------------
 The `client` fixture builds a NominalClient from either a named profile
 (``--profile``) or a raw token+URL pair (``--auth-token`` / ``--base-url``).
+With ``--temporary-api-key``, each session client uses a one-day key revoked during
+teardown. Under xdist this is one key per worker; migration source and destination
+clients have separate keys. Expiry bounds their lifetime if the runner is killed.
 
 Shared data fixtures
 --------------------
@@ -16,6 +19,8 @@ Shared resource fixtures
 ------------------------
 ``ingested_dataset`` — a single session-scoped dataset ingested from csv_data; shared
                        by all read-only channel/pandas tests to avoid redundant ingest calls.
+``default_backed_datasets`` — the datasets ingested into the environment's default backing,
+                       uploaded together so their ingest waits overlap.
 
 Teardown helpers
 ----------------
@@ -28,20 +33,25 @@ from __future__ import annotations
 import gzip
 from io import BytesIO
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Mapping, Sequence
 from uuid import uuid4
 
 import pytest
-from nominal_api import scout_catalog
 
 from nominal.core import NominalClient
-from nominal.core.dataset import Dataset, _create_dataset_request
-from nominal.core.dataset_file import IngestStatus
-from tests.e2e import POLL_INTERVAL
+from nominal.core.dataset import Dataset
+from nominal.core.dataset_file import DatasetFile, IngestStatus
+from tests.e2e import POLL_INTERVAL, DefaultBackedDatasets, create_legacy_dataset
+from tests.e2e.credentials import with_temporary_api_key
 
 
 def pytest_addoption(parser):
     """Register e2e-specific CLI options for choosing the target Nominal environment."""
+    parser.addoption(
+        "--temporary-api-key",
+        action="store_true",
+        help="Create a one-day API key per session client and revoke on teardown",
+    )
     parser.addoption("--base-url", default="https://api.nominal.test")
     parser.addoption("--auth-token", default=None)
     parser.addoption(
@@ -50,7 +60,7 @@ def pytest_addoption(parser):
 
 
 @pytest.fixture(scope="session")
-def client(pytestconfig) -> NominalClient:
+def client(pytestconfig, request: pytest.FixtureRequest) -> NominalClient:
     """Build a NominalClient for the target environment.
 
     Precedence: ``--profile`` > ``--auth-token`` + ``--base-url``.
@@ -59,13 +69,13 @@ def client(pytestconfig) -> NominalClient:
     profile = pytestconfig.getoption("profile")
     if profile is not None:
         print(f"Using NominalClient.from_profile({profile!r})")
-        return NominalClient.from_profile(profile)
+        return with_temporary_api_key(NominalClient.from_profile(profile), request)
     auth_token = pytestconfig.getoption("auth_token")
     if auth_token is None:
         raise pytest.UsageError("Either --profile or --auth-token must be provided")
     base_url = pytestconfig.getoption("base_url")
     print(f"Using NominalClient.create(base_url={base_url!r})")
-    return NominalClient.create(base_url=base_url, token=auth_token)
+    return with_temporary_api_key(NominalClient.create(base_url=base_url, token=auth_token), request)
 
 
 @pytest.fixture
@@ -89,15 +99,7 @@ def archive(request):
 @pytest.fixture(scope="session")
 def ingested_dataset(client: NominalClient, csv_data: bytes) -> Iterator[Dataset]:
     """A LEGACY-backed dataset shared across the read-only channel/pandas tests."""
-    # Pin the backing type so export tests do not depend on environment defaults
-    # or delayed read visibility after file ingestion reports success.
-    clients = client._clients
-    request = _create_dataset_request(
-        f"dataset-e2e-readonly-{uuid4().hex[:8]}",
-        workspace_rid=clients.resolve_default_workspace_rid(),
-        dataset_type=scout_catalog.DatasetBackingType.LEGACY,
-    )
-    ds = Dataset._from_conjure(clients, clients.catalog.create_dataset(clients.auth_header, request))
+    ds = create_legacy_dataset(client, f"dataset-e2e-readonly-{uuid4().hex[:8]}")
     try:
         dataset_file = ds.add_from_io(BytesIO(csv_data), "timestamp", "iso_8601").poll_until_ingestion_completed(
             interval=POLL_INTERVAL
@@ -106,6 +108,61 @@ def ingested_dataset(client: NominalClient, csv_data: bytes) -> Iterator[Dataset
         yield ds
     finally:
         ds.archive()
+
+
+def _archive_all(datasets: Sequence[Dataset]) -> None:
+    """Archive every dataset, so one failure cannot strand the rest, and report the ones that failed.
+
+    Raising here turns a leaked dataset into a visible teardown error rather than a silent one left on the
+    stack for someone to find later.
+    """
+    failures = []
+    for dataset in datasets:
+        try:
+            dataset.archive()
+        except Exception as error:  # noqa: BLE001 — teardown reports every failure rather than stopping at one
+            failures.append(f"{dataset.rid}: {error!r}")
+    if failures:
+        raise RuntimeError("failed to archive e2e datasets: " + "; ".join(failures))
+
+
+@pytest.fixture(scope="session")
+def default_backed_datasets(
+    client: NominalClient, csv_data: bytes, csv_data2: bytes
+) -> Iterator[DefaultBackedDatasets]:
+    """The datasets the suite ingests into the environment's default backing and then reads.
+
+    That backing can take two minutes to ingest a ten-row file, but ingests started together take
+    about as long as one. So every upload is started before any is waited on, and a test that needs
+    another default-backed ingest should add it here rather than wait on its own.
+
+    `two_files` holds two untagged files. `vehicle_a` and `vehicle_b` carry one `vehicle` tag value
+    each over disjoint time ranges, and `mixed_vehicles` holds both in one dataset.
+    """
+    datasets: list[Dataset] = []
+    files: list[DatasetFile] = []
+
+    def start(label: str, *uploads: tuple[bytes, Mapping[str, str] | None]) -> Dataset:
+        dataset = client.create_dataset(f"dataset-e2e-{label}-{uuid4().hex[:8]}")
+        # Registered before the uploads it might not survive: the dataset exists either way.
+        datasets.append(dataset)
+        files.extend(dataset.add_from_io(BytesIO(data), "timestamp", "iso_8601", tags=tags) for data, tags in uploads)
+        return dataset
+
+    vehicle_a_tags, vehicle_b_tags = {"vehicle": "A"}, {"vehicle": "B"}
+    try:
+        started = DefaultBackedDatasets(
+            two_files=start("two-files", (csv_data, None), (csv_data2, None)),
+            vehicle_a=start("vehicle-a", (csv_data, vehicle_a_tags)),
+            vehicle_b=start("vehicle-b", (csv_data2, vehicle_b_tags)),
+            mixed_vehicles=start("mixed-vehicles", (csv_data, vehicle_a_tags), (csv_data2, vehicle_b_tags)),
+        )
+        for file in files:
+            file.poll_until_ingestion_completed(interval=POLL_INTERVAL)
+            assert file.ingest_status == IngestStatus.SUCCESS
+        yield started
+    finally:
+        _archive_all(datasets)
 
 
 @pytest.fixture(scope="session")

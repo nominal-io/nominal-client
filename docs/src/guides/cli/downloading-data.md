@@ -1,409 +1,72 @@
 ---
 myst:
   html_meta:
-    description: "Interactive CLI for browsing and downloading time series data from Nominal"
+    description: "Export an asset's channel data to CSV or Parquet with the nom download wizard."
 ---
 
-# Downloading Data
+# Download data
 
 {.lead}
-Interactive CLI for browsing and downloading time series data from Nominal
+`nom download` asks for an asset, a dataset, channels and a time range, then saves the channel data as CSV or Parquet files.
+It exports samples, not the files that were uploaded.
 
-The `nom download` command provides an interactive terminal interface for browsing your Nominal data and downloading it to disk. This is particularly useful for exporting data to use in MATLAB, Python notebooks, or other analysis tools.
+You need a profile from [API keys setup](/guides/api-keys-setup.md).
+To export from Python, or download the uploaded files, see [Export data](/guides/datasets/export-data.md).
 
-## Quick Start
-
-To start the interactive download wizard:
-
-```bash
-nom download --profile default
-```
-
-Replace `default` with the name of your saved connection profile.
-
-The wizard will guide you through:
-
-1. **Selecting an asset** from your workspace
-2. **Choosing a dataset** within that asset
-3. **Filtering {abbr}`channels (A named signal for a series of measurements or computed values (example: voltage, pressure, system state).)`** to download
-4. **Specifying time bounds** for the data
-5. **Downloading** the data to disk in your preferred format
-
-## Command Options
+## Run the wizard
 
 ```bash
-nom download --profile default [OPTIONS]
+nom download --profile default  # Parquet
+nom download --profile default --format csv
 ```
 
-**Options:**
+The wizard asks for:
 
-- `--profile TEXT` - Saved connection profile to use (required)
-- `--format [csv|parquet]` - Output file format (default: `parquet`)
-  - `parquet` - Recommended for large datasets, better compression and faster read times
-  - `csv` - More widely compatible, easier to inspect manually
-- `--channels-per-request INTEGER` - Number of channels to request in parallel (default: `10`)
-  - Lower values: Better parallelization for small channel counts
-  - Higher values: More efficient for many channels
-  - Nominal recommends `--channels-per-request` be approximately the number of channels / number of cores (rounded up) for best performance
-- `--points-per-file INTEGER` - Maximum points per output file (default: `25,000,000`)
-  - Data is split into multiple files if it exceeds this limit
-  - Prevents memory issues with large downloads
+1. **An asset**, newest first.
+1. **A dataset** on that asset, listed with its data scope name. An asset with one dataset skips this step.
+1. **Channels**, as comma-separated text to match, such as `RPM, TEMP`, or `*` for all.
+   Matching is case-insensitive and finds the text anywhere in a name.
+   You can then remove channels in an editor, but not add them. To add channels, decline the selection and search again.
+1. **An output folder**, created if needed. Use a new folder for each export, because files from an earlier export can be overwritten or left behind.
+1. **A time range** from an event, a run or timestamps you enter.
+   Use UTC timestamps ending in `Z`, such as `2026-09-10T14:00:00Z`.
+   For a run that's still going, the suggested end is your local time read as UTC, so replace it unless your machine uses UTC.
 
-## Interactive Workflow
+Choosing a run or event sets only the time range, not the asset, dataset or channels.
+The export applies the data scope's tags, but not its time offset.
 
-### Step 1: Select an asset
+## The output
 
-The wizard displays a table of available assets in your workspace:
+Files are named after the end of the dataset's RID, such as `abc123-part_0.parquet`. Each covers a slice of time.
 
-```
-Available Assets (15)
-# | Name              | Description                    | Labels        | Properties
---|-------------------|--------------------------------|---------------|------------------
-0 | Flight Test #42   | Hover stability test           | 'test'        | 'vehicle'='X1'
-1 | Engine Bench Test | Static thrust characterization | 'bench-test'  | 'engine'='v2.1'
-...
-```
+- The `timestamp` column holds epoch seconds as floats, so it can't represent every nanosecond.
+- Channels sampled at different times have nulls where they don't line up.
+- `DOUBLE`, `INT` and `STRING` channels are exported. Others are skipped with a warning.
+- Batches that fail are logged and skipped, so check the warnings and the time coverage.
 
-Enter the number of the asset you want to work with.
+To combine the parts in Python:
 
-:::{tip}
+```python
+from pathlib import Path
 
-Assets are sorted by last updated timestamp, so recent tests appear at the top.
-:::
+import polars as pl
 
-### Step 2: Choose a Dataset
-
-If the asset contains multiple datasets, you'll select which one to download from:
-
-```
-Available Datasets (2)
-# | Name          | Refname  | Description             | Labels  | Properties
---|---------------|----------|-------------------------|---------|------------
-0 | Telemetry     | main     | Primary flight data     | -       | -
-1 | Ground System | ground   | Support equipment data  | -       | -
+parts = sorted(Path("flight_data").glob("abc123-part_*.parquet"))
+data = pl.concat([pl.read_parquet(p) for p in parts], how="diagonal_relaxed").sort("timestamp")
 ```
 
-:::{note}
+`diagonal_relaxed` fills columns missing from some parts with nulls.
+In MATLAB, read Parquet parts with `parquetread` and CSV parts with `readtable`, and convert timestamps with `datetime(t, "ConvertFrom", "posixtime", "TimeZone", "UTC")`.
 
-If an asset only has one dataset, it will be selected automatically.
-:::
+## Tune large downloads
 
-### Step 3: Filter Channels
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--channels-per-request` | `10` | Channels per request. Raise it for many low-rate channels, lower it to spread a few channels across workers. |
+| `--points-per-file` | `25000000` | Target points per file. Lower it to use less memory per part. |
 
-Instead of downloading all channels, you can filter by exact substring matches:
+Change one option at a time on a short range, into a new folder each time.
+Selecting fewer channels or a shorter range helps most.
 
-```
-There are 1,243 total channels in dataset Flight Test Telemetry.
-Enter exact channel substrings, separated by a comma [* for all]:
-```
-
-**Examples:**
-
-- `*` - Download all channels (use with caution!)
-- `RPM, TEMP, PRESS` - Download all channels containing "RPM", "TEMP", or "PRESS"
-- `ENGINE_1` - Download all channels containing "ENGINE\_1"
-
-The wizard will show you how many channels matched your query and offer options to:
-
-- **View the channel list** - See names, descriptions, data types, and units
-- **Edit the list** - Opens your default text editor to manually add/remove channels
-- **Refine your search** - Try different substring patterns
-
-:::{warning}
-
-Downloading more than 500 channels may result in slow export times. Consider filtering to only the channels you need.
-:::
-
-### Step 4: Specify Time Bounds
-
-Choose how to define the time range for your download:
-
-**Option 1: Event**
-
-```
-Enter event rid (copy + paste from nominal): ri.nominal.event.abc123
-```
-
-- Downloads data for the duration of the event
-- If the event has no duration, you'll be prompted to specify one
-
-**Option 2: Run**
-
-```
-Enter run rid (copy + paste from nominal): ri.nominal.run.def456
-```
-
-- Downloads data for the entire run timespan
-- If the run has no end time, you'll be prompted for one
-
-**Option 3: Custom**
-
-```
-Enter start timestamp (UTC), e.g. 2025-09-03T10:15:00Z: 2025-10-10T14:30:00Z
-Enter end timestamp (UTC): 2025-10-10T15:45:00Z
-```
-
-- Manually specify start and end timestamps in ISO 8601 format
-
-After selecting bounds, you can review and edit them:
-
-```
-Bounds preview (4500 seconds):
-Start (UTC): 2025-10-10T14:30:00+00:00
-End   (UTC): 2025-10-10T15:45:00+00:00
-
-Edit timestamps? (y/N):
-```
-
-### Step 5: Download Data
-
-After confirming your selections, the wizard downloads the data:
-
-```bash
-Enter download directory: [./out]: /Users/yourname/flight_data
-About to download 4500 seconds of data from 45 channels. Are you sure? (y/N): y
-```
-
-The data is saved to disk in multiple files if needed:
-
-```
-/Users/yourname/flight_data/
-  ├── abc123-part_0.parquet
-  ├── abc123-part_1.parquet
-  └── abc123-part_2.parquet
-```
-
-## Working with Downloaded Data
-
-### MATLAB
-
-After the download completes, the wizard displays code snippets for loading the data in MATLAB.
-
-**MATLAB 2023b or newer:**
-
-```matlab
-data_dir = fullfile( ...
-    "/Users/yourname/flight_data", ...
-    "abc123-part_*.parquet" ...
-);
-nominal_data = sortrows(readall(parquetDatastore(data_dir)), "timestamp");
-```
-
-**MATLAB 2019b to 2023a:**
-
-```matlab
-files=dir(fullfile( ...
-    "/Users/yourname/flight_data", ...
-    "abc123-part_*.parquet" ...
-));
-nominal_data = sortrows( ...
-    feval( ...
-        @(c) vertcat (c{:}), ...
-        cellfun( ...
-            @parquetread, ...
-            fullfile({files.folder}, {files.name}), ...
-            "uni", ...
-            0 ...
-        ) ...
-    ), ...
-    "timestamp" ...
-);
-```
-
-:::{tip}
-
-Replace `.parquet` with `.csv` in the code snippets if you downloaded in CSV format.
-:::
-
-### Python
-
-**Reading Parquet files:**
-
-```{literalinclude} /guides/_snippets/code/cli/download_data_1.py
-:language: python
-```
-
-**Using Pandas:**
-
-```{literalinclude} /guides/_snippets/code/cli/download_data_2.py
-:language: python
-```
-
-## Advanced Usage
-
-### Optimizing Download Performance
-
-**For many channels (100+):**
-
-```bash
-nom download --profile default --channels-per-request 50 --format parquet
-```
-
-- Higher `channels-per-request` reduces overhead
-- Parquet format is faster and more compact
-
-**For few than ten channels with long time ranges:**
-
-- Downloads complete faster by requesting fewer channels at once
-
-**For large datasets:**
-
-```bash
-nom download --profile default --points-per-file 10000000 --format parquet
-```
-
-- Smaller file sizes if you're hitting memory limits
-- Makes it easier to process data incrementally
-
-### Channel Selection Tips
-
-**Hierarchical channel names:**
-If your channels use a delimiter-based hierarchy (e.g., `VEHICLE.ENGINE_1.RPM`):
-
-```
-Enter exact channel substrings: VEHICLE.ENGINE_1
-```
-
-This selects all channels under the `ENGINE_1` subsystem.
-
-**Multiple subsystems:**
-
-```
-Enter exact channel substrings: ENGINE_1, ENGINE_2, FUEL_SYSTEM
-```
-
-Downloads all channels from multiple subsystems.
-
-**Using the text editor:**
-After getting initial results, choose "Edit the list of channels" to:
-
-- Remove unwanted channels
-- Add specific channel names you know exist
-- Copy channel lists from documentation
-
-## Data Format
-
-Downloaded data includes:
-
-| Column           | Type   | Description                        |
-| ---------------- | ------ | ---------------------------------- |
-| `timestamp`      | int64  | Nanoseconds since Unix epoch (UTC) |
-| `<channel_name>` | varies | One column per selected channel    |
-
-**Notes:**
-
-- All timestamps are in nanoseconds (1e-9 seconds) since 1970-01-01 00:00:00 UTC
-- Channel data types match their original types (float64, int64, string, bool)
-- Missing data is represented as null/NaN
-- Files are sorted by timestamp within each part file
-
-## Troubleshooting
-
-### "No assets available!"
-
-**Cause:** You don't have access to any assets in the current workspace.
-
-**Solution:** 
-
-- Verify you're authenticated: `nom config profile list`
-- Check you're using the correct workspace
-- Contact your workspace administrator for access
-
-### "No channels found matching query..."
-
-**Cause:** Your substring filter didn't match any channel names.
-
-**Solution:**
-
-- Try broader search terms
-- Use `*` to see all available channels
-- Check the dataset page in Nominal to see exact channel names
-
-### Download is slow
-
-**Possible causes:**
-
-- Too many channels selected (>500)
-- Long time range with high sample rates
-- Network connectivity issues
-
-**Solutions:**
-
-- Reduce the number of channels
-- Download shorter time windows
-- Increase `--channels-per-request` for better batching
-- Use `--format parquet` for faster writes
-
-### Out of memory errors
-
-**Cause:** Trying to download too much data at once.
-
-**Solution:**
-
-- Reduce `--points-per-file` to create smaller output files
-- Download smaller time windows
-- Reduce the number of channels
-
-### "Failed to get event/run... try again!"
-
-**Cause:** The RID you entered is invalid or you don't have access.
-
-**Solution:**
-
-- Copy the RID directly from the Nominal UI
-- Ensure you have permission to access the event/run
-- Check for typos in the RID
-
-## Example Session
-
-Here's a complete example session:
-
-```bash
-$ nom download --profile default --format parquet
-
-# Select asset #5 from the list
-Select an asset #: 5
-Selected asset: Flight Test #42 (ri.nominal.asset.xyz)
-
-# Select dataset #0
-Select a dataset #: 0
-Selected dataset: 'Telemetry' (ri.nominal.dataset.abc123)
-
-# Filter for engine and fuel channels
-There are 1,243 total channels in dataset Telemetry.
-Enter exact channel substrings, separated by a comma [* for all]: ENGINE, FUEL
-
-45 channel(s) selected! View channels? (y/N): y
-
-# Review channels, confirm selection
-Are you sure you want to proceed with 45 channel(s)? (y/N): y
-
-# Choose time bounds from a run
-Choose an option for providing time bounds for download:
-  - event
-  - run
-  - custom
-> run
-
-Enter run rid: ri.nominal.run.def456
-
-Bounds preview (3600 seconds):
-Start (UTC): 2025-10-10T14:00:00+00:00
-End   (UTC): 2025-10-10T15:00:00+00:00
-
-Edit timestamps? (y/N): n
-
-# Confirm and download
-Enter download directory [./out]: ~/flight_data
-About to download 3600 seconds of data from 45 channels. Are you sure? (y/N): y
-
-# Data is downloaded and saved
-✓ Download complete!
-
-# MATLAB code snippets are displayed for loading the data
-```
-
-## See Also
-
-- [Dataset CLI](/guides/datasets/overview.md) - Working with datasets in Python
-- [Data integration tutorial](/guides/data-integration-tutorial.md) - Data integration tutorial for Python
+If the wizard finds no assets, check the profile's workspace with `nom config profile list`.
+For a dataset that isn't on an asset, [export it from Python](/guides/datasets/export-data.md).

@@ -1,91 +1,84 @@
 ---
 myst:
   html_meta:
-    description: "Load a CSV file in Python and upload it to the Nominal platform"
+    description: "Upload CSV and Parquet files to a dataset, and choose the timestamp format."
 ---
 
-# Load a CSV file in Python
+# CSV and Parquet
 
 {.lead}
-Load a CSV file in Python and upload it to the Nominal platform
+Upload CSV and Parquet files with {py:meth}`~nominal.core.Dataset.add_tabular_data`.
+Each file needs one timestamp column. Every other column becomes a channel.
 
-This guide describes an automatable pipeline for uploading CSV files to Nominal. 
+For creating datasets and waiting for ingestion, see [Datasets](/guides/datasets/overview.md).
 
-[CSV](https://en.wikipedia.org/wiki/Comma-separated_values) (Comma Separated Values) is a widely used format for logging flight, sensor, and machine data. 
-It is human-readable, editable with spreadsheets, and compatible with practically any data analysis tool.
-
-## Prepare your CSV file
-
-Nominal expects CSV uploads to use standard comma-delimited formatting:
-
-- **Delimiter:** Separate values with commas (`,`).
-- **Decimal separator:** Write numeric values with a period (`.`), such as `3.14`.
-
-Semicolon-delimited files are not supported. These exports are common in locales that use commas as decimal separators, for example `3,14`.
-
-If your source data uses semicolons or comma decimals, convert it before upload. Prefer exporting the data again with comma delimiters and period decimal separators from Microsoft Excel, Google Sheets, or the source system. If you convert with a script, parse the original file with its existing delimiter and decimal settings, then write a new CSV with comma delimiters and period decimal separators.
-
-After conversion, inspect a few rows before upload to confirm that numeric columns use `.` decimals and columns remain aligned.
-
-## Connect to Nominal
-
-```{include} /guides/_snippets/python/auth.md
+```{include} /guides/_snippets/connect-the-client.md
 ```
 
-## Download sample data
+## Upload a file
 
-For convenience and educational purposes, Nominal hosts test sample data on the [Nominal Hugging Face](https://huggingface.co/nominal-io) account.
-
-Download 1000 rows of data generated in the [X-Plane](https://www.x-plane.com/) flight simulator.
-
-Use the popular [Polars](https://pola.rs/) library to download and inspect the data. Polars is installed automatically as part of the `nominal` Python library.
-
-```python
-
-import polars as pl
-
-df = pl.read_csv('hf://datasets/nominal-io/frosty-flight/frosty_flight_1k_rows.csv')
-df.write_csv('frosty_flight_1k_rows.csv')
-
-df.head().select(df.columns[:6])
+```{include} /guides/_snippets/sample-flight-csv.md
 ```
 
-<table border="1" class="dataframe"><thead><tr><th>source_time</th><th>f_act_sec</th><th>f_sim_sec</th><th>frame_time</th><th>cpu_time</th><th>gpu_time</th></tr><tr><td>str</td><td>f64</td><td>f64</td><td>f64</td><td>f64</td><td>f64</td></tr></thead><tbody><tr><td>&quot;2024-06-08T05:58:42.000Z&quot;</td><td>0.27645</td><td>19.9</td><td>3.61728</td><td>0.0022</td><td>0.00078</td></tr><tr><td>&quot;2024-06-08T05:58:51.000Z&quot;</td><td>0.23154</td><td>19.9</td><td>4.31888</td><td>1.63362</td><td>0.13793</td></tr><tr><td>&quot;2024-06-08T05:58:52.000Z&quot;</td><td>0.26435</td><td>32.30079</td><td>3.78289</td><td>3.77245</td><td>0.00089</td></tr><tr><td>&quot;2024-06-08T05:58:52.000Z&quot;</td><td>0.29929</td><td>19.9</td><td>3.34123</td><td>3.77245</td><td>0.00089</td></tr><tr><td>&quot;2024-06-08T05:58:52.000Z&quot;</td><td>0.34157</td><td>30.36099</td><td>2.9277</td><td>3.77245</td><td>0.00089</td></tr></tbody></table>
+```python
+dataset = client.create_dataset("Frosty flight")
+file = dataset.add_tabular_data("flight.csv", timestamp_column="time", timestamp_type="iso_8601")
+file.poll_until_ingestion_completed()
+```
 
-## Upload your data to Nominal
+`add_tabular_data` accepts `.csv`, `.csv.gz`, `.parquet` and `.parquet.gz`, plus `.parquet.tar`, `.parquet.tar.gz` and `.parquet.zip` archives.
+
+CSV files must use commas between values and periods for decimals, such as `3.14`.
+Convert files that use semicolons and decimal commas, such as `3,14`, before you upload them.
+
+To upload a pandas DataFrame without writing a file, use {py:func}`~nominal.thirdparty.pandas.upload_dataframe_to_dataset`.
+
+## Timestamp formats
+
+`timestamp_type` describes the values in the timestamp column:
+
+| Values | `timestamp_type` |
+| --- | --- |
+| `2024-06-08T05:58:42.000Z` | `"iso_8601"` |
+| `1717826322` | `"epoch_seconds"` |
+| `1717826322000000` | `"epoch_microseconds"` |
+| Other units since the Unix epoch | `"epoch_nanoseconds"`, `"epoch_milliseconds"`, `"epoch_minutes"`, and so on |
+| Time since the start of the recording | {py:class}`ts.Relative <nominal.ts.Relative>` |
+| Any other absolute format | {py:class}`ts.Custom <nominal.ts.Custom>` |
+
+Relative timestamps need the unit and the absolute time the recording started:
 
 ```python
-from nominal.core import NominalClient
+from datetime import datetime, timezone
 
-client = NominalClient.from_profile("default")  # replace with your profile name
+from nominal import ts
 
-dataset = client.create_dataset('Frosty Flight')
-dataset.add_tabular_data(
-    'frosty_flight_1k_rows.csv',
-    timestamp_column = 'source_time',
-    timestamp_type = 'iso_8601',
+recording_start = datetime(2026, 9, 10, 14, 38, 19, tzinfo=timezone.utc)
+file = dataset.add_tabular_data(
+    "bench.csv",
+    timestamp_column="elapsed_s",
+    timestamp_type=ts.Relative("seconds", start=recording_start),
 )
-
-print('Uploaded dataset:', dataset.rid)
+file.poll_until_ingestion_completed()
 ```
 
-Equivalently, since your CSV is already loaded in the Polars dataframe `df`, you can upload it with the `upload_dataframe()` method. Install `pyarrow` with `pip install pyarrow` for the Polars-to-pandas conversion used below:
+A value of `1.0` in `elapsed_s` then means `2026-09-10T14:38:20Z`.
+See [Timestamps](/ref/ts/index.md) for all formats.
+
+## Tag the data
+
+Tags label the points in a file so you can filter them later, such as by test or by sensor.
+`tags` applies the same tags to every row, and `tag_columns` reads a tag's value from a column:
 
 ```python
-from nominal.thirdparty.pandas import upload_dataframe
-
-dataset = upload_dataframe(
-    client,
-    df.to_pandas(),
-    "name",
-    timestamp_column='source_time',
-    timestamp_type='iso_8601'
+file = dataset.add_tabular_data(
+    "flight.csv",
+    timestamp_column="time",
+    timestamp_type="iso_8601",
+    tags={"test_id": "flight-042"},
+    tag_columns={"aircraft": "tail_number"},  # tag key: column name
 )
-
-print('Uploaded dataset:', dataset.rid)
+file.poll_until_ingestion_completed()
 ```
 
-After upload, navigate to Nominal's [Datasets](https://app.gov.nominal.io/data-sources?sidebar=allDatasets) page (login required). You'll see your CSV at the top!
-
-```{include} /guides/_snippets/timestamp-types.md
-```
+See [tags](/guides/streaming/overview.md#add-tags-to-filter-data-in-a-run-or-asset) for filtering by them.

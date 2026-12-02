@@ -1,0 +1,25 @@
+# Gate for pull request workflows: fails a PR opened from a fork so nothing else runs on it.
+# Each PR-triggered workflow calls this as its `fork-check` job and makes its other jobs
+# `needs: fork-check`. See CONTRIBUTING.md ("Preparing a pull request") for the policy.
+
+name: Fork check
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  not-a-fork:
+    name: Not a fork
+    # GitHub-hosted so the check always starts and reports, including on a fork PR.
+    runs-on: ubuntu-24.04
+    steps:
+      # Push, schedule, and manual runs have no PR head and pass through.
+      - name: Fail pull requests opened from a fork
+        if: >-
+          github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "::error::Pull requests from forks are not accepted. Push your branch to ${GITHUB_REPOSITORY} and open the PR from there; see CONTRIBUTING.md, 'Preparing a pull request'."
+          exit 1

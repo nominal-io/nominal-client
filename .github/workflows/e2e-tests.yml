@@ -20,15 +20,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  fork-check:
+    uses: ./.github/workflows/fork-check.yml
+
   e2e-tests:
     name: E2E Tests
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
 
-    # Fork PRs don't have access to secrets — skip gracefully.
-    if: >-
-      github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+    # Fork PRs don't have access to secrets; the fork check stops them here.
+    needs: fork-check
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -64,11 +65,17 @@ jobs:
             -vv
 
       - name: Run e2e tests
+        # faulthandler_timeout prints every thread's stack once a test, fixture setup and teardown
+        # included, runs past three minutes. The test carries on; the dump is there so a run cut
+        # off by the job timeout still shows which wait it was stuck in.
         run: |
           uv run pytest tests/e2e \
             --ignore=tests/e2e/migration \
+            --ignore=tests/e2e/test_file_upload.py \
             --profile staging-e2e \
+            --temporary-api-key \
             --no-cov \
+            -o faulthandler_timeout=180 \
             -v
 
   migration-e2e-tests:
@@ -76,10 +83,8 @@ jobs:
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
 
-    # Fork PRs don't have access to secrets — skip gracefully.
-    if: >-
-      github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+    # Fork PRs don't have access to secrets; the fork check stops them here.
+    needs: fork-check
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -143,6 +148,7 @@ jobs:
             --source-profile production-e2e \
             --impersonation-dest-user-rid "${IMPERSONATION_DEST_USER_RID}" \
             --fail-on-skip \
+            --temporary-api-key \
             --no-cov \
             -v
 
@@ -156,10 +162,8 @@ jobs:
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
 
-    # Fork PRs don't have access to secrets — skip gracefully.
-    if: >-
-      github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+    # Fork PRs don't have access to secrets; the fork check stops them here.
+    needs: fork-check
 
     strategy:
       fail-fast: false
@@ -209,8 +213,8 @@ jobs:
 
       - name: Run file upload e2e tests
         run: |
-          uv run pytest tests/e2e/test_core.py \
-            -k "special_char or unsafe_char" \
+          uv run pytest tests/e2e/test_file_upload.py \
             --profile file-upload-e2e \
+            --temporary-api-key \
             --no-cov \
             -v

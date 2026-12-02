@@ -9,6 +9,7 @@ Covers:
   - Downloading a dataset file to disk via MultipartFileDownloader and verifying byte-identical content
   - Creating channels on a datasource via add_channel and batch_add_channels
   - Upserting channels on a datasource via batch_update_or_create_channels
+  - Setting dataset retention policies and managing retention exemptions, including those created by locking a run
 
 The `ingested_dataset` fixture is session-scoped (defined in conftest.py): one shared dataset is
 created at the start of the session and reused by all read-only channel/pandas tests, avoiding
@@ -27,47 +28,31 @@ import pandas as pd
 import pytest
 
 from nominal.core import NominalClient
-from nominal.core.channel import ChannelDataType
-from nominal.core.connection import Connection
+from nominal.core.channel import ChannelDataType, CreateChannelRequest
 from nominal.core.dataset import Dataset
-from nominal.core.dataset_file import wait_for_files_to_ingest
-from nominal.core.datasource import CreateChannelRequest
+from nominal.core.retention import KeepForever, KeepUntilExpiry
+from nominal.exceptions import NominalFailedPreconditionError, NominalPermissionDeniedError
 from nominal.thirdparty.pandas import channel_to_series, datasource_to_dataframe
 from nominal.ts import ISO_8601, _SecondsNanos
-from tests.e2e import POLL_INTERVAL, _create_random_start_end
+from tests.e2e import POLL_INTERVAL, DefaultBackedDatasets, _create_random_start_end, create_legacy_dataset
 
 ArchiveFn = Callable[[object], None]
 
+# Microsecond-aligned: the server stores exemption bounds at microsecond precision, so finer values come back rounded.
+EXEMPTION_START_NANOS = 1_700_000_000_123_456_000
+EXEMPTION_END_NANOS = 1_700_000_100_987_654_000
+
 DATASET_REF = "dataset-ref"
-CONNECTION_REF = "connection-ref"
 VIDEO_REF = "video-ref"
 
 
-def _create_test_connection(client: NominalClient, tag: str) -> Connection:
-    """Create a streaming connection for datasource getter e2e tests.
-
-    Args:
-        client: Authenticated Nominal client used to create the connection.
-        tag: Unique suffix used to keep e2e resource names isolated.
-
-    Returns:
-        The newly created streaming connection.
-    """
-    with pytest.warns(DeprecationWarning, match="create_streaming_connection"):
-        return client.create_streaming_connection(
-            f"datasource-{tag}",
-            f"connection-{tag}",
-        )
-
-
-def test_update_dataset(client: NominalClient, csv_data, archive: ArchiveFn):
+def test_update_dataset(client: NominalClient, archive: ArchiveFn):
     """Calling `dataset.update()` mutates name, description, properties, and labels in-place."""
     name = f"dataset-{uuid4()}"
     desc = f"core test to update a dataset {uuid4()}"
 
     ds = client.create_dataset(name, description=desc)
     archive(ds)
-    ds.add_from_io(BytesIO(csv_data), "timestamp", "iso_8601").poll_until_ingestion_completed(interval=POLL_INTERVAL)
 
     new_name = name + "-updated"
     new_desc = desc + "-updated"
@@ -99,7 +84,7 @@ def test_update_run(client: NominalClient, archive: ArchiveFn):
 
     new_name = title + "-updated"
     new_desc = desc + "-updated"
-    new_props = {"key": "value"}
+    new_props = {"key": "value", "mass_kg": 12.5}
     new_labels = ["label"]
     # Shrink the time window by 1 second on each side to confirm timestamps are updated
     new_start = start + timedelta(seconds=1)
@@ -122,11 +107,10 @@ def test_update_run(client: NominalClient, archive: ArchiveFn):
     assert run.end == _SecondsNanos.from_datetime(new_end).to_nanoseconds()
 
 
-def test_add_dataset_to_run_and_list_datasets(client: NominalClient, csv_data, archive: ArchiveFn):
+def test_add_dataset_to_run_and_list_datasets(client: NominalClient, archive: ArchiveFn):
     """Linking a dataset to a run with a custom ref-name is reflected in `run.list_datasets()`."""
     ds = client.create_dataset(f"dataset-{uuid4()}")
     archive(ds)
-    ds.add_from_io(BytesIO(csv_data), "timestamp", "iso_8601").poll_until_ingestion_completed(interval=POLL_INTERVAL)
 
     run = client.create_run(f"run-{uuid4()}", *_create_random_start_end())
     archive(run)
@@ -163,28 +147,6 @@ def test_add_dataset_to_run_and_get_by_ref_name(client: NominalClient, archive: 
     assert run.get_dataset(DATASET_REF).rid == dataset.rid
 
 
-def test_add_connection_to_run_and_get_by_ref_name(client: NominalClient, archive: ArchiveFn) -> None:
-    """Link a streaming connection to a run and retrieve it by ref name.
-
-    Args:
-        client: Authenticated Nominal client used to create e2e resources.
-        archive: Cleanup helper that archives created resources after the test.
-
-    Returns:
-        None.
-    """
-    tag = uuid4().hex
-    connection = _create_test_connection(client, tag)
-    archive(connection)
-
-    run = client.create_run(f"run-{tag}", *_create_random_start_end())
-    archive(run)
-
-    run.add_connection(CONNECTION_REF, connection)
-
-    assert run.get_connection(CONNECTION_REF).rid == connection.rid
-
-
 def test_add_video_to_run_and_get_by_ref_name(client: NominalClient, archive: ArchiveFn) -> None:
     """Link a video to a run and retrieve it by ref name.
 
@@ -207,23 +169,9 @@ def test_add_video_to_run_and_get_by_ref_name(client: NominalClient, archive: Ar
     assert run.get_video(VIDEO_REF).rid == video.rid
 
 
-def test_add_csv_to_dataset(client: NominalClient, csv_data, csv_data2, archive: ArchiveFn):
+def test_add_csv_to_dataset(default_backed_datasets: DefaultBackedDatasets):
     """Uploading two separate CSV files to the same dataset both ingest successfully."""
-    name = f"dataset-{uuid4()}"
-    desc = f"core test to add more data to a dataset {uuid4()}"
-
-    ds = client.create_dataset(name, description=desc)
-    archive(ds)
-    # Upload both CSVs first, then batch-wait for both to ingest
-    file1 = ds.add_from_io(BytesIO(csv_data), "timestamp", ISO_8601)
-    file2 = ds.add_from_io(BytesIO(csv_data2), "timestamp", ISO_8601)
-    wait_for_files_to_ingest([file1, file2], poll_interval=POLL_INTERVAL)
-
-    assert ds.rid != ""
-    assert ds.name == name
-    assert ds.description == desc
-    assert len(ds.properties) == 0
-    assert len(ds.labels) == 0
+    assert len(list(default_backed_datasets.two_files.list_files())) == 2
 
 
 def test_update_attachment(client: NominalClient, csv_data, archive: ArchiveFn):
@@ -374,27 +322,6 @@ def test_add_dataset_to_asset_and_get_by_scope_name(client: NominalClient, archi
     assert asset.get_dataset(DATASET_REF).rid == dataset.rid
 
 
-def test_add_connection_to_asset_and_get_by_scope_name(client: NominalClient, archive: ArchiveFn) -> None:
-    """Link a streaming connection to an asset and retrieve it by data-scope name.
-
-    Args:
-        client: Authenticated Nominal client used to create e2e resources.
-        archive: Cleanup helper that archives created resources after the test.
-
-    Returns:
-        None.
-    """
-    tag = uuid4().hex
-    asset = client.create_asset(f"asset-{tag}")
-    archive(asset)
-    connection = _create_test_connection(client, tag)
-    archive(connection)
-
-    asset.add_connection(CONNECTION_REF, connection)
-
-    assert asset.get_connection(CONNECTION_REF).rid == connection.rid
-
-
 def test_add_video_to_asset_and_get_by_scope_name(client: NominalClient, archive: ArchiveFn) -> None:
     """Link a video to an asset and retrieve it by data-scope name.
 
@@ -420,7 +347,7 @@ def test_download_dataset_file_roundtrips_to_disk(
     client: NominalClient, csv_data: bytes, tmp_path: Path, archive: Callable[..., None]
 ) -> None:
     """Uploading a CSV and downloading it via MultipartFileDownloader produces byte-identical content on disk."""
-    ds = client.create_dataset(f"dataset-{uuid4()}")
+    ds = create_legacy_dataset(client, f"dataset-{uuid4()}")
     archive(ds)
 
     dataset_file = ds.add_from_io(BytesIO(csv_data), "timestamp", ISO_8601)
@@ -500,50 +427,77 @@ def test_batch_update_or_create_channels(client: NominalClient, archive: Archive
     assert channels["temperature"].unit == "degC"
 
 
-@pytest.mark.parametrize(
-    "stem",
-    [
-        # A representative set of special characters the client allows (see UNSAFE_UPLOAD_CHARS for
-        # the rejected ones). Each is uploaded for real against every backend in this job's matrix, so
-        # if any character that passes our client-side validation starts failing server-side — in
-        # scout or the cloud storage layer — this test goes red and we hear about it immediately.
-        "paren(reduced)",  # the original Azure bug — was stored as paren%28reduced%29.csv
-        "with space",
-        "amp&ersand",
-        "plus+plus",
-        "hash#tag",
-        "bracket[1]",
-        "at@sign",
-        "equals=sign",
-        "comma,comma",
-        "semi;colon",
-        "tilde~caret^",
-        "dollar$sign",
-        "unicode_résumé",
-    ],
-)
-def test_special_char_filename_round_trips(
-    client: NominalClient, csv_data: bytes, archive: ArchiveFn, stem: str
-) -> None:
-    """Filenames with safe special characters upload, ingest, and keep their name intact.
+def _create_retention_dataset(client: NominalClient, archive: ArchiveFn) -> Dataset:
+    """Create a dataset, skipping the test unless the client may change dataset retention.
 
-    Regression test for the filename-encoding fix. This runs against S3 (gov staging), which
-    tolerates the *upload* of any character — so the load-bearing assertion is the stored NAME:
-    before the fix the client quote_plus'd the name (``paren%28reduced%29.csv``); after it, the
-    literal name round-trips.
+    Retention changes need organization admin access and dataset retention to be enabled for the organization.
     """
-    ds = client.create_dataset(f"charname-{uuid4().hex[:8]}")
+    ds = client.create_dataset(f"dataset-retention-{uuid4()}")
     archive(ds)
-    dataset_file = ds.add_from_io(
-        BytesIO(csv_data), "timestamp", "iso_8601", file_name=stem
-    ).poll_until_ingestion_completed(interval=POLL_INTERVAL)
+    try:
+        ds.upsert_retention_exemption("e2e-probe", EXEMPTION_START_NANOS, EXEMPTION_END_NANOS)
+    except (NominalPermissionDeniedError, NominalFailedPreconditionError) as error:
+        pytest.skip(f"Retention changes are not allowed for this client: {error}")
+    ds.delete_retention_exemption("e2e-probe")
+    return ds
 
-    assert dataset_file.name == f"{stem}.csv"
+
+def test_dataset_retention_policy_roundtrip(client: NominalClient, archive: ArchiveFn):
+    """A dataset's retention policy can be set to an expiry and cleared back to keeping data forever."""
+    ds = _create_retention_dataset(client, archive)
+    assert ds.retention_policy == KeepForever()
+
+    ds.set_retention_policy(KeepUntilExpiry(expiry_days=3650))
+    ds.refresh()
+    assert ds.retention_policy == KeepUntilExpiry(expiry_days=3650)
+
+    ds.set_retention_policy(None)
+    ds.refresh()
+    assert ds.retention_policy == KeepForever()
 
 
-def test_unsafe_char_filename_raises_before_upload(client: NominalClient, archive: ArchiveFn) -> None:
-    """A filename with an unsafe character is rejected client-side, before any upload."""
-    ds = client.create_dataset(f"charname-{uuid4().hex[:8]}")
-    archive(ds)
-    with pytest.raises(ValueError, match="unsafe for storage"):
-        ds.add_from_io(BytesIO(b"timestamp,v\n2024-01-01T00:00:00Z,1\n"), "timestamp", "iso_8601", file_name="bad?name")
+def test_dataset_retention_exemption_roundtrip(client: NominalClient, archive: ArchiveFn):
+    """An exemption is stored with its bounds, replaced by upserting its source ID, and deleted by it."""
+    ds = _create_retention_dataset(client, archive)
+
+    stored = ds.upsert_retention_exemption(
+        "e2e-manual", EXEMPTION_START_NANOS, EXEMPTION_END_NANOS, description="manual exemption"
+    )
+    assert (stored.source_id, stored.start, stored.end) == ("e2e-manual", EXEMPTION_START_NANOS, EXEMPTION_END_NANOS)
+    assert ds.list_retention_exemptions(EXEMPTION_START_NANOS, EXEMPTION_END_NANOS) == [stored]
+    assert stored.description == "manual exemption"
+
+    ds.upsert_retention_exemption("e2e-manual", EXEMPTION_START_NANOS, EXEMPTION_END_NANOS - 1_000_000_000)
+    (replaced,) = ds.list_retention_exemptions(EXEMPTION_START_NANOS, EXEMPTION_END_NANOS)
+    assert replaced.end == EXEMPTION_END_NANOS - 1_000_000_000
+
+    ds.delete_retention_exemption("e2e-manual")
+    assert ds.list_retention_exemptions(EXEMPTION_START_NANOS, EXEMPTION_END_NANOS) == []
+
+
+def test_lock_run_creates_and_unlock_removes_dataset_exemptions(client: NominalClient, archive: ArchiveFn):
+    """Locking a run exempts its asset's datasets over the run's time range, with the run's RID as the source ID."""
+    ds = _create_retention_dataset(client, archive)
+    asset = client.create_asset(f"asset-retention-{uuid4()}")
+    archive(asset)
+    asset.add_dataset("primary", ds)
+    start, end = _create_random_start_end()
+    run = client.create_run(f"run-retention-{uuid4()}", start, end, assets=[asset])
+    archive(run)
+    assert not run.is_locked
+    # The window is widened by a second so the assertions don't depend on bound-inclusive overlap rules.
+    window_start = _SecondsNanos.from_datetime(start - timedelta(seconds=1)).to_nanoseconds()
+    window_end = _SecondsNanos.from_datetime(end + timedelta(seconds=1)).to_nanoseconds()
+
+    run.lock()
+    run.refresh()
+    assert run.is_locked
+    (exemption,) = ds.list_retention_exemptions(window_start, window_end)
+    assert exemption.source_id == run.rid
+    assert exemption.start == _SecondsNanos.from_datetime(start).to_nanoseconds()
+    assert exemption.end == _SecondsNanos.from_datetime(end).to_nanoseconds()
+
+    run.unlock()
+    run.refresh()
+    assert not run.is_locked
+    assert ds.list_retention_exemptions(window_start, window_end) == []

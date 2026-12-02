@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import pytest
 
-from nominal.core import ArchiveStatusFilter, EventType, NominalClient
+from nominal.core import ArchiveStatusFilter, EventType, NominalClient, NominalProperties
 from nominal.core._utils.api_tools import HasRid
 from nominal.core.asset import Asset
 from nominal.core.dataset import Dataset
@@ -29,7 +29,7 @@ from nominal.core.secret import Secret
 from nominal.core.video import Video
 from nominal.core.workbook import Workbook
 from nominal.core.workbook_template import WorkbookTemplate
-from tests.e2e import POLL_INTERVAL, _create_random_start_end
+from tests.e2e import POLL_INTERVAL, _create_random_start_end, create_legacy_dataset
 
 _DATASET_HEADER = b"timestamp,temperature,pressure\n"
 
@@ -52,7 +52,9 @@ class SearchContext:
     """Asset with search-test label and property; all baseline test events are attached here."""
 
     event_info: Event
+    """Carries string property `search-tag` and numeric property `mass_kg` = 12.5."""
     event_error: Event
+    """Carries numeric property `mass_kg` = 3.0, so numeric search must distinguish values."""
     event_flag: Event
 
     video: Video
@@ -141,15 +143,19 @@ def search_context(client: NominalClient, mp4_data: bytes) -> Iterator[SearchCon
         properties={"search-tag": tag, "prop-only": f"proponly{tag}"},
     )
 
-    event_info = client.create_event(f"event-info-{tag}", EventType.INFO, start, assets=[asset])
-    event_error = client.create_event(f"event-error-{tag}", EventType.ERROR, start, assets=[asset])
+    event_info = client.create_event(
+        f"event-info-{tag}", EventType.INFO, start, assets=[asset], properties={"search-tag": tag, "mass_kg": 12.5}
+    )
+    event_error = client.create_event(
+        f"event-error-{tag}", EventType.ERROR, start, assets=[asset], properties={"mass_kg": 3}
+    )
     event_flag = client.create_event(f"event-flag-{tag}", EventType.FLAG, start, assets=[asset])
 
     video = client.create_video(f"video-{tag}")
     video_file = video.add_from_io(BytesIO(mp4_data), f"video-{tag}.mp4", start=start)
     video_file.poll_until_ingestion_completed(interval=POLL_INTERVAL)
 
-    dataset = client.create_dataset(f"dataset-{tag}")
+    dataset = create_legacy_dataset(client, f"dataset-{tag}")
     file_jan = dataset.add_from_io(
         BytesIO(_DATASET_HEADER + b"1704067200,20.1,1013.2\n1704070800,21.3,1012.8\n"),
         timestamp_column="timestamp",
@@ -459,6 +465,28 @@ def test_search_events_by_event_type(client: NominalClient, search_context: Sear
     results = client.search_events(event_type=EventType.INFO, assets=[search_context.asset])
     rids = {e.rid for e in results}
     assert rids == {search_context.event_info.rid}
+
+
+def test_create_event_reads_back_typed_properties(search_context: SearchContext) -> None:
+    """Event properties read back with their string and numeric types intact."""
+    assert search_context.event_info.properties == {"search-tag": search_context.tag, "mass_kg": 12.5}
+
+
+@pytest.mark.parametrize(
+    "properties_for",
+    [
+        pytest.param(lambda context: {"search-tag": context.tag}, id="string"),
+        pytest.param(lambda context: {"mass_kg": 12.5}, id="numeric"),
+    ],
+)
+def test_search_events_by_typed_properties(
+    client: NominalClient,
+    search_context: SearchContext,
+    properties_for: Callable[[SearchContext], NominalProperties],
+) -> None:
+    """A string or numeric property equality returns only the event carrying that value."""
+    results = client.search_events(assets=[search_context.asset], properties=properties_for(search_context))
+    assert {e.rid for e in results} == {search_context.event_info.rid}
 
 
 def test_search_events_archive_status(

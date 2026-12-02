@@ -1,75 +1,49 @@
 ---
 myst:
   html_meta:
-    description: "How to apply checklists to runs in Nominal using Python, as part of your"
+    description: "Run published checklists against runs as data reviews, and read the events they create."
 ---
 
-# Initiate Data Review in Nominal with Python
+# Data review
 
 {.lead}
-How to apply checklists to runs in Nominal using Python, as part of your
+A data review runs a published [checklist](/guides/checklists/authoring.md) against a [run](/guides/runs.md).
+Each place a check fails becomes an [event](/guides/events.md) for an engineer to review.
 
-```{include} /guides/_snippets/install-warning.md
+For checking live data as it arrives, see [Trigger alerts](/guides/streaming/streaming-checklists.md).
+
+```{include} /guides/_snippets/connect-the-client.md
 ```
 
-Data review is the process of:
-1. Applying a checklist to a run
-2. Reviewing time ranges where checks were violated
-3. Determining if violations should be ignored or require further action
+## Run checklists against runs
 
-This guide shows you how to apply a checklist to a run using the Nominal Python client. You can read more on data review in the [Data Review guide](https://docs.nominal.io/core/documentation/platform/flag-events/data-review) in the Core Platform docs.
+{py:meth}`~nominal.core.NominalClient.data_review_builder` returns a {py:class}`~nominal.core.DataReviewBuilder`.
+Add one {py:meth}`~nominal.core.DataReviewBuilder.execute_checklist` per run and checklist pair, then start them all with {py:meth}`~nominal.core.DataReviewBuilder.initiate`:
 
-## Connect to Nominal
+```python
+builder = client.data_review_builder()
+builder.execute_checklist("<RUN_RID>", "<CHECKLIST_RID>", commit="<COMMIT_SHA>")  # pin a version
+builder.execute_checklist("<OTHER_RUN_RID>", "<CHECKLIST_RID>")  # latest version
+builder.add_integration("<INTEGRATION_RID>")  # optional: notify when checks fail
 
-```{include} /guides/_snippets/python/auth.md
+for review in builder.initiate():
+    print(review.nominal_url, len(review.get_events()))
 ```
 
-## Applying Checklists to Runs
+Copy checklist RIDs and commit SHAs from the [Checklists page](https://app.gov.nominal.io/checklists).
+For a run with several assets, pass `asset=` to choose the one to review.
 
-Nominal allows you to apply multiple checklists to multiple runs simultaneously. You can also optionally specify
-integrations to send notifications if violations are found.
+`initiate` waits for the reviews to finish by default, but doesn't wait for notifications.
+Pass `wait_for_completion=False` to return immediately, then call {py:meth}`~nominal.core.DataReview.poll_for_completion` on each review.
 
-1. Locate or Create Run RIDs
+Notifications support Slack, Opsgenie and webhook integrations.
 
-   Find the run RID(s) in the [platform](https://app.gov.nominal.io/runs) or [create new runs with the Nominal client](/guides/runs/overview.md).
-   Then paste the run RID(s) below.
+## Read results later
 
-   ```{literalinclude} /guides/_snippets/code/sdk/python/checklists/data_review_1.py
-   :language: python
-   ```
-
-2. Locate Checklist RIDs and Commits
-
-   Find the checklist RID(s) in the [platform](https://app.gov.nominal.io/checklists).
-   You will also need the commit SHA for the version you want to apply (listed under "Latest version").
-
-   ```{literalinclude} /guides/_snippets/code/sdk/python/checklists/data_review_2.py
-   :language: python
-   ```
-
-3. Optionally, Specify an Integration
-
-   If you would like to send notifications when violations occur, you can specify an integration RID. You can find the integration RID in the [platform](https://app.gov.nominal.io/settings/integrations).
-
-   ```{literalinclude} /guides/_snippets/code/sdk/python/checklists/data_review_3.py
-   :language: python
-   ```
-
-4. Apply Checklists
-
-   Use the Nominal client to create a data review builder, add your integration (optional), and add each request (which associates a run with a checklist).
-   Then initiate the reviews.
-
-   ```{literalinclude} /guides/_snippets/code/sdk/python/checklists/data_review_4.py
-   :language: python
-   ```
-
-You have now applied one or more checklists to your runs, and you'll be able to see any violations that arose.
-
-## Retrieving Data Review Results Later
-
-You can retrieve the results of a data review at any time using the `client.get_data_review()` function.
-
-```{literalinclude} /guides/_snippets/code/sdk/python/checklists/data_review_5.py
-:language: python
+```python
+review = client.get_data_review("<DATA_REVIEW_RID>")
+events = review.get_events()
 ```
+
+{py:meth}`~nominal.core.NominalClient.search_data_reviews` and {py:meth}`~nominal.core.Asset.search_data_reviews` find reviews by run or asset.
+To review the results in the UI, see [Data review](https://docs.nominal.io/core/documentation/platform/flag-events/data-review).

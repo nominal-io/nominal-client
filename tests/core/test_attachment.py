@@ -15,6 +15,7 @@ from google.protobuf import timestamp_pb2
 from nominal.core.asset import Asset
 from nominal.core.attachment import Attachment
 from nominal.core.client import NominalClient
+from nominal.core.filetype import FileType, FileTypes
 from nominal.exceptions import NominalNotFoundError
 from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.attachments.v2 import attachments_pb2
@@ -78,6 +79,16 @@ def object_storage_url() -> Iterator[str]:
             ["properties", "labels"],
             attachments_pb2.Attachment(rid=_RID, properties={"team": "eng"}),
         ),
+        (
+            {"name": "renamed", "is_archived": True},
+            ["title", "is_archived"],
+            attachments_pb2.Attachment(rid=_RID, title="renamed", is_archived=True),
+        ),
+        (
+            {"labels": [], "is_archived": False},
+            ["labels", "is_archived"],
+            attachments_pb2.Attachment(rid=_RID),
+        ),
     ],
 )
 def test_update_masks_passed_fields_and_clears_explicit_empties(
@@ -86,8 +97,9 @@ def test_update_masks_passed_fields_and_clears_explicit_empties(
     """Only passed fields are sent, each under its mask path; an explicitly empty collection is masked to clear it."""
     clients = MagicMock()
     attachment = _attachment(clients)
+    clients.attachment.GetAttachment.side_effect = AssertionError("Use the update response without another fetch")
     clients.attachment.UpdateAttachment.return_value = attachments_pb2.UpdateAttachmentResponse(
-        attachment=_proto_attachment(title="renamed")
+        attachment=_proto_attachment(title="renamed", is_archived=sent.is_archived)
     )
 
     returned = attachment.update(**changes)
@@ -98,6 +110,7 @@ def test_update_masks_passed_fields_and_clears_explicit_empties(
     assert returned is attachment
     assert attachment.name == "renamed"
     assert attachment.labels == ()
+    assert attachment.is_archived is sent.is_archived
 
 
 def test_update_without_fields_refreshes_instead_of_sending_an_empty_mask() -> None:
@@ -119,15 +132,22 @@ def test_update_without_fields_refreshes_instead_of_sending_an_empty_mask() -> N
 def test_archive_state_is_updated_through_its_mask_path(
     set_state: Callable[[Attachment], None], is_archived: bool
 ) -> None:
-    """archive()/unarchive() update only the is_archived path of the attachment."""
+    """Archive controls patch only archive state and refresh all metadata from the response."""
     clients = MagicMock()
     attachment = _attachment(clients)
+    clients.attachment.GetAttachment.side_effect = AssertionError("Use the update response without another fetch")
+    clients.attachment.UpdateAttachment.return_value = attachments_pb2.UpdateAttachmentResponse(
+        attachment=_proto_attachment(title="latest", is_archived=is_archived)
+    )
 
-    set_state(attachment)
+    assert set_state(attachment) is None
 
     request = clients.attachment.UpdateAttachment.call_args.args[0]
     assert list(request.update_mask.paths) == ["is_archived"]
     assert request.attachment == attachments_pb2.Attachment(rid=_RID, is_archived=is_archived)
+    assert attachment.is_archived is is_archived
+    assert attachment.name == "latest"
+    assert attachment.labels == ()
 
 
 def test_from_proto_keeps_nanosecond_created_at_and_detaches_properties() -> None:
@@ -148,10 +168,8 @@ def test_from_proto_keeps_nanosecond_created_at_and_detaches_properties() -> Non
 def test_get_attachments_splits_requests_at_the_batch_limit() -> None:
     """More RIDs than one BatchGetAttachments request accepts are fetched in successive batches."""
     clients = MagicMock()
-    clients.attachment.BatchGetAttachments.side_effect = lambda request: (
-        attachments_pb2.BatchGetAttachmentsResponse(
-            attachments=[_proto_attachment(rid) for rid in request.attachment_rids]
-        )
+    clients.attachment.BatchGetAttachments.side_effect = lambda request: attachments_pb2.BatchGetAttachmentsResponse(
+        attachments=[_proto_attachment(rid) for rid in request.attachment_rids]
     )
     rids = [f"ri.attachments.test.attachment.{i}" for i in range(1001)]
 
@@ -186,25 +204,35 @@ def test_list_attachments_leaves_out_inaccessible_attachments(fake_rpc_error) ->
     assert [a.rid for a in attachments] == [_RID]
 
 
-def test_create_attachment_from_io_creates_in_the_resolved_workspace() -> None:
-    """The created attachment references the uploaded file and is placed in the client's resolved workspace."""
+@pytest.mark.parametrize(
+    ("name", "file_type", "expected_filename"),
+    [
+        ("report.pdf", FileTypes.BINARY, "report.pdf"),
+        ("report.pdf", FileType(".pdf", "application/pdf"), "report.pdf"),
+        ("report", FileType(".pdf", "application/pdf"), "report.pdf"),
+        ("report.weird", FileType(".pdf", "application/pdf"), "report.weird"),
+    ],
+)
+def test_attachment_filename_defaults_preserve_title_and_workspace(name, file_type, expected_filename) -> None:
+    """Attachment filenames default missing extensions while preserving the requested title and workspace."""
     clients = MagicMock()
     clients.resolve_default_workspace_rid.return_value = "ri.workspace.test"
     clients.attachment.CreateAttachment.return_value = attachments_pb2.CreateAttachmentResponse(
-        attachment=_proto_attachment(title="report.pdf")
+        attachment=_proto_attachment(title=name)
     )
 
-    with patch("nominal.core.client.upload_multipart_io", return_value="s3://bucket/report.pdf"):
+    with patch("nominal.core._utils.multipart.put_multipart_upload", return_value="s3://bucket/report.pdf") as upload:
         attachment = NominalClient(_clients=clients).create_attachment_from_io(
-            io.BytesIO(b"data"), "report.pdf", labels=["monthly"]
+            io.BytesIO(b"data"), name, file_type=file_type, labels=["monthly"]
         )
 
+    assert upload.call_args.args[2] == expected_filename
     request = clients.attachment.CreateAttachment.call_args.args[0]
     assert request.workspace_rid == "ri.workspace.test"
     assert request.attachment == attachments_pb2.Attachment(
-        s3_path="s3://bucket/report.pdf", title="report.pdf", labels=["monthly"]
+        s3_path="s3://bucket/report.pdf", title=name, labels=["monthly"]
     )
-    assert attachment.name == "report.pdf"
+    assert attachment.name == name
 
 
 def test_get_attachment_translates_not_found(fake_rpc_error) -> None:

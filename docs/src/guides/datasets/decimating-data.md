@@ -1,108 +1,101 @@
 ---
 myst:
   html_meta:
-    description: "Retrieve decimated data points in Python and display them in a time series"
+    description: "Read decimated channel data for charts, and fetch more detail as you zoom in."
 ---
 
-# Retrieve decimated data points in Python
+# Decimate data
 
 {.lead}
-Retrieve decimated data points in Python and display them in a time series
+Decimation reads a fixed number of time buckets, each with the minimum, maximum, mean, count and variance of its points.
+It charts long, high-rate recordings quickly while keeping spikes visible.
 
-When exploring large datasets, it is often useful to decimate the data so it can be faster to download and visualize.
-Decimation is an optimization that reduces the number of transmitted and plotted points when visualizing high-volume data. Nominal uses decimation to maintain performance on time series and scatter plots by bucketing points when datasets exceed a large threshold. Zooming in sufficiently reveals full-resolution data within the selected range.
-
-The Nominal platform has a fast decimation service that retains details in the signal. You can see this in
-action on the Nominal platform when viewing a timeseries chart in a workbook. This chart shows a decimated signal while
-retaining details, retrieving higher resolution data points as you zoom in.
-
-This guide demonstrates how to retrieve decimated data points from the Nominal platform in a Jupyter notebook using
-Python and display them in an interactive time series chart. The chart will update to show higher-resolution data as you
-zoom in, similar to the behavior in the Nominal workbook.
+The chart needs `pip install plotly`, and zooming needs `ipywidgets` in [Jupyter](https://jupyter.org/).
 
 ```{video} https://res.cloudinary.com/didkpxvqu/video/upload/v1732190709/decimate_zoom_lqicxl.mov
 ```
 
-## Prerequisites
-
-Make sure you have the following Python packages installed:
- - Nominal
- - jupyterlab
- - pandas
- - plotly
- - ipywidgets
-
-You can install them all using:
-```shell
-pip3 install nominal jupyterlab pandas plotly ipywidgets
+```{include} /guides/_snippets/connect-the-client.md
 ```
 
-## Generate a sample dataset
+## Upload sample data
 
-Generate a sample dataset with 720,000 rows of random data:
+One hour of a 200 Hz signal is 720,000 points.
+This example generates one, with a few spikes, and uploads it with {py:func}`~nominal.thirdparty.pandas.upload_dataframe`:
 
-```{literalinclude} /guides/_snippets/code/data_retrieval/retrieve_decimated_1.py
-:language: python
+```python
+from datetime import datetime, timedelta, timezone
+
+import numpy as np
+import pandas as pd
+
+from nominal.thirdparty.pandas import upload_dataframe
+
+start = datetime(2026, 9, 10, 14, 0, tzinfo=timezone.utc)
+end = start + timedelta(hours=1)
+n = 720_000
+
+value = np.random.normal(0, 0.3, n).cumsum() + 50
+value[np.random.choice(n, 10)] *= 2  # spikes that decimation keeps
+df = pd.DataFrame({"time": start.timestamp() + np.arange(n) / 200, "value": value})
+
+dataset = upload_dataframe(client, df, "Decimation sample", "time", timestamp_type="epoch_seconds")
+channel = dataset.get_channel("value")
 ```
 
-This should display a Pandas DataFrame with a `Time` column and a `value` column with 720,000 rows.
+## Read decimated data
 
-## Upload the dataset to Nominal
+{py:func}`~nominal.thirdparty.pandas.channel_to_dataframe_decimated` returns one row per bucket:
 
-Before uploading the data, ensure you're connected to Nominal.
+```python
+from nominal.thirdparty.pandas import channel_to_dataframe_decimated
 
-```{include} /guides/_snippets/python/auth.md
+df = channel_to_dataframe_decimated(channel, start, end, buckets=2000)
 ```
 
-Upload the dataset to Nominal using the `upload_dataframe()` method:
+The columns are `min`, `max`, `mean`, `count` and `variance`.
+When the range has fewer than 1,000 points, it returns them unchanged, in one `value` column.
+It works for `DOUBLE` and `INT` channels.
 
-```{literalinclude} /guides/_snippets/code/data_retrieval/retrieve_decimated_2.py
-:language: python
+## Chart it and zoom in
+
+Plotting the bucket minimum and maximum as a band shows the signal's full range:
+
+```python
+import plotly.graph_objects as go
+
+
+def band(df: pd.DataFrame) -> list[go.Scatter]:
+    if "value" in df.columns:  # raw points
+        return [go.Scatter(x=df.index, y=df["value"], mode="lines")]
+    return [
+        go.Scatter(x=df.index, y=df["max"], mode="lines", line_width=0, line_shape="vh"),
+        go.Scatter(x=df.index, y=df["min"], mode="lines", line_width=0, line_shape="vh", fill="tonexty"),
+    ]
+
+
+fig = go.FigureWidget(band(df), layout={"showlegend": False})
+
+
+def on_zoom(layout, x_range):  # fetch 2,000 buckets for the visible range
+    zoomed = channel_to_dataframe_decimated(channel, f"{x_range[0]}Z", f"{x_range[1]}Z", buckets=2000)
+    with fig.batch_update():
+        fig.data = []
+        fig.add_traces(band(zoomed))
+
+
+fig.layout.on_change(on_zoom, "xaxis.range")
+fig
 ```
 
-This should display the dataset metadata.
-
-:::{note}
-
-You can access this dataset later on by it's rid. You can find the rid in the output of the code above or look it
-up on the Nominal platform in the "Datasources" section and enter it in the `client.get_dataset()` function
-:::
-
-## Retrieve decimated data points
-
-With the dataset uploaded, retrieve decimated data points for a {abbr}`Channel (A named signal for a series of measurements or computed values (example: voltage, pressure, system state).)` using `channel_to_dataframe_decimated()` from `nominal.thirdparty.pandas`.
-
-```{literalinclude} /guides/_snippets/code/data_retrieval/retrieve_decimated_3.py
-:language: python
-```
-
-This should display a Pandas DataFrame with the 2000 decimated data points.
-
-## Display the data in a time series chart
-
-Display the data in a time series chart using Plotly:
-
-```{literalinclude} /guides/_snippets/code/data_retrieval/retrieve_decimated_4.py
-:language: python
-```
-
-This will display a time series chart with the decimated data points. Note the outliers in the signal that are preserved.
+Zooming in requests new buckets for the visible range, so detail increases until the chart shows raw points.
 
 ![Decimated chart](/guides/images/b4/decimated_lwyjmn.png)
 
-## Increase resolution when zooming in
+(compute-filter-limits)=
+## Compute request limits
 
-When you zoom in on the chart, the resolution of the data points will not increase.
-
-![Decimated chart zoom low](/guides/images/b4/decimated_zoom_low_k2txen.png)
-
-This section adds an event handler and requests higher resolution data points when zooming in.
-
-```{literalinclude} /guides/_snippets/code/data_retrieval/retrieve_decimated_5.py
-:language: python
-```
-
-This will display a time series chart with the decimated data points. When you zoom in, the resolution of the data
-increases.
-
-![Decimated chart zoom high](/guides/images/b4/decimated_zoom_high_ieuvxm.png)
+When decimating by bucket count, request 1 to 10,000 buckets per series.
+Each exact tag filter accepts up to 256 key-value pairs. Keys must be 1 to 1,000 characters long.
+Values can be empty and can contain up to 10,000 characters.
+These tag limits apply to channel log searches, Compute expressions, pandas decimation, and Polars export sizing.

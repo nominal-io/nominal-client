@@ -1,161 +1,105 @@
 ---
 myst:
   html_meta:
-    description: "Save and upload chart animations as video with Python and Nominal"
+    description: "Render a simulation as video and upload it with the simulation's channels, so they play back together."
 ---
 
-# Save plot animations as video in Python
+# Chart animations
 
 {.lead}
-Save and upload chart animations as video with Python and Nominal
+Render an animated chart of a simulation as a video, then upload it next to the simulation's channels so you can replay them together.
+This example simulates a double pendulum.
 
-For time-resolved simulations, you may want to save a dynamic (animated) plot
-as a video so that it can be played back in sync with other simulation variables.
-This guide describes how to accomplish this with the "double pendulum simulation" as an example.
-
-```{include} /guides/_snippets/about-nominal-video.md
-```
-
-This guide demonstrates how to upload a video file to Nominal in Python.
-Other guides in the Video section demonstrate basic Python video analysis
-and computer vision for video pre-processing prior to Nominal upload.
-
-## Double pendulum simulation
-
-The double pendulum is a classic physics problem: two pendulums attached end to end, where
-the motion of one pendulum influences the other, creating complex, chaotic dynamics. The
-system demonstrates how even simple systems can exhibit unpredictable behavior due to
-sensitivity to initial conditions.
-
-If you've never seen the double pendulum simulation, below is a time-resolved animation of its solution.
-Note that the simulation length is 25 seconds.
-
-```{literalinclude} /guides/_snippets/code/sdk/python/video/video_animations_1.py
-:language: python
-```
-
-```{video} /guides/images/b2/CleanShot_2024-10-17_at_19.05.06_nnna1m.mp4
-:loop:
-:alt: double-pendulum
-```
-
-## Convert animation to video
-
-To convert the Plotly animation to a video, install the `imageio` library with the `ffmpeg` plugin:
-
-`pip3 install imageio[ffmpeg]`
-
-Prior to running the above command, you'll also want to install the underlying `ffmpeg` library.
-On a Mac you can install this with `brew install ffmpeg`. For installation instructions for
-other operating systems, please see the official [FFmpeg download page](https://www.ffmpeg.org/download.html).
-
-For more information about this plugin, please refer to the
-[imageio docs](https://imageio.readthedocs.io/en/v2.10.0/reference/_backends/imageio.plugins.ffmpeg.html).
-
-Now modify the simulation code above to save an image for each animation frame
-with Plotly's `write_image()` function. At the end of the simulation, stitch the
-images together into a video with imageio's
-[`get_writer()`](https://imageio.readthedocs.io/en/v2.9.0/userapi.html#imageio.get_writer) function.
-
-```{literalinclude} /guides/_snippets/code/sdk/python/video/video_animations_2.py
-:language: python
-```
-
-Note that the simulation video has been saved to *double_pendulum.mp4*.
-
-## Display video inline
-
-```{include} /guides/_snippets/inline-video.md
-```
+The examples also need `pip install scipy matplotlib "imageio[ffmpeg]"`.
 
 ```{video} https://res.cloudinary.com/didkpxvqu/video/upload/v1729218249/double_pendulum_ozyjtj.mp4
 ```
 
-## Save simulation channels
-
-Run the same simulation a final time to extract channels such as the pendulum
-fulcrum's heights, momentums, PEs and KEs.
-
-:::{note}
-
-Simulations are often time-consuming to run. In practice, extract the
-simulation result, video frames, and important channel values in a single pass. For the pedagogical
-purposes of this tutorial, the extraction of these 3 artifacts is separated into 3
-identical but separate simulation runs.
-:::
-
-```{literalinclude} /guides/_snippets/code/sdk/python/video/video_animations_3.py
-:language: python
+```{include} /guides/_snippets/connect-the-client.md
 ```
 
-![simulation-dataframe](/guides/images/b2/8b65a3ab-469e-407f-bdb9-5fa2a6a6a900.png)
+## Simulate and save the channels
 
-The channel data is saved in a CSV file: *double_pendulum_full_headers.csv*.
+Solve the equations of motion once, and save the channels with absolute timestamps:
 
-Finally, upload the channels and video to Nominal so they can be visualized together.
+```python
+from datetime import datetime, timedelta, timezone
 
-## Connect to Nominal
+import numpy as np
+import pandas as pd
+from scipy.integrate import solve_ivp
 
-```{include} /guides/_snippets/python/auth.md
+g, L = 9.81, 1.0  # both arms 1 m long, both masses 1 kg
+
+
+def pendulum(t, y):
+    theta1, z1, theta2, z2 = y
+    d = theta2 - theta1
+    den = 2 * L - L * np.cos(d) ** 2
+    dz1 = (L * z1**2 * np.sin(d) * np.cos(d) + g * np.sin(theta2) * np.cos(d) + L * z2**2 * np.sin(d) - 2 * g * np.sin(theta1)) / den
+    dz2 = (-L * z2**2 * np.sin(d) * np.cos(d) + 2 * (g * np.sin(theta1) * np.cos(d) - L * z1**2 * np.sin(d) - g * np.sin(theta2))) / den
+    return [z1, dz1, z2, dz2]
+
+
+t = np.linspace(0, 25, 500)  # 25 s at 20 frames per second
+theta1, _, theta2, _ = solve_ivp(pendulum, (0, 25), [np.pi / 2, 0, np.pi / 2, 0], t_eval=t).y
+x1, y1 = L * np.sin(theta1), -L * np.cos(theta1)
+x2, y2 = x1 + L * np.sin(theta2), y1 - L * np.cos(theta2)
+
+start = datetime.now(timezone.utc)
+pd.DataFrame(
+    {
+        "time": start.timestamp() + t,
+        "height_1": y1 + 2 * L,
+        "height_2": y2 + 2 * L,
+        "speed_2": np.hypot(np.gradient(x2, t), np.gradient(y2, t)),
+    }
+).to_csv("pendulum.csv", index=False)
 ```
 
-## Create a run
+## Render the video
 
-Start by creating a run to attach the video and channel data to.
+Draw one frame per time step and write them to an MP4 with [imageio](https://imageio.readthedocs.io/):
 
-```{include} /guides/_snippets/what-is-a-run.md
+```python
+import imageio.v2 as imageio
+import matplotlib.pyplot as plt
+
+fig, ax = plt.subplots(figsize=(6, 6))
+with imageio.get_writer("pendulum.mp4", fps=20) as writer:
+    for i in range(len(t)):
+        ax.clear()
+        ax.set(xlim=(-2, 2), ylim=(-2, 2))
+        ax.plot([0, x1[i], x2[i]], [0, y1[i], y2[i]], "o-")
+        fig.canvas.draw()
+        writer.append_data(np.asarray(fig.canvas.buffer_rgba())[..., :3])
 ```
 
-```{literalinclude} /guides/_snippets/code/sdk/python/video/video_animations_4.py
-:language: python
+The frame rate matches the simulation's time step, so the video lasts as long as the simulation.
+
+## Upload the channels and the video
+
+Upload both to one dataset. The video starts at the simulation's first timestamp:
+
+```python
+asset = client.get_or_create_asset_by_properties({"model": "double-pendulum"}, name="Double pendulum")
+dataset = asset.get_or_create_dataset("simulation")
+dataset.add_tabular_data("pendulum.csv", timestamp_column="time", timestamp_type="epoch_seconds").poll_until_ingestion_completed()
+dataset.add_video("pendulum.mp4", channel="pendulum_video", start=start).poll_until_ingestion_completed()
+
+run = asset.create_run("Double pendulum", start=start, end=start + timedelta(seconds=25))
+print(run.nominal_url)
 ```
 
-## Add video to the dataset
+If the video drifts from the channels, change its start with `update(starting_timestamp=...)` on the file from {py:meth}`~nominal.core.Dataset.list_video_files`.
+See [Video ingest](/guides/video/video-ingest.md) for other options.
 
-Nominal video uploads need an absolute start time. Grab this start time from the channel dataframe:
+## Replay it in a workbook
 
-```{literalinclude} /guides/_snippets/code/sdk/python/video/video_animations_5.py
-:language: python
-```
-`2024-10-16T22:47:54.600400`
-
-Upload the video as a channel on the same dataset that holds the pendulum measurements:
-
-```{literalinclude} /guides/_snippets/code/sdk/python/video/video_animations_6.py
-:language: python
-```
-
-That dataset is already attached to the run, so the new video channel appears there as soon as it
-finishes ingesting:
-
-```{literalinclude} /guides/_snippets/code/sdk/python/video/video_animations_7.py
-:language: python
-```
-
-## Adjust Video Start
-
-Nominal has many tools to precisely sync video playback with channel data, which is typically
-extracted from the video or recorded independently at the same time.
-
-If you select the dataset on the [datasets page](https://app.gov.nominal.io/data-sources?sidebar=allDatasets)
-(login required), then you can adjust metadata such as a video file's start timestamp. In Python,
-use `VideoDatasetFile.update(starting_timestamp=...)` on a file from `Dataset.list_video_files()`.
-
-![video-start-date](/guides/images/b2/31f8a27b-ba94-45fb-803b-92ffd524a814.png)
-
-## Create a workbook
-
-The simulation video and channel data are now uploaded on the Nominal platform,
-where they can be collaboratively analyzed and benchmarked against real-world data.
-
-Below is an example Nominal workbook that syncs the pendulum fulcrum heights with the pendulum simulation video playback:
+In a workbook on the run, add a video panel for `pendulum_video` and a chart of `height_1` and `height_2`.
+Playing the video moves the chart's cursor with it.
 
 ```{video} /guides/images/b2/CleanShot_2024-10-17_at_09.12.40_hoivoh.mp4
 :loop:
-:alt: simulation-workbook
+:alt: A workbook replaying the pendulum video next to its height channels
 ```
-
-Other channels such as pendulum fulcrum momentum, acceleration, and kinetic energy can also be plotted. Workbook transforms and formulas
-can be used to calculate derived channels such as the RMS acceleration.
-
-As an exercise, consider solving the simulation with a different ODE solver and comparing the results in a Nominal workbook.

@@ -10,6 +10,7 @@ from nominal_api import ingest_api
 
 from nominal.core._utils.api_tools import HasRid, RefreshableConjureMixin
 from nominal.core._utils.frontend_urls import ingestion_job_url
+from nominal.core.bounds import Bounds
 from nominal.core.dataset_file import (
     DatasetFile,
     _dataset_file_from_conjure,
@@ -32,6 +33,10 @@ class IngestionJobStatus(Enum):
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
+    DELETION_IN_PROGRESS = "DELETION_IN_PROGRESS"
+    """The ingest job is being deleted."""
+    DELETED = "DELETED"
+    """The ingest job has been deleted."""
     UNKNOWN = "UNKNOWN"
     """Unknown or unrecognized status returned by a newer server."""
 
@@ -50,6 +55,10 @@ class IngestionJobStatus(Enum):
                 result = cls.FAILED
             case "CANCELLED":
                 result = cls.CANCELLED
+            case "DELETION_IN_PROGRESS":
+                result = cls.DELETION_IN_PROGRESS
+            case "DELETED":
+                result = cls.DELETED
             case _:
                 result = cls.UNKNOWN
         return result
@@ -68,6 +77,10 @@ class IngestionJobStatus(Enum):
                 result = ingest_api.IngestJobStatus.FAILED
             case "CANCELLED":
                 result = ingest_api.IngestJobStatus.CANCELLED
+            case "DELETION_IN_PROGRESS":
+                result = ingest_api.IngestJobStatus.DELETION_IN_PROGRESS
+            case "DELETED":
+                result = ingest_api.IngestJobStatus.DELETED
             case _:
                 result = ingest_api.IngestJobStatus.UNKNOWN
         return result
@@ -203,6 +216,24 @@ class IngestionJob(HasRid, RefreshableConjureMixin[ingest_api.IngestJob]):
         """
         return list(self._iter_dataset_files())
 
+    def file_bounds(self) -> Bounds | None:
+        """Return the time range spanned by the dataset files this ingest job has produced so far.
+
+        The range runs from the earliest file start to the latest file end. Files without bounds, such as
+        ones still ingesting or that failed, are left out. Like `dataset_files()`, this is a point-in-time
+        snapshot; wait on `as_files_ingested()` first to cover every file the job produces.
+
+        Returns:
+            The combined bounds, or None if no file has bounds yet.
+        """
+        file_bounds = [file.bounds for file in self._iter_dataset_files() if file.bounds is not None]
+        if not file_bounds:
+            return None
+        return Bounds(
+            start=min(bounds.start for bounds in file_bounds),
+            end=max(bounds.end for bounds in file_bounds),
+        )
+
     def _poll_for_new_files(self, seen_file_ids: AbstractSet[str]) -> tuple[bool, list[DatasetFile]]:
         """Refresh this job once, returning whether it can still produce files and any not yet seen.
 
@@ -282,6 +313,8 @@ class IngestionJob(HasRid, RefreshableConjureMixin[ingest_api.IngestJob]):
         Yielded files may have failed: a job can complete with some of its files FAILED, so check
         `ingest_status` on each yielded file if that matters. A job that was cancelled yields whatever
         did ingest and logs a warning, since a cancelled job is the caller getting what they asked for.
+        Jobs with status ``DELETION_IN_PROGRESS`` or ``DELETED`` also stop job polling, yield any
+        listed files as they finish ingesting, and log a warning; this does not wait for deletion.
 
         Unlike the free function `nominal.core.as_files_ingested`, which only ever reports per-file
         status, this raises when the job itself fails — a failed job can have no files to report the

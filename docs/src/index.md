@@ -1,25 +1,26 @@
 ---
 myst:
   html_meta:
-    description: "Guides, examples and API reference for the Nominal Python SDK."
+    description: "Guides, examples and reference for the Nominal Python Client."
 ---
 
-# Nominal Python SDK
+# Nominal Python Client
 
 {.lead}
-Upload, stream, organize and retrieve test data on [Nominal](https://nominal.io) from Python.
+An Open-source Python library for working with the [Nominal](https://nominal.io) platform.  It allows you to automate data upload, streaming, and retrieval. 
 
-```bash
-pip install nominal
-```
+## Intro
+Once you [install](/guides/install.md) the library  and set-up your [API keys](/guides/api-keys-setup.md), you can easily upload data to Nominal.
 
 ```python
 from nominal.core import NominalClient
 
-client = NominalClient.from_profile("default")
-asset = client.get_or_create_asset_by_properties({"serial_number": "SN-0042"}, name="Test stand 4")
-dataset = asset.get_or_create_dataset("primary", name="Test stand 4 data")
-dataset.add_tabular_data("run_042.csv", timestamp_column="timestamp", timestamp_type="iso_8601")
+client  = NominalClient.from_profile("default")
+asset   = client.get_or_create_asset_by_properties({"serial": "SN42"}, name="Test stand SN42")
+dataset = asset.get_or_create_dataset("primary")
+file    = dataset.add_tabular_data("run.csv", timestamp_column="time", timestamp_type="iso_8601")  # your CSV
+file.poll_until_ingestion_completed()  # raises NominalIngestError if the ingest fails
+print(asset.nominal_url)
 ```
 
 ## Let's go
@@ -27,19 +28,20 @@ dataset.add_tabular_data("run_042.csv", timestamp_column="timestamp", timestamp_
 ::::{grid} 1 1 2 2
 :gutter: 2
 
-:::{grid-item-card} {octicon}`rocket` Quickstart
-:link: guides/quickstart
-:link-type: doc
-
-Create an asset, upload a CSV and stream live data.
-:::
-
-:::{grid-item-card} {octicon}`key` Authenticate
-:link: guides/authentication
+:::{grid-item-card} {octicon}`key` API keys setup
+:link: guides/api-keys-setup
 :link-type: doc
 
 Create an API key and save it as a profile.
 :::
+:::{grid-item-card} {octicon}`rocket` Quickstart
+:link: guides/quickstart
+:link-type: doc
+
+Upload a file, stream data, mark a run and read it back.
+:::
+
+
 
 :::{grid-item-card} {octicon}`code` Examples
 :link: examples/index
@@ -48,30 +50,36 @@ Create an API key and save it as a profile.
 Full, runnable scripts.
 :::
 
-:::{grid-item-card} {octicon}`book` SDK reference
-:link: sdk/index
+:::{grid-item-card} {octicon}`book` Reference
+:link: ref/index
 :link-type: doc
 
 Every class, function and `nom` command.
 :::
 ::::
 
-<!-- Guides section: navigation follows the Python section of the Fern docs (fern/products/core.yaml) -->
-
+ 
 ```{toctree}
 :hidden:
 :caption: Get started
 
 Overview <self>
+Install <guides/install>
+API keys setup <guides/api-keys-setup>
 Quickstart <guides/quickstart>
-Authenticate <guides/authentication>
-Data integration tutorial <guides/data-integration-tutorial>
-Networking and TLS <networking-tls>
 ```
 
 ```{toctree}
 :hidden:
-:caption: Command line interface
+:caption: Tutorials
+
+Upload and stream tutorial <guides/longstart>
+Data integration tutorial <guides/data-integration-tutorial>
+```
+
+```{toctree}
+:hidden:
+:caption: CLI
 
 Overview <guides/cli/overview>
 Download data <guides/cli/downloading-data>
@@ -84,6 +92,7 @@ Instrumentation sheets <guides/cli/instrumentation-sheets>
 
 Overview <guides/datasets/overview>
 CSV <guides/datasets/csv>
+Journal JSON <guides/datasets/journal-json>
 HDF5 <guides/datasets/hdf-5>
 PX4 <guides/datasets/px-4>
 Export data <guides/datasets/export-data>
@@ -94,47 +103,30 @@ Avro streams <guides/datasets/avro-streams>
 
 ```{toctree}
 :hidden:
+:caption: Concepts
+
+Runs <guides/runs>
+Assets <guides/assets>
+Asset types <guides/assets/asset-types>
+Workbooks <guides/workbooks>
+Events <guides/events>
+Analyst skills <guides/skills>
+```
+
+```{toctree}
+:hidden:
 :caption: Stream
 
 Overview <guides/streaming/overview>
+Logs <guides/streaming/logs>
 Trigger alerts <guides/streaming/streaming-checklists>
-Use connections (deprecated) <guides/streaming/using-connections>
-```
-
-```{toctree}
-:hidden:
-:caption: Runs
-
-Overview <guides/runs/overview>
-Log files <guides/runs/log-files>
-```
-
-```{toctree}
-:hidden:
-:caption: Assets
-
-Overview <guides/assets/overview>
-Log files <guides/assets/log-files>
-```
-
-```{toctree}
-:hidden:
-:caption: Workbooks
-
-Overview <guides/workbooks/overview>
-```
-
-```{toctree}
-:hidden:
-:caption: Events
-
-Overview <guides/events/overview>
 ```
 
 ```{toctree}
 :hidden:
 :caption: Auto-flag events
 
+Authoring checklists as code <guides/checklists/authoring>
 Data review <guides/checklists/data-review>
 ```
 
@@ -151,56 +143,85 @@ Object identification <guides/video/object-identification>
 
 ```{toctree}
 :hidden:
-:caption: Advanced Ingest Guides
+:caption: Drives
+
+Overview <guides/drives/overview>
+```
+
+```{toctree}
+:hidden:
+:caption: Ingest guides
 
 Ingest jobs <guides/ingest/ingestion-jobs>
 File extractors <guides/extractors/overview>
 ```
 
 
-<!-- Examples section: pages generated by _ext/examples.py -->
+<!-- Examples section: the gallery page, then every page in examples/ except that index -->
 
 ```{toctree}
 :hidden:
 :caption: Examples
+:glob:
 
-examples/index
+Gallery <examples/index>
+examples/*
 ```
 
 ```{toctree}
 :hidden:
-:caption: SDK
+:caption: Reference
 :maxdepth: 2
 
-Overview <sdk/index>
-Core SDK <sdk/core>
-Timestamps <sdk/ts>
-Ibis <sdk/ibis>
-Exceptions <sdk/exceptions>
-nom CLI <sdk/cli>
+Overview <ref/index>
+Core <ref/core/index>
+Timestamps <ref/ts/index>
+Exceptions <ref/exceptions>
 ```
 
 ```{toctree}
 :hidden:
-:caption: Third-party
-:maxdepth: 2
+:caption: Command Line
+:maxdepth: 1
 
-Integrations <sdk/thirdparty/index>
+nom CLI <ref/cli>
 ```
 
 ```{toctree}
 :hidden:
-:caption: Experimental
-:maxdepth: 2
+:caption: Experiments
+:maxdepth: 1
 
-Experimental <sdk/experimental/index>
+ref/experimental/analyst
+ref/experimental/compute
+ref/experimental/compute-as-code
+ref/experimental/derived_datasets
+ref/experimental/extractors
+ref/experimental/drives
+ref/experimental/ingest
+ref/experimental/migration
+ref/experimental/spatial
+ref/experimental/video
+ref/experimental/video_processing
 ```
 
 ```{toctree}
 :hidden:
-:caption: Changelog
+:caption: Third-Party Integrations
+:maxdepth: 1
 
-sdk/changelog
+ref/ibis/index
+ref/thirdparty/matlab
+ref/thirdparty/pandas
+ref/thirdparty/polars
+ref/thirdparty/tdms
+```
+
+```{toctree}
+:hidden:
+:caption: Releases
+
+ref/changelog
 ```
 
 ```{toctree}

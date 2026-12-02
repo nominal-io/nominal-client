@@ -1,34 +1,66 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 from io import TextIOBase
 from pathlib import Path
-from types import MappingProxyType
-from typing import BinaryIO, Iterable, Mapping, Self, Sequence, TypeAlias, overload
+from typing import BinaryIO, Iterable, Literal, Mapping, Protocol, Self, Sequence, TypeAlias, overload
 
-from nominal_api import api, ingest_api, scout_catalog, scout_video_api
+from google.protobuf.field_mask_pb2 import FieldMask
+from nominal_api import (
+    api,
+    datasource_api,
+    ingest_api,
+    scout_catalog,
+    scout_video_api,
+)
 
+from nominal._utils import batched
+from nominal._utils.deprecation_tools import warn_on_deprecated_argument
+from nominal.core import _display
+from nominal.core._clientsbunch import ProtoWriteService
 from nominal.core._stream.batch_processor import process_log_batch
-from nominal.core._stream.write_stream import LogStream, WriteStream
+from nominal.core._stream.factory import create_dataset_stream
+from nominal.core._stream.write_stream import DataStream, LogStream, WriteStream
 from nominal.core._types import PathLike
-from nominal.core._utils.api_tools import RefreshableConjureMixin
+from nominal.core._utils.api_tools import HasRid, RefreshableConjureMixin
 from nominal.core._utils.api_types import NominalProperties
 from nominal.core._utils.frontend_urls import dataset_url
-from nominal.core._utils.multipart import path_upload_name, upload_multipart_file, upload_multipart_io
-from nominal.core._utils.pagination_tools import search_dataset_files_paginated
+from nominal.core._utils.grpc_tools import translate_grpc_errors
+from nominal.core._utils.multipart import upload_multipart_file, upload_multipart_io
+from nominal.core._utils.pagination_tools import paginate_grpc, search_dataset_files_paginated
+from nominal.core._utils.properties import (
+    properties_from_conjure,
+    typed_properties_to_conjure,
+)
 from nominal.core._utils.query_tools import create_search_dataset_files_query
 from nominal.core.bounds import Bounds
+from nominal.core.channel import BatchAddChannelsResult, Channel, ChannelDataType, CreateChannelRequest
 from nominal.core.containerized_extractor import ContainerizedExtractor, _get_containerized_extractor
 from nominal.core.dataset_file import DatasetFile, _dataset_file_from_conjure
-from nominal.core.datasource import DataSource
 from nominal.core.filetype import FileType, FileTypes
 from nominal.core.ingestion_job import IngestionJob
 from nominal.core.log import LogPoint, _write_logs
+from nominal.core.marking import MarkableMixin, Marking
+from nominal.core.retention import (
+    RetentionExemption,
+    RetentionPolicy,
+    _policy_from_conjure,
+    _policy_to_proto,
+)
+from nominal.core.unit import UnitMapping, _error_on_invalid_units, _unit_symbol_from_unit_like
 from nominal.core.video import _build_video_file_timestamp_manifest
 from nominal.core.video_dataset_file import VideoDatasetFile
 from nominal.exceptions import NominalIngestError, NominalVideoTimestampModeError
+from nominal.protos.authentication.users.v1 import users_pb2_grpc
+from nominal.protos.authorization.roles.v1 import roles_pb2_grpc
+from nominal.protos.channel_writer.v1 import nominal_channel_writer_pb2_grpc
+from nominal.protos.channelmetadata.v1 import channel_metadata_pb2
+from nominal.protos.seriesmetadata.v1 import series_metadata_pb2, series_metadata_pb2_grpc
+from nominal.protos.storage.v1 import dataset_retention_pb2, dataset_retention_pb2_grpc
+from nominal.protos.units.v1 import units_pb2_grpc
 from nominal.ts import (
     Epoch,
     IntegralNanosecondsUTC,
@@ -37,28 +69,137 @@ from nominal.ts import (
     _AnyTimestampType,
     _InferrableTimestampType,
     _SecondsNanos,
+    _time_range_to_proto,
     _to_typed_timestamp_type,
     _validate_timestamp_pair,
 )
 
 logger = logging.getLogger(__name__)
 
+_DEFAULT_CHANNEL_BATCH_SIZE = 500
+_MAX_CHANNEL_UPDATE_BATCH_SIZE = 10_000
+
 DatasetBounds: TypeAlias = Bounds
 
 
 @dataclass(frozen=True)
-class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]):
+class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.EnrichedDataset]):
+    """A collection of channels populated by uploaded files and streamed data."""
+
+    rid: str
+    _clients: _Clients = field(repr=False)
     name: str
     description: str | None
     properties: NominalProperties
     labels: Sequence[str]
     bounds: DatasetBounds | None
     is_archived: bool
+    retention_policy: RetentionPolicy
+    """How long this dataset's data is retained. A policy type this client version does not recognize is an
+    `UnknownRetentionPolicy`."""
+
+    class _Clients(
+        Channel._Clients,
+        IngestionJob._Clients,
+        ContainerizedExtractor._Clients,
+        Marking._Clients,
+        Protocol,
+    ):
+        @property
+        def dataset_retention(self) -> dataset_retention_pb2_grpc.DatasetRetentionServiceStub: ...
+        @property
+        def units(self) -> units_pb2_grpc.UnitsServiceStub: ...
+        @property
+        def storage_writer(self) -> nominal_channel_writer_pb2_grpc.NominalChannelWriterServiceStub: ...
+        @property
+        def proto_write(self) -> ProtoWriteService: ...
+        @property
+        def series_metadata(self) -> series_metadata_pb2_grpc.SeriesMetadataServiceStub: ...
+        # Used by the experimental dataset-owner helpers.
+        @property
+        def users(self) -> users_pb2_grpc.UserServiceStub: ...
+        @property
+        def roles(self) -> roles_pb2_grpc.RoleServiceStub: ...
 
     @property
     def nominal_url(self) -> str:
         """Returns a URL to the page in the nominal app containing this dataset"""
         return dataset_url(self._clients, self.rid)
+
+    @_display.card
+    def _repr_html_(self) -> str | None:
+        if self.bounds is None:
+            bounds_fields = [("Data", "none yet")]
+        else:
+            bounds_fields = [
+                ("Start", _display.timestamp(self.bounds.start)),
+                ("End", _display.timestamp(self.bounds.end)),
+                ("Duration", _display.duration(self.bounds.duration)),
+            ]
+        # The files load once, for their section and for the diagram.
+        files = _display.start(self._first_files)
+        return _display.render(
+            kind="Dataset",
+            title=self.name,
+            fallback=repr(self),
+            fields=[
+                ("RID", _display.identifier(self.rid)),
+                ("Description", _display.escape(self.description) if self.description else None),
+                *bounds_fields,
+                ("Labels", _display.labels(self.labels) if self.labels else None),
+            ],
+            properties=self.properties,
+            sections=[
+                _display.fetched_from("Files", files, self._files_section),
+                _display.fetched("Channels", self._channels_section),
+            ],
+            archived=self.is_archived,
+            url=lambda: self.nominal_url,
+            graph=None if files is None else lambda: self._graph(_display.wait(files)),
+        )
+
+    def _first_files(self) -> tuple[list[DatasetFile], bool]:
+        """The dataset's files, up to `max_items`, and whether it has more."""
+        return _display.first(self.list_files(successful_only=False))
+
+    def _files_section(self, loaded: tuple[list[DatasetFile], bool]) -> _display.Section:
+        files, has_more = loaded
+        return _display.Section(
+            "Files",
+            [
+                [
+                    _display.escape(file.name),
+                    _display.escape(file.ingest_status.value.lower().replace("_", " ")),
+                    _display.timestamp(file.uploaded_at),
+                ]
+                for file in files
+            ],
+            columns=("File", "Status", "Uploaded"),
+            has_more=has_more,
+        )
+
+    def _graph(self, loaded: tuple[list[DatasetFile], bool]) -> _display.Graph:
+        """The dataset's files below it. Files have no page in the app, so their nodes aren't links."""
+        node = _display.Node("Dataset", self.name, self.rid, lambda: self.nominal_url)
+        files, has_more = loaded
+        nodes = [_display.Node("File", file.name, file.id) for file in files]
+        return _display.Graph(node, [_display.Group("Files", nodes, node, has_more=has_more)])
+
+    def _channels_section(self) -> _display.Section:
+        channels, has_more = _display.first(self.search_channels())
+        return _display.Section(
+            "Channels",
+            [
+                [
+                    _display.escape(channel.name),
+                    _display.escape(channel.data_type.value.lower() if channel.data_type else ""),
+                    _display.escape(channel.unit or ""),
+                ]
+                for channel in channels
+            ],
+            columns=("Channel", "Type", "Unit"),
+            has_more=has_more,
+        )
 
     def _get_latest_api(self) -> scout_catalog.EnrichedDataset:
         return _get_dataset(self._clients.auth_header, self._clients.catalog, self.rid)
@@ -76,6 +217,13 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
 
         Only the metadata passed in will be replaced, the rest will remain untouched.
 
+        Args:
+            name: Replacement name.
+            description: Replacement description.
+            properties: String or numeric properties. Integers are stored as floats.
+                None leaves properties unchanged; an empty mapping clears them.
+            labels: Replacement labels.
+
         Note:
             This replaces the metadata rather than appending it. To append to labels or properties, merge them before
             calling this method. E.g.:
@@ -86,12 +234,15 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
                 new_labels.append(old_label)
             dataset = dataset.update(labels=new_labels)
             ```
+
+        Raises:
+            TypeError: If a property value is a boolean or is not a string, integer, or float.
         """
         request = scout_catalog.UpdateDatasetMetadata(
             description=description,
             labels=None if labels is None else list(labels),
             name=name,
-            properties=None if properties is None else dict(properties),
+            typed_properties=typed_properties_to_conjure(properties),
         )
         updated_dataset = self._clients.catalog.update_dataset_metadata(self._clients.auth_header, self.rid, request)
         return self._refresh_from_api(updated_dataset)
@@ -200,7 +351,7 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
                 timestamp_column,
                 timestamp_type,
                 file_type,
-                file_name=path_upload_name(path, file_type),
+                file_name=path.name,
                 tag_columns=tag_columns,
                 tags=tags,
             )
@@ -225,7 +376,8 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
             timestamp_column: the column in the dataset that contains the timestamp data.
             timestamp_type: the type of timestamp data in the dataset.
             file_type: a (extension, mimetype) pair describing the type of file.
-            file_name: the name of the file to upload.
+            file_name: Upload filename. An existing extension is preserved; otherwise the selected type
+                supplies the default extension. Defaults to this dataset's name.
             tag_columns: a dictionary mapping tag keys to column names.
             tags: key-value pairs to apply as tags to all data uniformly in the file
         """
@@ -238,13 +390,13 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
         file_type = FileType(*file_type)
         workspace_rid = self._clients.resolve_default_workspace_rid()
         s3_path = upload_multipart_io(
-            self._clients.auth_header,
             workspace_rid,
             dataset,
             file_name,
             file_type,
             self._clients.upload,
             header_provider=self._clients.header_provider,
+            verify=self._clients.trust_store_path,
         )
 
         request = ingest_api.IngestRequest(
@@ -355,12 +507,12 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
 
         # Upload to S3
         s3_path = upload_multipart_file(
-            self._clients.auth_header,
             workspace_rid,
             avro_path,
             self._clients.upload,
             file_type=file_type,
             header_provider=self._clients.header_provider,
+            verify=self._clients.trust_store_path,
         )
 
         # Ingest to Nominal
@@ -430,61 +582,126 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
             ValueError: if only one of `timestamp_column` / `timestamp_type` is given, or if
                 `timestamp_type` is not an absolute epoch type.
         """
-        _validate_timestamp_pair(timestamp_column, timestamp_type)
-
-        timestamp_metadata = None
-        if timestamp_column is not None and timestamp_type is not None:
-            typed_timestamp_type = _to_typed_timestamp_type(timestamp_type)
-            # Journal ingest carries an epoch time unit with nowhere to record a starting offset, so a
-            # relative or string-format type cannot be expressed here.
-            # TODO(drake): once this routes through v2 ingest, which can carry a relative timestamp type,
-            # widen this guard and the _AnyEpochTimestampType annotations here and on _DatasetScopeIngestMixin to
-            # accept ts.Relative. The log pipeline already reads relative timestamps -- only this request
-            # shape blocks it, and IngestBuilder.add_journal_json accepts them today.
-            if not isinstance(typed_timestamp_type, Epoch):
-                raise ValueError(
-                    f"journal json timestamps must be an absolute epoch type, received {typed_timestamp_type!r}"
-                )
-            timestamp_metadata = ingest_api.JournalTimestampMetadata(
-                epoch_of_time_unit=typed_timestamp_type._to_conjure_epoch_timestamp(),
-                field_name=timestamp_column,
-            )
-
+        # Preserve timestamp validation before path inspection or file I/O.
+        _validate_journal_timestamps(timestamp_column, timestamp_type)
         log_path = Path(path)
         file_type = FileType.from_path_journal_json(log_path)
-        workspace_rid = self._clients.resolve_default_workspace_rid()
-
-        # Upload to S3
-        s3_path = upload_multipart_file(
-            self._clients.auth_header,
-            workspace_rid,
-            log_path,
-            self._clients.upload,
-            file_type=file_type,
-            header_provider=self._clients.header_provider,
-        )
-
-        # Trigger Ingest
-        target = ingest_api.DatasetIngestTarget(
-            existing=ingest_api.ExistingDatasetIngestDestination(dataset_rid=self.rid)
-        )
-        resp = self._clients.ingest.ingest(
-            self._clients.auth_header,
-            ingest_api.IngestRequest(
-                options=ingest_api.IngestOptions(
-                    journal_json=ingest_api.JournalJsonOpts(
-                        source=ingest_api.IngestSource(s3=ingest_api.S3IngestSource(s3_path)),
-                        target=target,
-                        channel=channel,
-                        timestamp_metadata=timestamp_metadata,
-                    )
+        file_name = log_path.name
+        with log_path.open("rb") as journal:
+            if timestamp_column is not None and timestamp_type is not None:
+                return self.add_journal_json_from_io(
+                    journal,
+                    file_type=file_type,
+                    file_name=file_name,
+                    channel=channel,
+                    timestamp_column=timestamp_column,
+                    timestamp_type=timestamp_type,
                 )
-            ),
-        )
-        return self._handle_ingest_response(resp)
+            return self.add_journal_json_from_io(journal, file_type=file_type, file_name=file_name, channel=channel)
 
     # Backward compatibility
     add_journal_json_to_dataset = add_journal_json
+
+    @overload
+    def add_journal_json_from_io(
+        self,
+        journal: BinaryIO,
+        *,
+        file_type: tuple[str, str] | FileType | None = None,
+        file_name: str | None = None,
+        channel: str | None = None,
+    ) -> DatasetFile: ...
+    @overload
+    def add_journal_json_from_io(
+        self,
+        journal: BinaryIO,
+        *,
+        file_type: tuple[str, str] | FileType | None = None,
+        file_name: str | None = None,
+        channel: str | None = None,
+        timestamp_column: str,
+        timestamp_type: _AnyEpochTimestampType,
+    ) -> DatasetFile: ...
+    def add_journal_json_from_io(
+        self,
+        journal: BinaryIO,
+        *,
+        file_type: tuple[str, str] | FileType | None = None,
+        file_name: str | None = None,
+        channel: str | None = None,
+        timestamp_column: str | None = None,
+        timestamp_type: _AnyEpochTimestampType | None = None,
+    ) -> DatasetFile:
+        """Add journald-style JSONL logs from a binary stream.
+
+        Args:
+            journal: Binary stream consumed from its current position. Seeking is not required;
+                the caller retains ownership and must close it.
+            file_type: `FileTypes.JOURNAL_JSONL` or `FileTypes.JOURNAL_JSONL_GZ`, supplied as a
+                `FileType` or an ``(extension, mimetype)`` pair. When omitted or ``None``, infer
+                from ``file_name``. Without ``file_name``, supply an explicit type. Compressed
+                bytes must be supplied for the gzip format; contents are not inspected.
+            file_name: Upload filename. An existing extension is preserved; otherwise the selected type
+                supplies the default extension. Defaults to this dataset's name.
+            channel: Log channel name. Defaults to 'logs' when omitted.
+            timestamp_column: Timestamp field. Defaults to __REALTIME_TIMESTAMP when omitted.
+            timestamp_type: Absolute epoch unit for that field. Defaults to epoch microseconds when omitted.
+                Pass this together with ``timestamp_column``.
+
+        Returns:
+            Dataset file after upload and ingestion submission. Call
+            `DatasetFile.poll_until_ingestion_completed` to wait for ingestion.
+
+        Raises:
+            TypeError: The stream is open in text mode.
+            ValueError: The format cannot be inferred or is not journal JSONL, only one timestamp
+                option is supplied, or the timestamp type is not an absolute epoch type.
+
+        Note:
+            Records must contain a timestamp and a ``MESSAGE`` field, as described by `add_journal_json`.
+        """
+        if isinstance(journal, TextIOBase):
+            raise TypeError("journal must be open in binary mode, rather than text mode")
+        if file_type is None:
+            if file_name is None:
+                raise ValueError("file_type or file_name must be provided")
+            file_type = FileType.from_path_journal_json(file_name)
+        else:
+            file_type = FileType(*file_type)
+        if not file_type.is_journal():
+            raise ValueError("journal file_type must be FileTypes.JOURNAL_JSONL or FileTypes.JOURNAL_JSONL_GZ")
+        if file_name is None:
+            file_name = self.name
+        typed_timestamp_type = _validate_journal_timestamps(timestamp_column, timestamp_type)
+        timestamp_metadata = None
+        if timestamp_column is not None and typed_timestamp_type is not None:
+            timestamp_metadata = ingest_api.JournalTimestampMetadata(
+                epoch_of_time_unit=typed_timestamp_type._to_conjure_epoch_timestamp(), field_name=timestamp_column
+            )
+        s3_path = upload_multipart_io(
+            self._clients.resolve_default_workspace_rid(),
+            journal,
+            file_name,
+            file_type,
+            self._clients.upload,
+            header_provider=self._clients.header_provider,
+            verify=self._clients.trust_store_path,
+        )
+        target = ingest_api.DatasetIngestTarget(
+            existing=ingest_api.ExistingDatasetIngestDestination(dataset_rid=self.rid)
+        )
+        request = ingest_api.IngestRequest(
+            options=ingest_api.IngestOptions(
+                journal_json=ingest_api.JournalJsonOpts(
+                    source=ingest_api.IngestSource(s3=ingest_api.S3IngestSource(s3_path)),
+                    target=target,
+                    channel=channel,
+                    timestamp_metadata=timestamp_metadata,
+                )
+            )
+        )
+        response = self._clients.ingest.ingest(self._clients.auth_header, request)
+        return self._handle_ingest_response(response)
 
     def add_mcap(
         self,
@@ -510,7 +727,7 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
                 data_file,
                 include_topics=include_topics,
                 exclude_topics=exclude_topics,
-                file_name=path_upload_name(path, FileTypes.MCAP),
+                file_name=path.name,
                 tags=tags,
                 ignore_invalid_topics=ignore_invalid_topics,
             )
@@ -538,7 +755,8 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
             include_topics: If present, list of topics to restrict ingestion to.
                 If not present, defaults to all protobuf-encoded topics present in the MCAP.
             exclude_topics: If present, list of topics to not ingest from the MCAP.
-            file_name: If present, name to use when uploading file. Otherwise, defaults to dataset name.
+            file_name: Upload filename. The .mcap extension is added only when the name has no extension.
+                Defaults to this dataset's name.
             tags: key-value pairs to apply as tags to all data uniformly in the file.
             ignore_invalid_topics: If true, ignore invalid MCAP topics and continue ingesting valid topics.
         """
@@ -550,13 +768,13 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
 
         workspace_rid = self._clients.resolve_default_workspace_rid()
         s3_path = upload_multipart_io(
-            self._clients.auth_header,
             workspace_rid,
             mcap,
             file_name,
             file_type=FileTypes.MCAP,
             upload_client=self._clients.upload,
             header_provider=self._clients.header_provider,
+            verify=self._clients.trust_store_path,
         )
 
         channels = _create_mcap_channels(include_topics, exclude_topics)
@@ -637,7 +855,7 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
             if start is not None:
                 return self.add_video_from_io(
                     video,
-                    path_upload_name(path, file_type),
+                    path.name,
                     channel=channel,
                     start=start,
                     file_type=file_type,
@@ -647,7 +865,7 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
             elif frame_timestamps is not None:
                 return self.add_video_from_io(
                     video,
-                    path_upload_name(path, file_type),
+                    path.name,
                     channel=channel,
                     frame_timestamps=frame_timestamps,
                     file_type=file_type,
@@ -702,7 +920,7 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
 
         Args:
             video: File-like object containing video data encoded in H264 or H265.
-            file_name: Name of the file to use when uploading.
+            file_name: Upload filename. An existing extension is preserved; otherwise the selected type supplies the default.
             channel: Name of the video channel within this dataset that the file's frames belong to.
             start: Starting timestamp of the video file in absolute UTC time (datetime or epoch nanoseconds).
                 Exactly one of `start` or `frame_timestamps` must be provided.
@@ -771,7 +989,7 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
         with path.open("rb") as mcap:
             return self.add_mcap_video_from_io(
                 mcap,
-                path_upload_name(path, file_type),
+                path.name,
                 channel=channel,
                 topic=topic,
                 file_type=file_type,
@@ -796,7 +1014,7 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
 
         Args:
             mcap: File-like binary object containing MCAP data with H264/H265 video.
-            file_name: Name of the file to use when uploading.
+            file_name: Upload filename. An existing extension is preserved; otherwise the selected type supplies the default.
             channel: Name of the video channel within this dataset that the file's frames belong to.
             topic: MCAP topic containing the video data; per-frame timestamps come from this topic's messages.
             file_type: Metadata about the type of file (e.g. MCAP).
@@ -839,22 +1057,22 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
         """Upload a video stream and submit the VideoOptsV2 ingest shared by all add-video methods."""
         workspace_rid = self._clients.resolve_default_workspace_rid()
         timestamp_manifest = _build_video_file_timestamp_manifest(
-            self._clients.auth_header,
             workspace_rid,
             self._clients.upload,
             start=start,
             frame_timestamps=frame_timestamps,
             mcap_topic=mcap_topic,
             header_provider=self._clients.header_provider,
+            verify=self._clients.trust_store_path,
         )
         s3_path = upload_multipart_io(
-            self._clients.auth_header,
             workspace_rid,
             video,
             file_name,
             file_type,
             self._clients.upload,
             header_provider=self._clients.header_provider,
+            verify=self._clients.trust_store_path,
         )
         request = ingest_api.IngestRequest(
             options=self._build_video_ingest_options(
@@ -903,24 +1121,55 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
             tags: key-value pairs to apply as tags to all data uniformly in the file.
         """
         dataflash_path = Path(path)
-        workspace_rid = self._clients.resolve_default_workspace_rid()
-        s3_path = upload_multipart_file(
-            self._clients.auth_header,
-            workspace_rid,
-            dataflash_path,
+        file_name = dataflash_path.name
+        with dataflash_path.open("rb") as dataflash:
+            return self.add_ardupilot_dataflash_from_io(dataflash, file_name=file_name, tags=tags)
+
+    # Backward compatibility
+    add_ardupilot_dataflash_to_dataset = add_ardupilot_dataflash
+
+    def add_ardupilot_dataflash_from_io(
+        self,
+        dataflash: BinaryIO,
+        *,
+        file_name: str | None = None,
+        tags: Mapping[str, str] | None = None,
+    ) -> DatasetFile:
+        """Add an ArduPilot Dataflash file from a binary stream.
+
+        Args:
+            dataflash: Binary stream consumed from its current position. Seeking is not required;
+                the caller retains ownership and must close it.
+            file_name: Upload filename. The .bin extension is added only when the name has no extension.
+                Defaults to this dataset's name.
+            tags: Key-value pairs applied as tags to all data uniformly in the file.
+
+        Returns:
+            Dataset file after upload and ingestion submission. Call
+            `DatasetFile.poll_until_ingestion_completed` to wait for ingestion.
+
+        Raises:
+            TypeError: The stream is open in text mode.
+        """
+        if isinstance(dataflash, TextIOBase):
+            raise TypeError("dataflash must be open in binary mode, rather than text mode")
+        if file_name is None:
+            file_name = self.name
+        s3_path = upload_multipart_io(
+            self._clients.resolve_default_workspace_rid(),
+            dataflash,
+            file_name,
+            FileTypes.DATAFLASH,
             self._clients.upload,
-            file_type=FileTypes.DATAFLASH,
             header_provider=self._clients.header_provider,
+            verify=self._clients.trust_store_path,
         )
         target = ingest_api.DatasetIngestTarget(
             existing=ingest_api.ExistingDatasetIngestDestination(dataset_rid=self.rid)
         )
         request = _create_dataflash_ingest_request(s3_path, target, tags)
-        resp = self._clients.ingest.ingest(self._clients.auth_header, request)
-        return self._handle_ingest_response(resp)
-
-    # Backward compatibility
-    add_ardupilot_dataflash_to_dataset = add_ardupilot_dataflash
+        response = self._clients.ingest.ingest(self._clients.auth_header, request)
+        return self._handle_ingest_response(response)
 
     @overload
     def add_containerized(
@@ -1013,11 +1262,11 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
         for source, source_path in sources.items():
             logger.info("Uploading %s (%s) to s3", source_path, source)
             s3_path = upload_multipart_file(
-                self._clients.auth_header,
                 workspace_rid,
                 Path(source_path),
                 self._clients.upload,
                 header_provider=self._clients.header_provider,
+                verify=self._clients.trust_store_path,
             )
             logger.info("Uploaded %s -> %s", source_path, s3_path)
             s3_inputs[source] = s3_path
@@ -1068,16 +1317,139 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
         """
         self._clients.catalog.unarchive_dataset(self._clients.auth_header, self.rid)
 
+    def set_retention_policy(self, policy: RetentionPolicy | None) -> None:
+        """Set how long this dataset's data is retained.
+
+        Args:
+            policy: The policy to apply. Passing ``None`` removes the dataset's policy, which retains data
+                indefinitely, the same as `KeepForever`.
+
+        Note:
+            Requires organization admin access, and, unless clearing the policy, dataset retention to be
+            enabled for your organization. Derived datasets cannot have a retention policy.
+
+        Note:
+            This does not update the instance in place; call `refresh()` to see the change reflected.
+
+        Raises:
+            ValueError: If ``policy`` is an `UnknownRetentionPolicy`, which this client version cannot apply.
+            NominalPermissionDeniedError: If you lack permission to delete data from this dataset.
+            NominalInvalidArgumentError: If this is a derived dataset.
+            NominalFailedPreconditionError: If dataset retention is not enabled for your organization.
+            NominalError: If the request fails.
+        """
+        request = dataset_retention_pb2.UpdateRetentionPolicyRequest(
+            dataset_rid=self.rid, retention_policy=_policy_to_proto(policy)
+        )
+        with translate_grpc_errors():
+            self._clients.dataset_retention.UpdateRetentionPolicy(request)
+
+    def list_retention_exemptions(
+        self, start: datetime | IntegralNanosecondsUTC, end: datetime | IntegralNanosecondsUTC
+    ) -> Sequence[RetentionExemption]:
+        """List retention exemptions that overlap a time range.
+
+        Args:
+            start: Start of the time range to search.
+            end: End of the time range to search.
+
+        Note:
+            Both bounds are required. The server treats an unset bound as the Unix epoch, not as unbounded.
+
+        Returns:
+            Every exemption overlapping the range, across all pages.
+
+        Raises:
+            NominalError: If the request fails.
+        """
+        bounds = _time_range_to_proto(start, end)
+
+        def request_for_page(page_token: str | None) -> dataset_retention_pb2.ListDatasetRetentionExemptionsRequest:
+            return dataset_retention_pb2.ListDatasetRetentionExemptionsRequest(
+                dataset_rid=self.rid, bounds=bounds, next_page_token=page_token
+            )
+
+        pages = paginate_grpc(
+            self._clients.dataset_retention.ListDatasetRetentionExemptions, request_factory=request_for_page
+        )
+        return [RetentionExemption._from_proto(exemption) for page in pages for exemption in page.exemptions]
+
+    def upsert_retention_exemption(
+        self,
+        source_id: str,
+        start: datetime | IntegralNanosecondsUTC,
+        end: datetime | IntegralNanosecondsUTC,
+        *,
+        description: str | None = None,
+    ) -> RetentionExemption:
+        """Exempt a time range of this dataset's data from retention.
+
+        An exemption is identified by its ``source_id``; upserting an existing ``source_id`` replaces its range.
+
+        Args:
+            source_id: Identifies what owns the exemption.
+
+                **Note:** Locking a run creates exemptions whose ``source_id`` is the run's RID. Changing or deleting
+                one of those exemptions makes it disagree with the run's lock status.
+            start: Start of the exempt range.
+            end: End of the exempt range.
+            description: Optional explanation of why the range is exempt.
+
+        Note:
+            Requires organization admin access and dataset retention to be enabled for your organization.
+
+        Note:
+            The server stores bounds at microsecond precision, so the returned exemption can differ from the
+            requested range by under a microsecond.
+
+        Returns:
+            The stored exemption.
+
+        Raises:
+            NominalPermissionDeniedError: If you lack permission to delete data from this dataset.
+            NominalFailedPreconditionError: If dataset retention is not enabled for your organization.
+            NominalError: If the request fails.
+        """
+        request = dataset_retention_pb2.UpsertDatasetRetentionExemptionRequest(
+            dataset_rid=self.rid,
+            source_id=source_id,
+            bounds=_time_range_to_proto(start, end),
+            description=description,
+        )
+        with translate_grpc_errors():
+            response = self._clients.dataset_retention.UpsertDatasetRetentionExemption(request)
+        return RetentionExemption._from_proto(response.exemption)
+
+    def delete_retention_exemption(self, source_id: str) -> None:
+        """Delete the retention exemption with the given source ID.
+
+        Args:
+            source_id: Source ID of the exemption to delete.
+
+        Note:
+            Requires organization admin access.
+
+        Raises:
+            NominalPermissionDeniedError: If you lack permission to delete data from this dataset.
+            NominalError: If the request fails.
+        """
+        request = dataset_retention_pb2.DeleteDatasetRetentionExemptionRequest(
+            dataset_rid=self.rid, source_id=source_id
+        )
+        with translate_grpc_errors():
+            self._clients.dataset_retention.DeleteDatasetRetentionExemption(request)
+
     @classmethod
-    def _from_conjure(cls, clients: DataSource._Clients, dataset: scout_catalog.EnrichedDataset) -> Self:
+    def _from_conjure(cls, clients: Dataset._Clients, dataset: scout_catalog.EnrichedDataset) -> Self:
         return cls(
             rid=dataset.rid,
             name=dataset.name,
             description=dataset.description,
-            properties=MappingProxyType(dataset.properties),
+            properties=properties_from_conjure(dataset.typed_properties),
             labels=tuple(dataset.labels),
             bounds=None if dataset.bounds is None else DatasetBounds._from_conjure(dataset.bounds),
             is_archived=dataset.is_archived,
+            retention_policy=_policy_from_conjure(dataset.retention_policy),
             _clients=clients,
         )
 
@@ -1238,9 +1610,396 @@ class Dataset(DataSource, RefreshableConjureMixin[scout_catalog.EnrichedDataset]
             batch_size=batch_size,
         )
 
+    def get_channel(self, name: str) -> Channel:
+        for channel in self.get_channels(names=[name]):
+            if channel.name == name:
+                return channel
+        raise ValueError(f"channel {name!r} not found in dataset {self.rid!r}")
+
+    def get_channels(
+        self,
+        *,
+        names: Iterable[str] | None = None,
+    ) -> Iterable[Channel]:
+        """Look up the metadata for all matching channels associated with this datasource
+
+        Args:
+            names: List of channel names to look up metadata for.
+
+        Yields:
+            Yields a sequence of channel metadata objects which match the provided query parameters
+
+        """
+        if not names:
+            names = [channel.name for channel in self.search_channels()]
+
+        for batch_channel_names in batched(names, _DEFAULT_CHANNEL_BATCH_SIZE):
+            request = channel_metadata_pb2.BatchGetChannelMetadataRequest(
+                channel_identifiers=[
+                    channel_metadata_pb2.ChannelIdentifier(channel_name=name, data_source_rid=self.rid)
+                    for name in batch_channel_names
+                ]
+            )
+            with translate_grpc_errors():
+                response = self._clients.channel_metadata.BatchGetChannelMetadata(request)
+            yield from (Channel._from_proto(self._clients, channel) for channel in response.channel_metadata)
+
+    @overload
+    def get_write_stream(
+        self,
+        batch_size: int = 250_000,
+        max_wait: timedelta = timedelta(seconds=0.25),
+        implementation: Literal["rust", "rust_experimental"] | None = None,
+        file_fallback: PathLike | None = None,
+        log_level: str | None = None,
+        num_workers: int | None = None,
+        track_metrics: bool = False,
+    ) -> DataStream: ...
+
+    @overload
+    def get_write_stream(
+        self,
+        batch_size: int = 250_000,
+        max_wait: timedelta = timedelta(seconds=0.25),
+        implementation: Literal["python", "json", "protobuf", "experimental"] = ...,
+    ) -> DataStream: ...
+
+    @overload
+    def get_write_stream(
+        self,
+        batch_size: int = 250_000,
+        max_wait: timedelta = timedelta(seconds=0.25),
+        *,
+        data_format: Literal["rust", "rust_experimental"],
+        file_fallback: PathLike | None = None,
+        log_level: str | None = None,
+        num_workers: int | None = None,
+        track_metrics: bool = False,
+    ) -> DataStream: ...
+
+    @overload
+    def get_write_stream(
+        self,
+        batch_size: int = 250_000,
+        max_wait: timedelta = timedelta(seconds=0.25),
+        *,
+        data_format: Literal["python", "json", "protobuf", "experimental"],
+    ) -> DataStream: ...
+
+    @warn_on_deprecated_argument(
+        "data_format",
+        "The `data_format` argument is deprecated: pass `implementation` instead.",
+    )
+    def get_write_stream(
+        self,
+        batch_size: int = 250_000,
+        max_wait: timedelta = timedelta(seconds=0.25),
+        implementation: Literal["python", "rust", "json", "protobuf", "experimental", "rust_experimental"]
+        | None = None,
+        file_fallback: PathLike | None = None,
+        log_level: str | None = None,
+        num_workers: int | None = None,
+        track_metrics: bool = False,
+        *,
+        data_format: Literal["python", "rust", "json", "protobuf", "experimental", "rust_experimental"] | None = None,
+    ) -> DataStream:
+        """Stream to write timeseries data to a datasource.
+
+        Data is written asynchronously.
+
+        Args:
+            batch_size: How big the batch can get before writing to Nominal.
+            max_wait: How long a batch can exist before being flushed to Nominal.
+            implementation: Streaming implementation to use: 'rust' or 'python'. When omitted, uses 'rust'
+                if `nominal-streaming` is available, otherwise 'python'. Automatic selection cannot fall back
+                to 'python' when ``file_fallback``, ``log_level``, or ``num_workers`` is supplied,
+                or when ``track_metrics=True``.
+
+                **Note:** 'json', 'protobuf', and 'rust_experimental' are deprecated spellings of
+                'python', 'python', and 'rust' respectively.
+
+                **Note:** 'experimental' is deprecated and retains its Python metrics implementation.
+                Use ``implementation='rust'`` with ``track_metrics=True`` to migrate.
+            file_fallback: Filepath to write failed batches to during streaming. The stream's start
+                time (UTC) is appended to the file name, so ``fallback.avro`` is written as
+                ``fallback_20260101_120000.avro``. No file is created if every batch is sent.
+
+                **Note:** Expects a .avro filename.
+
+                **Note:** Supported only by the Rust backend.
+            log_level: Log level to use in underlying rust streaming code.
+
+                **Note:** Should be a rust log level e.g. 'debug', 'trace', 'info', etc.
+
+                **Note:** Supported only by the Rust backend.
+            num_workers: Number of Rust upload workers and runtime worker threads.
+
+                **Note:** Use with care-- this may have large impacts on streaming performance.
+
+                **Note:** Supported only by the Rust backend.
+            track_metrics: Emit request round-trip time and point staleness in seconds as
+                ``__nominal.metric.*`` channels on the same dataset. Staleness is the SDK machine's
+                wall-clock UTC time minus the point timestamp; future timestamps produce negative values.
+                Request metrics measure the oldest and newest points immediately before and after a
+                successful upload. ``enqueue_from_dict`` also emits ``enque_dict_start_staleness`` and
+                ``enque_dict_end_staleness``, measured at the start and end of the enqueue. Disabled by default.
+
+                **Note:** Request metrics are best-effort and travel with later data uploads. Pending request
+                metrics are not sent separately on close and may be dropped if their buffer fills.
+
+                **Note:** Supported only by the Rust backend.
+            data_format: Deprecated name for `implementation`. Passing both is an error.
+
+        Returns:
+            Write stream object configured to send data to nominal. This may be used as a context manager
+            (so that resources are automatically released upon exiting the context), or if not used as a context
+            manager, should be explicitly `close()`-ed once no longer needed.
+
+        Raises:
+            ValueError: both `implementation` and `data_format` were given, or the implementation is unknown.
+            ImportError: `nominal-streaming` is not installed and rust streaming was asked for, either
+                explicitly via `implementation` or implicitly by passing a rust-only argument.
+        """
+        return create_dataset_stream(
+            self.rid,
+            self._clients,
+            batch_size=batch_size,
+            max_wait=max_wait,
+            implementation=implementation,
+            data_format=data_format,
+            file_fallback=file_fallback,
+            log_level=log_level,
+            num_workers=num_workers,
+            track_metrics=track_metrics,
+        )
+
+    def search_channels(
+        self,
+        exact_match: Sequence[str] = (),
+        fuzzy_search_text: str = "",
+        *,
+        data_types: Sequence[ChannelDataType] | None = None,
+    ) -> Iterable[Channel]:
+        """Look up channels associated with a datasource.
+
+        Args:
+            exact_match: Filter the returned channels to those whose names match all provided strings
+                (case insensitive).
+            fuzzy_search_text: Filters the returned channels to those whose names fuzzily match the provided string.
+            data_types: Filter the returned channels to those that match any of the provided types
+
+        Yields:
+            Channel objects for each matching channel
+        """
+        allowable_types = set(data_types) if data_types else None
+        next_page_token = None
+        while True:
+            query = datasource_api.SearchChannelsRequest(
+                data_sources=[self.rid],
+                exact_match=list(exact_match),
+                fuzzy_search_text=fuzzy_search_text,
+                previously_selected_channels={},
+                next_page_token=next_page_token,
+                data_types=[],
+                page_size=None,
+                prefix=None,
+            )
+            response = self._clients.datasource.search_channels(self._clients.auth_header, query)
+            for channel_metadata in response.results:
+                # If user provided a set of datatypes to filter on, ensure the channel has the right type
+                # TODO (drake): move this into the backend
+                if allowable_types is not None:
+                    data_type = (
+                        ChannelDataType._from_conjure(channel_metadata.data_type)
+                        if channel_metadata.data_type
+                        else None
+                    )
+                    if data_type not in allowable_types:
+                        continue
+
+                yield Channel._from_conjure_datasource_api(self._clients, channel_metadata)
+            if response.next_page_token is None:
+                break
+            next_page_token = response.next_page_token
+
+    def set_channel_units(
+        self,
+        channels_to_units: UnitMapping,
+        validate_schema: bool = False,
+        allow_display_only_units: bool = False,
+    ) -> None:
+        """Set units for channels based on a provided mapping of channel names to units.
+
+        Updates are sent sequentially in batches of at most 10,000 matching channels.
+        Each batch is atomic. If a later batch fails, earlier batches remain applied and
+        subsequent batches are not sent.
+
+        Args:
+            channels_to_units: A mapping of channel names to unit symbols.
+
+                **Note:** Any existing units may be cleared from a channel by providing None as a symbol.
+            validate_schema: If true, raises a ValueError if non-existent channel names are provided in
+                `channels_to_units`. Default is False.
+            allow_display_only_units: If true, allow units that would be treated as display-only by Nominal.
+
+        Raises:
+            ValueError: Unsupported unit symbol provided
+            NominalError: Error validating or updating units via gRPC (e.g. NominalNotFoundError).
+            conjure_python_client.ConjureHTTPError: Error completing requests.
+        """
+        channel_names = set(channel.name for channel in self.get_channels())
+
+        if validate_schema:
+            for channel in channels_to_units:
+                if channel not in channel_names:
+                    raise ValueError(f"Cannot update units for channel {channel}-- no such channel exists!")
+        else:
+            channels_to_units = {
+                channel: unit for channel, unit in channels_to_units.items() if channel in channel_names
+            }
+
+        if not channels_to_units:
+            logger.warning("No channels specified to have updated units, nothing to update.")
+            return
+
+        if not allow_display_only_units:
+            _error_on_invalid_units(channels_to_units, self._clients.units)
+
+        for batch in batched(channels_to_units.items(), _MAX_CHANNEL_UPDATE_BATCH_SIZE):
+            update_requests = [
+                channel_metadata_pb2.UpdateChannelMetadataRequest(
+                    channel_metadata=channel_metadata_pb2.ChannelMetadata(
+                        channel_identifier=channel_metadata_pb2.ChannelIdentifier(
+                            channel_name=channel_name, data_source_rid=self.rid
+                        ),
+                        unit=_unit_symbol_from_unit_like(unit),
+                    ),
+                    # A selected but unset unit clears it; an unselected field is unchanged.
+                    update_mask=FieldMask(paths=["unit"]),
+                )
+                for channel_name, unit in batch
+            ]
+            request = channel_metadata_pb2.BatchUpdateChannelMetadataRequest(requests=update_requests)
+            with translate_grpc_errors():
+                self._clients.channel_metadata.BatchUpdateChannelMetadata(request)
+
+    def set_channel_prefix_tree(self, delimiter: str = ".") -> None:
+        """Index channels hierarchically by a given delimiter.
+
+        Primarily, the result of this operation is to prompt the frontend to represent channels
+        in a tree-like manner that allows folding channels by common roots.
+        """
+        request = datasource_api.IndexChannelPrefixTreeRequest(self.rid, delimiter=delimiter)
+        self._clients.datasource.index_channel_prefix_tree(self._clients.auth_header, request)
+
+    def add_channel(
+        self,
+        name: str,
+        data_type: ChannelDataType,
+        *,
+        description: str | None = None,
+        unit: str | None = None,
+    ) -> Channel:
+        """Create a new channel (series metadata) for this data source.
+
+        This creates the channel metadata entry without uploading any data points.
+        Use this to pre-register channels before streaming data to them.
+
+        Args:
+            name: The name of the channel to create.
+            data_type: The data type of the channel (e.g., DOUBLE, STRING, LOG, INT).
+            description: Optional human-readable description of the channel.
+            unit: Optional unit symbol to associate with the channel.
+
+        Returns:
+            The created or existing Channel object. Existing channels are returned unchanged.
+
+        Raises:
+            NominalError: Error creating the channel or fetching its metadata via gRPC.
+            ValueError: Channel metadata was not found after creation.
+        """
+        channel = CreateChannelRequest(name=name, data_type=data_type, description=description, unit=unit)
+        request = channel._to_proto(self.rid, if_exists=series_metadata_pb2.RETURN_EXISTING)
+        with translate_grpc_errors():
+            self._clients.series_metadata.CreateSeriesMetadata(request)
+        return self.get_channel(name)
+
+    def batch_add_channels(
+        self,
+        channels: Sequence[CreateChannelRequest],
+    ) -> BatchAddChannelsResult:
+        """Create multiple channels (series metadata) for this data source in batches.
+
+        Args:
+            channels: Sequence of CreateChannelRequest objects.
+
+        Returns:
+            A BatchAddChannelsResult with the created channels and any requests that were
+            not found after creation (i.e. silently dropped by the server).
+
+        Raises:
+            ValueError: A channel name appears more than once in ``channels``.
+            NominalError: Error creating channels or fetching their metadata via gRPC.
+
+        Note:
+            Existing channels are returned unchanged. Repeated names anywhere in ``channels``
+            raise ValueError before any requests are sent, even if their metadata matches.
+
+            Batches are written sequentially; earlier batches remain applied if a later batch fails.
+        """
+        seen: set[str] = set()
+        for request in channels:
+            if request.name in seen:
+                raise ValueError(f"Repeated channel name {request.name!r} in channels")
+            seen.add(request.name)
+        return self._batch_write_channels(channels, if_exists=series_metadata_pb2.RETURN_EXISTING)
+
+    def batch_update_or_create_channels(
+        self,
+        channels: Sequence[CreateChannelRequest],
+    ) -> BatchAddChannelsResult:
+        """Create or update multiple channels (series metadata) for this data source in batches.
+
+        For each request, creates the channel if it does not already exist. If it does exist,
+        updates the locator and any provided `unit` and `description` fields while preserving
+        existing values for fields left as None.
+
+        Args:
+            channels: Sequence of CreateChannelRequest objects.
+
+        Returns:
+            A BatchAddChannelsResult with the upserted channels and any requests that were
+            not found afterwards (i.e. silently dropped by the server).
+
+        Note:
+            If the same channel name appears more than once within a single batch, the entire
+            batch will fail. Callers are responsible for deduplicating channel names before
+            passing them to this method. Earlier batches remain applied if a later batch fails.
+        """
+        return self._batch_write_channels(channels, if_exists=series_metadata_pb2.UPDATE_EXISTING)
+
+    def _batch_write_channels(
+        self,
+        channels: Sequence[CreateChannelRequest],
+        *,
+        if_exists: series_metadata_pb2.IfSeriesMetadataExists.ValueType,
+    ) -> BatchAddChannelsResult:
+        if not channels:
+            return BatchAddChannelsResult(channels=[], missing=[])
+        for batch in batched(channels, _DEFAULT_CHANNEL_BATCH_SIZE):
+            requests = [req._to_proto(self.rid, if_exists=if_exists) for req in batch]
+            batch_request = series_metadata_pb2.BatchCreateSeriesMetadataRequest(requests=requests)
+            with translate_grpc_errors():
+                self._clients.series_metadata.BatchCreateSeriesMetadata(batch_request)
+        created = {ch.name: ch for ch in self.get_channels(names=[req.name for req in channels])}
+        return BatchAddChannelsResult(
+            channels=list(created.values()),
+            missing=[req for req in channels if req.name not in created],
+        )
+
 
 def _iter_search_dataset_files(
-    clients: DataSource._Clients,
+    clients: Dataset._Clients,
     dataset_rid: str,
     query: scout_catalog.SearchDatasetFilesQuery,
 ) -> Iterable[DatasetFile]:
@@ -1249,7 +2008,7 @@ def _iter_search_dataset_files(
 
 
 def _search_dataset_files(
-    clients: DataSource._Clients,
+    clients: Dataset._Clients,
     dataset_rid: str,
     *,
     start: str | datetime | IntegralNanosecondsUTC | None = None,
@@ -1302,8 +2061,8 @@ def _create_dataset_request(
         name=name,
         description=description,
         labels=list(labels),
-        properties={} if properties is None else dict(properties),
-        typed_properties={},
+        properties={},
+        typed_properties=typed_properties_to_conjure(properties) or {},
         is_v2_dataset=True,
         metadata={},
         origin_metadata=scout_catalog.DatasetOriginMetadata(),
@@ -1335,6 +2094,25 @@ def _create_dataset(
         marking_rids=marking_rids or (),
     )
     return client.create_dataset(auth_header, request)
+
+
+def _validate_journal_timestamps(
+    timestamp_column: str | None,
+    timestamp_type: _AnyEpochTimestampType | None,
+) -> Epoch | None:
+    """Validate paired journal timestamp options and return the normalized epoch type."""
+    _validate_timestamp_pair(timestamp_column, timestamp_type)
+    if timestamp_column is None or timestamp_type is None:
+        return None
+    typed_timestamp_type = _to_typed_timestamp_type(timestamp_type)
+    # This v1 request carries an epoch unit, with no field for a relative starting offset.
+    # TODO(drake): once this routes through v2 ingest, which can carry a relative timestamp type,
+    # widen this guard and the _AnyEpochTimestampType annotations here and on _DatasetScopeIngestMixin to
+    # accept ts.Relative. The log pipeline already reads relative timestamps -- only this request
+    # shape blocks it, and IngestBuilder.add_journal_json accepts them today.
+    if not isinstance(typed_timestamp_type, Epoch):
+        raise ValueError(f"journal json timestamps must be an absolute epoch type, received {typed_timestamp_type!r}")
+    return typed_timestamp_type
 
 
 def _create_dataflash_ingest_request(
@@ -1435,3 +2213,34 @@ def _construct_existing_ingest_options(
                 channel_name_overrides={},
             )
         )
+
+
+def _data_scope_nodes(scopes: Sequence[tuple[str, Dataset]]) -> list[_display.Node]:
+    """Diagram nodes for the datasets an asset or run holds, each edge labeled with its ref name."""
+    return [
+        _display.Node(
+            "Dataset",
+            dataset.name,
+            dataset.rid,
+            partial(dataset_url, dataset._clients, dataset.rid),
+            f"ref name={scope}",
+        )
+        for scope, dataset in scopes
+    ]
+
+
+def _data_scopes_section(scopes: Sequence[tuple[str, Dataset]]) -> _display.Section:
+    """A card section listing the datasets an asset or run holds, by data scope."""
+    rows = []
+    for scope, dataset in scopes:
+        url = partial(dataset_url, dataset._clients, dataset.rid)
+        bounds = dataset.bounds
+        rows.append(
+            [
+                _display.code(scope),
+                _display.named(dataset.name, dataset.rid, url),
+                _display.timestamp(bounds.start) if bounds else "no data yet",
+                _display.timestamp(bounds.end) if bounds else "",
+            ]
+        )
+    return _display.Section("Datasets", rows, columns=("Data scope", "Dataset", "Start", "End"))

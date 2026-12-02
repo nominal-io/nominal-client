@@ -28,6 +28,14 @@ uv run pytest tests/e2e --auth-token AUTH_TOKEN [--base-url BASE_URL]
 
 or with `just test-e2e-token <token>`.
 
+## Docs
+
+The docs site is built from `docs/src/` with Sphinx. Guides are MyST Markdown pages under `docs/src/guides/`, examples are MyST notebooks under `docs/src/examples/`, and the reference under `docs/src/ref/` is generated from docstrings, so a reference fix is a docstring fix.
+
+`just serve-docs` serves a live preview at http://127.0.0.1:8000 that rebuilds as you edit. `just build-docs` builds the site as CI does, with warnings as errors; run it before opening a PR.
+
+[docs/AGENTS.md](https://github.com/nominal-io/nominal-client/blob/main/docs/AGENTS.md) covers the site's layout, navigation and build. The [documentation conventions](https://github.com/nominal-io/nominal-client/blob/main/.agents/conventions/documentation.md) cover how to write docstrings and pages.
+
 ## Shared conventions
 
 All contributors use the same [SDK, test, and documentation conventions](https://github.com/nominal-io/nominal-client/blob/main/.agents/conventions/README.md).
@@ -36,6 +44,13 @@ defaults; explain a justified exception in the PR. Changes to shared standards f
 normal review process, including their rationale and adoption cost. AI use is optional.
 
 ## Preparing a pull request
+
+Push your branch to `nominal-io/nominal-client` and open the PR from there. Do not open PRs
+from a fork. CI fails a fork PR at its first job, the fork check, and runs nothing else on
+it: fork PRs cannot read the repository secrets that the e2e tests and automated review
+need, so they could not be validated anyway. Writing to this
+repository requires membership in the `nominal-io/public` GitHub team. If a push is rejected,
+ask to join that team rather than forking.
 
 Use the [PR template](https://github.com/nominal-io/nominal-client/blob/main/.github/pull_request_template.md)
 as a guide: explain the problem and resulting behavior, then give actual validation evidence

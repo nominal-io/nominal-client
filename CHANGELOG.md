@@ -1,5 +1,196 @@
 # Changelog
 
+## [1.187.0](https://github.com/nominal-io/nominal-client/compare/v1.186.0...v1.187.0) (2026-11-26)
+
+
+### Features
+
+* add IngestionJob.file_bounds and Bounds.duration ([#1340](https://github.com/nominal-io/nominal-client/issues/1340)) ([43b0e6b](https://github.com/nominal-io/nominal-client/commit/43b0e6b1093dda9e6086ecbe1bfcd6c130109717))
+* expose the commit message of a loaded checklist ([#1350](https://github.com/nominal-io/nominal-client/issues/1350)) ([3ef2e25](https://github.com/nominal-io/nominal-client/commit/3ef2e25f51535ce7f28ce2860f1e37638b7e0325))
+* let migrate prep count dataset files with --include-dataset-files ([#1347](https://github.com/nominal-io/nominal-client/issues/1347)) ([46bfee4](https://github.com/nominal-io/nominal-client/commit/46bfee4416ecc24715154aaec45837fe939bd819))
+* report the AI coding agent in an X-Nominal-AI-Agent header ([#1348](https://github.com/nominal-io/nominal-client/issues/1348)) ([008bfd4](https://github.com/nominal-io/nominal-client/commit/008bfd4e747881f941d221f01891850b663ea4cb))
+* support asset type requirements, search and deletion ([#1345](https://github.com/nominal-io/nominal-client/issues/1345)) ([90f7dfe](https://github.com/nominal-io/nominal-client/commit/90f7dfec94fbfe3bf0dd981d0badb001f169ec4d))
+
+
+### Bug Fixes
+
+* upgrade Nominal API bindings and compute to 0.1542.0 ([#1336](https://github.com/nominal-io/nominal-client/issues/1336)) ([21432ec](https://github.com/nominal-io/nominal-client/commit/21432ece218d2c0aa037a261fdfb592f96884711))
+
+## [1.186.0](https://github.com/nominal-io/nominal-client/compare/v1.185.0...v1.186.0) (2026-11-18)
+
+
+### Features
+
+* let checklists add event labels to every check ([#1327](https://github.com/nominal-io/nominal-client/issues/1327)) ([2f36de5](https://github.com/nominal-io/nominal-client/commit/2f36de576af305eb98c19c3754a816709e7cf6e5))
+* let checklists set check event type ([#1326](https://github.com/nominal-io/nominal-client/issues/1326)) ([2feb997](https://github.com/nominal-io/nominal-client/commit/2feb997b7085bb6660e2cd956266c29a9618429a))
+* migrate upload service to gRPC ([#1288](https://github.com/nominal-io/nominal-client/issues/1288)) ([8db9a10](https://github.com/nominal-io/nominal-client/commit/8db9a10e821b40558b90826caf65742e32d84d54))
+* set check priority from ChecklistBuilder ([#1306](https://github.com/nominal-io/nominal-client/issues/1306)) ([b7022b9](https://github.com/nominal-io/nominal-client/commit/b7022b908168a10904cc13745a032b42d9d48a6d))
+
+## [1.185.0](https://github.com/nominal-io/nominal-client/compare/v1.184.0...v1.185.0) (2026-11-18)
+
+
+### Features
+
+* find, read, create, import, edit, and export Analyst skills ([#1252](https://github.com/nominal-io/nominal-client/issues/1252)) ([9a26ecf](https://github.com/nominal-io/nominal-client/commit/9a26ecf08d717d843376d13b554b22f41b1dbee2))
+* migrate API-key operations to gRPC ([#1243](https://github.com/nominal-io/nominal-client/issues/1243)) ([71bed76](https://github.com/nominal-io/nominal-client/commit/71bed766689a490d926f14f6730c73635b83e438))
+* migrate Compute operations to gRPC ([#1247](https://github.com/nominal-io/nominal-client/issues/1247)) ([600bfbb](https://github.com/nominal-io/nominal-client/commit/600bfbbaf079f2238282fa70208b8f2408a489c9))
+
+
+### Bug Fixes
+
+* expose download range errors through NominalError ([#1320](https://github.com/nominal-io/nominal-client/issues/1320)) ([ebdaada](https://github.com/nominal-io/nominal-client/commit/ebdaada2f0bfd4c800cc92c5a7f43d12d4c5cc99))
+* support empty files in shared multipart uploads ([#1324](https://github.com/nominal-io/nominal-client/issues/1324)) ([e7bfa6b](https://github.com/nominal-io/nominal-client/commit/e7bfa6b399610cd239ab78e7fdaa4f0a52e82b31))
+
+## [1.184.0](https://github.com/nominal-io/nominal-client/compare/v1.183.0...v1.184.0) (2026-11-17)
+
+
+### Features
+
+* **experimental:** ingest Drive revisions with IngestBuilder ([#1311](https://github.com/nominal-io/nominal-client/issues/1311)) ([90348d1](https://github.com/nominal-io/nominal-client/commit/90348d1673f2a50175cc21df86332c71cdfa7a3f))
+
+
+### Bug Fixes
+
+* validate multipart download response lengths ([#1316](https://github.com/nominal-io/nominal-client/issues/1316)) ([f6a2d0f](https://github.com/nominal-io/nominal-client/commit/f6a2d0f2a2a2d9f5c1037e4c51ca57eddca3ccfb))
+
+## [1.183.0](https://github.com/nominal-io/nominal-client/compare/v1.182.0...v1.183.0) (2026-11-17)
+
+
+### Features
+
+* **experimental:** add Nominal Drives and batch file operations ([#933](https://github.com/nominal-io/nominal-client/issues/933)) ([c4941ae](https://github.com/nominal-io/nominal-client/commit/c4941ae3b8024a7d28ecdc0a33c9acfebe76ee0c))
+* support asset types and primary-key asset workflows ([#1204](https://github.com/nominal-io/nominal-client/issues/1204)) ([1fb4e31](https://github.com/nominal-io/nominal-client/commit/1fb4e31d061d8e0d7bb78290309e84e2be51dfa4))
+
+## [1.182.0](https://github.com/nominal-io/nominal-client/compare/v1.181.0...v1.182.0) (2026-11-16)
+
+
+### Features
+
+* **core:** create blank workbooks for runs and assets ([#1268](https://github.com/nominal-io/nominal-client/issues/1268)) ([bbff8e8](https://github.com/nominal-io/nominal-client/commit/bbff8e8e45f322a4efb2967e9dd1721f8103287c))
+* **core:** expose dataset retention and run locking ([#1278](https://github.com/nominal-io/nominal-client/issues/1278)) ([83d76a4](https://github.com/nominal-io/nominal-client/commit/83d76a4e03289c51fdaeb8ddf02671b28d8c8b64))
+* **core:** identify rust write streams as nominal-python via nominal-streaming 0.11.0 ([#1289](https://github.com/nominal-io/nominal-client/issues/1289)) ([3a36a41](https://github.com/nominal-io/nominal-client/commit/3a36a412cf3f82d9b7f876d605d170c2efe381b5))
+* **core:** notebook cards for core resources ([#1260](https://github.com/nominal-io/nominal-client/issues/1260)) ([73c0bee](https://github.com/nominal-io/nominal-client/commit/73c0bee633ac8c23262f5f8b5d6ee6d4be84b030))
+* **core:** relationship diagrams in notebook cards ([#1272](https://github.com/nominal-io/nominal-client/issues/1272)) ([07de14a](https://github.com/nominal-io/nominal-client/commit/07de14a466cb97df8941f071ca3429c02b6f5ff0))
+* **migration:** copy retention policies, exemptions, and run locks ([#1279](https://github.com/nominal-io/nominal-client/issues/1279)) ([eea1ae8](https://github.com/nominal-io/nominal-client/commit/eea1ae8b5d79bb5cecda0ad00bef391bce4f9143))
+
+
+### Bug Fixes
+
+* **migration:** keep multi-run workbooks pending until all their runs migrate ([#1264](https://github.com/nominal-io/nominal-client/issues/1264)) ([c5dd11d](https://github.com/nominal-io/nominal-client/commit/c5dd11d610b15e57b53a37b9ec9913910cf11239))
+* **migration:** scope prep and copy to the source profile's workspace ([#1249](https://github.com/nominal-io/nominal-client/issues/1249)) ([cd434ad](https://github.com/nominal-io/nominal-client/commit/cd434ad0ef6f6e1a5891e01d0d19198af20ba07a))
+
+
+## [1.181.0](https://github.com/nominal-io/nominal-client/compare/v1.180.1...v1.181.0) (2026-11-03)
+
+
+### Features
+
+* **migration:** add labels to every resource a migration creates ([#1210](https://github.com/nominal-io/nominal-client/issues/1210)) ([c863433](https://github.com/nominal-io/nominal-client/commit/c8634336828dd3a87bf560fcaaf12da07da770fe))
+* **migration:** allow dry runs without a destination profile ([#1223](https://github.com/nominal-io/nominal-client/issues/1223)) ([0a308ec](https://github.com/nominal-io/nominal-client/commit/0a308eccbcc938f20c9af1a8cd58bda48a8c6dae))
+* **migration:** migrate datasets that are not attached to any asset ([#1241](https://github.com/nominal-io/nominal-client/issues/1241)) ([d033f6b](https://github.com/nominal-io/nominal-client/commit/d033f6b15708b720c5f2fe3fb7ba3452fb5a5111))
+
+
+### Bug Fixes
+
+* **migration:** migrate deferred workbooks in the parallel runner ([#1261](https://github.com/nominal-io/nominal-client/issues/1261)) ([576cab2](https://github.com/nominal-io/nominal-client/commit/576cab2c20d0ebe7e4c0ef1b989fb83b3a8f1970))
+* **streaming:** drain experimental batches before shutdown ([#1227](https://github.com/nominal-io/nominal-client/issues/1227)) ([825234e](https://github.com/nominal-io/nominal-client/commit/825234e21e052ad10338c589edd5af03246092b9))
+* **video:** distinguish missing extra from native loader errors ([#1228](https://github.com/nominal-io/nominal-client/issues/1228)) ([493b210](https://github.com/nominal-io/nominal-client/commit/493b210a914617d586de9ddbf433ae3f4537eb96))
+
+
+### Documentation
+
+* build examples from MyST notebooks ([#1226](https://github.com/nominal-io/nominal-client/issues/1226)) ([607434e](https://github.com/nominal-io/nominal-client/commit/607434e0810b82f0c515ab80c7b1f8023856b0fd))
+* bump nominal-sphinx-theme so sidebar groups unfold on click ([#1222](https://github.com/nominal-io/nominal-client/issues/1222)) ([71fb015](https://github.com/nominal-io/nominal-client/commit/71fb0151283c582d0909434bc8366552886ef619))
+* bump nominal-sphinx-theme to 1101d9b ([#1240](https://github.com/nominal-io/nominal-client/issues/1240)) ([4c18fb3](https://github.com/nominal-io/nominal-client/commit/4c18fb39e0d5b3e3255824ff1716f67c1120f831))
+* bump nominal-sphinx-theme to 2c17e21; pin it in uv.lock only ([#1234](https://github.com/nominal-io/nominal-client/issues/1234)) ([212eee7](https://github.com/nominal-io/nominal-client/commit/212eee7f1e4702102157de77d01fe461a870ece3))
+* DEVELOPERS in the header links to the developer docs hub ([#1258](https://github.com/nominal-io/nominal-client/issues/1258)) ([bb57f02](https://github.com/nominal-io/nominal-client/commit/bb57f02d64336896a2d81e62ca0fe5d792a58fef))
+* explain checklist authoring with practical recipes and a test-stand example ([#1215](https://github.com/nominal-io/nominal-client/issues/1215)) ([ea93d69](https://github.com/nominal-io/nominal-client/commit/ea93d69e26b57bb21c148d38e49ac1057a89e7cb))
+* public docs golive feedback fixes ([#1259](https://github.com/nominal-io/nominal-client/issues/1259)) ([da398dd](https://github.com/nominal-io/nominal-client/commit/da398ddb6c4650aabea8721bbc4fc4793e9c1b9b))
+* rename to the Nominal Python Client, rewrite the quickstart, and tighten the guides ([#1221](https://github.com/nominal-io/nominal-client/issues/1221)) ([b3a3e54](https://github.com/nominal-io/nominal-client/commit/b3a3e543934c6f68026fe62bb6242981527d6279))
+* replace the authentication page with the shared API keys setup page ([#1217](https://github.com/nominal-io/nominal-client/issues/1217)) ([91456ce](https://github.com/nominal-io/nominal-client/commit/91456ce16a5fb66673ab270a34c604b81edf19c4))
+* require focused API operations and clear results ([#1253](https://github.com/nominal-io/nominal-client/issues/1253)) ([e386194](https://github.com/nominal-io/nominal-client/commit/e386194bc12c467296de81f6e2a74d156e79ec10))
+* show API signatures as calls, with each parameter's type beside its description ([#1232](https://github.com/nominal-io/nominal-client/issues/1232)) ([f51bbbc](https://github.com/nominal-io/nominal-client/commit/f51bbbc8eb4fae86282c81b974491fa6d5f61a3f))
+
+## [1.180.1](https://github.com/nominal-io/nominal-client/compare/v1.180.0...v1.180.1) (2026-10-21)
+
+
+### Bug Fixes
+
+* require certifi without compromised emSign trust anchor ([#1214](https://github.com/nominal-io/nominal-client/issues/1214)) ([11cd1d2](https://github.com/nominal-io/nominal-client/commit/11cd1d28d9a497c623ab6c763c719ac54da03746))
+
+
+### Documentation
+
+* fix numeric band checklist recipe formatting ([#1212](https://github.com/nominal-io/nominal-client/issues/1212)) ([9ecbef4](https://github.com/nominal-io/nominal-client/commit/9ecbef4d5964d480ec3020c2b80e0e00a16cc493))
+
+## [1.180.0](https://github.com/nominal-io/nominal-client/compare/v1.179.0...v1.180.0) (2026-10-20)
+
+
+### Features
+
+* add run asset/prefix and event priority search filters ([#1209](https://github.com/nominal-io/nominal-client/issues/1209)) ([c983ee9](https://github.com/nominal-io/nominal-client/commit/c983ee9241b4227fb7d59ff0569e519137c1d82c))
+* author reusable source checks and deploy checklist revisions ([#1138](https://github.com/nominal-io/nominal-client/issues/1138)) ([0e349b1](https://github.com/nominal-io/nominal-client/commit/0e349b1d442eaea3b94cda26bf63169cc48a8077))
+* expose streaming checklist settings and status ([#1199](https://github.com/nominal-io/nominal-client/issues/1199)) ([3a9fe9c](https://github.com/nominal-io/nominal-client/commit/3a9fe9ca26718f75c7ab9402ecc256dcb3cba6a8))
+
+
+### Bug Fixes
+
+* derive extractor registration fallback messages ([#1001](https://github.com/nominal-io/nominal-client/issues/1001)) ([2934b32](https://github.com/nominal-io/nominal-client/commit/2934b32191cd6aa95d4774fa575620e71ef61da3))
+
+## [1.179.0](https://github.com/nominal-io/nominal-client/compare/v1.178.0...v1.179.0) (2026-10-20)
+
+
+### Features
+
+* expose consistent workbook and template state controls ([#1033](https://github.com/nominal-io/nominal-client/issues/1033)) ([e2fcd72](https://github.com/nominal-io/nominal-client/commit/e2fcd7272ff6338b08ea88edf8b4968ee0480e69))
+* expose workspace preferences for retrieval ([#801](https://github.com/nominal-io/nominal-client/issues/801)) ([7fc80f9](https://github.com/nominal-io/nominal-client/commit/7fc80f9ab8a70151c3e08a64b1bc7c4a14645aca))
+* support typed properties on assets, runs, datasets, and events ([1b383ea](https://github.com/nominal-io/nominal-client/commit/1b383ea8d479f78526c4bb0d978fd930ff8b6887))
+* unify attachment and template archive updates ([#1203](https://github.com/nominal-io/nominal-client/issues/1203)) ([bf55733](https://github.com/nominal-io/nominal-client/commit/bf55733b7fd1d11794971dde03cbdcb2a3ba9f63))
+
+
+### Bug Fixes
+
+* default upload extensions only when missing ([#1189](https://github.com/nominal-io/nominal-client/issues/1189)) ([a916bc4](https://github.com/nominal-io/nominal-client/commit/a916bc4c42c970505c8c88f7b4b33439af256e72))
+* **migration:** preserve filenames and stream journal uploads ([#1206](https://github.com/nominal-io/nominal-client/issues/1206)) ([fee094b](https://github.com/nominal-io/nominal-client/commit/fee094b0fb8f7f9effd050a7c8e6dc8bba3d536b))
+
+
+### Documentation
+
+* add concise descriptions for public SDK classes ([#1201](https://github.com/nominal-io/nominal-client/issues/1201)) ([26d9206](https://github.com/nominal-io/nominal-client/commit/26d92066c884fdb50f395297f539a6e4a25a0892))
+
+## [1.178.0](https://github.com/nominal-io/nominal-client/compare/v1.177.0...v1.178.0) (2026-10-19)
+
+
+### Features
+
+* ingest Dataflash and journal files from binary streams ([#1089](https://github.com/nominal-io/nominal-client/issues/1089)) ([76bf741](https://github.com/nominal-io/nominal-client/commit/76bf74195b39ac67574f33fd09546021798c2df0))
+* remove dataset, attachment, and run CLI commands ([#1168](https://github.com/nominal-io/nominal-client/issues/1168)) ([57f1093](https://github.com/nominal-io/nominal-client/commit/57f10933b5f629ac3cfe5ff8de5c67e1a05627e4))
+* remove legacy connection resources ([#1171](https://github.com/nominal-io/nominal-client/issues/1171)) ([b0dc70e](https://github.com/nominal-io/nominal-client/commit/b0dc70ea6547c2d823389ae7cdcaa4d2700db3c4))
+
+
+### Bug Fixes
+
+* **migration:** contain attachment copy failures ([#1123](https://github.com/nominal-io/nominal-client/issues/1123)) ([8bddeac](https://github.com/nominal-io/nominal-client/commit/8bddeac909cd7902c25276d597d7212ce05a3c44))
+* update docstrings in nominal.ts to reflect removal of nm ([#1164](https://github.com/nominal-io/nominal-client/issues/1164)) ([665a6cb](https://github.com/nominal-io/nominal-client/commit/665a6cb1bbf749e2052ee5a4dcffc6557edff0bc))
+
+## [1.177.0](https://github.com/nominal-io/nominal-client/compare/v1.176.0...v1.177.0) (2026-10-15)
+
+
+### Features
+
+* add nominal-ibis ([#948](https://github.com/nominal-io/nominal-client/issues/948)) ([c8cce39](https://github.com/nominal-io/nominal-client/commit/c8cce393f3e3ce891e49723b80769af526249758))
+* add notification integration resources and data review support ([#564](https://github.com/nominal-io/nominal-client/issues/564)) ([8b37084](https://github.com/nominal-io/nominal-client/commit/8b37084c7a047a8909e7e423f13c51165791cf11))
+* expose track_metrics on Rust streaming ([#1002](https://github.com/nominal-io/nominal-client/issues/1002)) ([24f8c0c](https://github.com/nominal-io/nominal-client/commit/24f8c0c76e97bd32fdff56aa2282b5c267a71b27))
+* increase default conjure session pool size ([#1102](https://github.com/nominal-io/nominal-client/issues/1102)) ([f5b2bb1](https://github.com/nominal-io/nominal-client/commit/f5b2bb126b77355c14771604f66a8dc155f6f52b))
+* migrate channel metadata service to gRPC ([#1116](https://github.com/nominal-io/nominal-client/issues/1116)) ([167cfd5](https://github.com/nominal-io/nominal-client/commit/167cfd5c69e046a9cc0b8fd4a7387a4a746c3c76))
+* migrate experimental spatial service to gRPC ([#1119](https://github.com/nominal-io/nominal-client/issues/1119)) ([fdb12b4](https://github.com/nominal-io/nominal-client/commit/fdb12b4800fda8cd7fe78679a2f0e448e9e5f829))
+* migrate series metadata service to gRPC ([#1118](https://github.com/nominal-io/nominal-client/issues/1118)) ([981fb38](https://github.com/nominal-io/nominal-client/commit/981fb38c3226426c41ceae254a6e9b981ddec258))
+
+
+### Bug Fixes
+
+* require urllib3 2.8.0 for CVE-2026-97689 ([#1114](https://github.com/nominal-io/nominal-client/issues/1114)) ([2a09c3a](https://github.com/nominal-io/nominal-client/commit/2a09c3abf26b826fac7f7b291e9b31558c129b15))
+
 ## [1.176.0](https://github.com/nominal-io/nominal-client/compare/v1.175.0...v1.176.0) (2026-10-13)
 
 

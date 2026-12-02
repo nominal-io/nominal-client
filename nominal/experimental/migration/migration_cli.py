@@ -11,7 +11,7 @@ import click
 import yaml
 
 from nominal.cli.util.global_decorators import client_options, global_options
-from nominal.core import ArchiveStatusFilter, Asset, Checklist, Dataset, NominalClient, Workbook
+from nominal.core import ArchiveStatusFilter, Asset, Checklist, Dataset, NominalClient, Workbook, Workspace
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.experimental import as_user
 from nominal.experimental.dataset_utils import get_dataset_owner_rid
@@ -184,6 +184,38 @@ def _load_standalone_checklists(source_client: NominalClient, checklist_rids: An
             raise click.UsageError(f"Checklist with RID '{c}' not found in source client.") from exc
         checklists.append(checklist_resource)
     return checklists
+
+
+def _load_standalone_datasets(source_client: NominalClient, dataset_rids: Any) -> list[Dataset]:
+    if dataset_rids is None:
+        return []
+
+    if not isinstance(dataset_rids, list) or not all(isinstance(d, str) and d.strip() for d in dataset_rids):
+        raise click.UsageError("'migration.standalone_dataset_rids' must be a list of strings.")
+
+    datasets_by_rid = {dataset.rid: dataset for dataset in source_client.get_datasets(dataset_rids)}
+    datasets = []
+    for d in dataset_rids:
+        dataset_resource = datasets_by_rid.get(d)
+        if dataset_resource is None:
+            raise click.UsageError(f"Dataset with RID '{d}' not found in source client.")
+        # Matches the asset path, which skips archived datasets.
+        if dataset_resource.is_archived:
+            logger.info("Skipping archived standalone dataset '%s' (rid: %s)", dataset_resource.name, d)
+            continue
+        datasets.append(dataset_resource)
+    return datasets
+
+
+def _load_added_labels(added_labels: Any) -> tuple[str, ...]:
+    if added_labels is None:
+        return ()
+
+    if not isinstance(added_labels, list) or not all(
+        isinstance(label, str) and label.strip() for label in added_labels
+    ):
+        raise click.UsageError("'migration.add_labels' must be a list of non-empty strings.")
+    return tuple(added_labels)
 
 
 def load_impersonation_config(raw: Any) -> ImpersonationConfig | None:
@@ -364,9 +396,69 @@ def _get_dataset_owner_user_rid(source_resource: Any) -> str | None:
         return None
 
 
+def _require_pinned_workspace(client: NominalClient, profile_option: str) -> Workspace:
+    """Return the workspace pinned on the client's profile, failing when the profile pins none.
+
+    An unpinned client falls back to the tenant default workspace, which in an organization with
+    several workspaces may not be the workspace being migrated.
+    """
+    if client._clients.workspace_rid is None:
+        raise click.UsageError(
+            f"The {profile_option} profile must set a workspace RID so the migration covers exactly one workspace. "
+            "See `nom config profile add --help`."
+        )
+    workspace = client.get_workspace()
+    logger.info("Source workspace: %s (rid: %s)", workspace.id, workspace.rid)
+    return workspace
+
+
+def _require_resources_in_workspace(
+    source_client: NominalClient, workspace: Workspace, migration_resources: MigrationResources
+) -> None:
+    """Fail when the config names a source asset, template, or checklist outside the source workspace."""
+    asset_rids = set(migration_resources.source_assets)
+    template_rids = {template.rid for template in migration_resources.source_standalone_templates}
+    for asset_resources in migration_resources.source_assets.values():
+        template_rids.update(template.rid for template in asset_resources.source_workbook_templates)
+    checklist_rids = {checklist.rid for checklist in migration_resources.source_standalone_checklists}
+
+    outside: list[str] = []
+    if asset_rids:
+        workspace_assets = source_client.search_assets(workspace=workspace, archive_status=ArchiveStatusFilter.ANY)
+        workspace_asset_rids = {asset.rid for asset in workspace_assets}
+        # Assets created along with a run are not returned by asset search, so the workspace's runs vouch for them.
+        workspace_runs = source_client.search_runs(workspace=workspace, archive_status=ArchiveStatusFilter.ANY)
+        workspace_asset_rids.update(rid for run in workspace_runs for rid in run.assets)
+        outside.extend(sorted(asset_rids - workspace_asset_rids))
+    if template_rids:
+        workspace_templates = source_client.search_workbook_templates(
+            workspace=workspace, archive_status=ArchiveStatusFilter.ANY
+        )
+        outside.extend(sorted(template_rids - {template.rid for template in workspace_templates}))
+    if checklist_rids:
+        workspace_checklists = source_client.search_checklists(
+            workspace=workspace, archive_status=ArchiveStatusFilter.ANY
+        )
+        outside.extend(sorted(checklist_rids - {checklist.rid for checklist in workspace_checklists}))
+
+    if outside:
+        raise click.UsageError(
+            f"Migration config names resources outside source workspace '{workspace.id}' ({workspace.rid}): "
+            + ", ".join(outside)
+        )
+
+
 def _load_migration_config(
     source_client: NominalClient, config_path: Path
-) -> tuple[str, MigrationResources, MigrationDatasetConfig, AssetInclusionConfig, bool, ImpersonationConfig | None]:
+) -> tuple[
+    str,
+    MigrationResources,
+    MigrationDatasetConfig,
+    AssetInclusionConfig,
+    bool,
+    ImpersonationConfig | None,
+    tuple[str, ...],
+]:
     with config_path.open("r", encoding="utf-8") as f:
         raw: Any = yaml.safe_load(f)
 
@@ -388,7 +480,9 @@ def _load_migration_config(
         include_attachments=_optional_bool(m.get("include_attachments"), "migration.include_attachments", default=True),
         include_checklists=_optional_bool(m.get("include_checklists"), "migration.include_checklists", default=True),
         include_workbooks=_optional_bool(m.get("include_workbooks"), "migration.include_workbooks", default=True),
+        include_retention=_optional_bool(m.get("include_retention"), "migration.include_retention", default=False),
     )
+    added_labels = _load_added_labels(m.get("add_labels"))
 
     asset_resources_by_rid = _load_asset_resources(
         source_client,
@@ -404,6 +498,10 @@ def _load_migration_config(
         source_client,
         m.get("standalone_checklist_rids"),
     )
+    standalone_datasets = _load_standalone_datasets(
+        source_client,
+        m.get("standalone_dataset_rids"),
+    )
     impersonation_config = load_impersonation_config(m.get("impersonation"))
 
     dataset_config = MigrationDatasetConfig(
@@ -417,11 +515,13 @@ def _load_migration_config(
             source_assets=asset_resources_by_rid,
             source_standalone_templates=standalone_workbook_templates,
             source_standalone_checklists=standalone_checklists,
+            source_standalone_datasets=standalone_datasets,
         ),
         dataset_config,
         asset_inclusion_config,
         set_to_demo_workbook,
         impersonation_config,
+        added_labels,
     )
 
 
@@ -517,7 +617,7 @@ def migrate_cmd() -> None:
     default=1,
     show_default=True,
     type=click.IntRange(min=1),
-    help="Maximum number of top-level asset/template migrations to run concurrently.",
+    help="Maximum number of top-level asset/template/checklist/dataset migrations to run concurrently.",
 )
 @click.option(
     "--video-ingest-timeout-seconds",
@@ -534,10 +634,13 @@ def migrate_cmd() -> None:
     "dry_run",
     is_flag=True,
     default=False,
-    help="Log what would be created without writing anything to the destination tenant or state file.",
+    help=(
+        "Log what would be created without writing anything to the destination tenant or state file. "
+        "--destination-profile is optional; without it, the destination tenant is not contacted."
+    ),
 )
 def copy(
-    clients: tuple[NominalClient, NominalClient],
+    clients: tuple[NominalClient, NominalClient | None],
     config_path: Path,
     migration_state_path: Path | None,
     max_workers: int,
@@ -545,6 +648,9 @@ def copy(
     dry_run: bool,
 ) -> None:
     source_client, target_client = clients
+    if target_client is None and not dry_run:
+        raise click.UsageError("--destination-profile is required unless --dry-run is set.")
+    source_workspace = _require_pinned_workspace(source_client, "--source-profile")
     logger.info("Loading migration config from: %s", config_path)
     (
         name,
@@ -553,30 +659,41 @@ def copy(
         asset_inclusion_config,
         set_to_demo_workbook,
         impersonation_config,
+        added_labels,
     ) = _load_migration_config(source_client, config_path)
+    _require_resources_in_workspace(source_client, source_workspace, migration_resources)
 
     if set_to_demo_workbook:
-        workspace = target_client.get_workspace()
-        if workspace.id != "sandbox":
-            logger.error(
-                "set_to_demo_workbook is true but destination workspace displayable id is '%s', expected 'sandbox'. "
-                "Skipping migration.",
-                workspace.id,
+        if target_client is None:
+            logger.warning(
+                "set_to_demo_workbook is true but no destination profile was given; "
+                "not checking that the destination workspace is 'sandbox'."
             )
-            return
+        else:
+            workspace = target_client.get_workspace()
+            if workspace.id != "sandbox":
+                logger.error(
+                    "set_to_demo_workbook is true but destination workspace displayable id is '%s', "
+                    "expected 'sandbox'. Skipping migration.",
+                    workspace.id,
+                )
+                return
         if not _validate_demo_workbook_metadata(source_client, migration_resources):
             logger.error("Demo workbook validation failed. Skipping migration.")
             return
 
     logger.info(
         "Processing migration config: %s (source_assets=%d, source_standalone_templates=%d, "
-        "source_standalone_checklists=%d)",
+        "source_standalone_checklists=%d, source_standalone_datasets=%d)",
         name,
         len(migration_resources.source_assets),
         len(migration_resources.source_standalone_templates),
         len(migration_resources.source_standalone_checklists),
+        len(migration_resources.source_standalone_datasets),
     )
-    destination_client_resolver = build_destination_client_resolver(target_client, impersonation_config)
+    destination_client_resolver = (
+        None if target_client is None else build_destination_client_resolver(target_client, impersonation_config)
+    )
     if destination_client_resolver is not None:
         logger.info("Destination impersonation is enabled for this migration config.")
 
@@ -597,10 +714,11 @@ def copy(
         video_ingest_timeout=(
             timedelta(seconds=video_ingest_timeout_seconds) if video_ingest_timeout_seconds > 0 else None
         ),
+        added_labels=added_labels,
     )
     run_parallel_migration(runner, max_workers=max_workers)
 
-    if set_to_demo_workbook and not dry_run:
+    if set_to_demo_workbook and target_client is not None and not dry_run:
         _update_demo_workbooks(target_client, runner)
 
 
@@ -612,6 +730,12 @@ def _categorize_workbooks(workbooks: Sequence[Workbook]) -> tuple[set[str], set[
         if rids:
             (single if len(rids) == 1 else multi).add(workbook.rid)
     return single, multi
+
+
+def _log_dataset_file_counts(datasets: Sequence[Dataset]) -> None:
+    file_counts = [sum(1 for _ in dataset.list_files()) for dataset in datasets]
+    logger.info("  Dataset files: %d", sum(file_counts))
+    logger.info("  Datasets with files: %d", sum(1 for count in file_counts if count > 0))
 
 
 @migrate_cmd.command(name="prep", help="Count in-scope and out-of-scope resources and generate a migration config.")
@@ -630,8 +754,37 @@ def _categorize_workbooks(workbooks: Sequence[Workbook]) -> tuple[set[str], set[
     type=click.Path(dir_okay=False, path_type=Path),
     help="Path where the generated migration config YAML will be written.",
 )
-def prep(client: NominalClient, migration_name: str, output_path: Path) -> None:
+@click.option(
+    "--add-label",
+    "added_labels",
+    multiple=True,
+    help=(
+        "Label to add to every resource the migration creates, written to add_labels in the generated config. "
+        "Pass once for each label to be added."
+    ),
+)
+@click.option(
+    "--include-dataset-files",
+    "include_dataset_files",
+    is_flag=True,
+    default=False,
+    help=(
+        "Count the ingested files on every in-scope dataset and set include_dataset_files: true in the "
+        "generated config. Lists files once per dataset, so prep takes longer on tenants with many datasets."
+    ),
+)
+def prep(
+    client: NominalClient,
+    migration_name: str,
+    output_path: Path,
+    added_labels: tuple[str, ...],
+    include_dataset_files: bool,
+) -> None:
     """Count resources on a tenant to determine migration scope and generate a starter config."""
+    if any(not label.strip() for label in added_labels):
+        raise click.BadParameter("labels must be non-empty.", param_hint="'--add-label'")
+    _require_pinned_workspace(client, "--profile")
+
     logger.info("In-scope migration numbers:")
 
     runs = client.search_runs()
@@ -646,12 +799,13 @@ def prep(client: NominalClient, migration_name: str, output_path: Path) -> None:
     logger.info("  Manually-created assets: %d", len(manually_created_assets))
 
     manually_created_asset_rids = {a.rid for a in manually_created_assets}
+    archived_asset_rids = {a.rid for a in client.search_assets(archive_status=ArchiveStatusFilter.ARCHIVED)}
     all_assets: set[str] = set(manually_created_asset_rids)
     auto_created_assets: set[str] = set()
 
     for run in runs:
         asset_rid = run.assets[0]
-        if asset_rid not in manually_created_asset_rids:
+        if asset_rid not in manually_created_asset_rids and asset_rid not in archived_asset_rids:
             auto_created_assets.add(asset_rid)
             all_assets.add(asset_rid)
 
@@ -663,7 +817,7 @@ def prep(client: NominalClient, migration_name: str, output_path: Path) -> None:
     datasets = client.search_datasets()
     logger.info("  Total datasets: %d", len(datasets))
 
-    datasets_with_assets: set[str] = set()
+    datasets_with_assets: dict[str, Dataset] = {}
     videos = client.search_videos()
 
     logger.info("  Total videos: %d", len(videos))
@@ -671,7 +825,7 @@ def prep(client: NominalClient, migration_name: str, output_path: Path) -> None:
     for asset_rid in all_assets:
         asset = client.get_asset(asset_rid)
         for _data_scope, dataset in asset.list_datasets():
-            datasets_with_assets.add(dataset.rid)
+            datasets_with_assets[dataset.rid] = dataset
 
     logger.info("  Datasets with assets: %d", len(datasets_with_assets))
 
@@ -679,12 +833,19 @@ def prep(client: NominalClient, migration_name: str, output_path: Path) -> None:
     logger.info("  Workbook templates (non-archived): %d", len(workbook_templates))
     logger.info("  Workbooks with multiple asset/runs: %d", len(workbooks_with_multi_asset_run))
 
-    orphaned_datasets: set[str] = {d.rid for d in datasets if d.rid not in datasets_with_assets}
-
-    logger.info("Out-of-scope migration numbers:")
-    logger.info("  Orphaned datasets: %d", len(orphaned_datasets))
+    # Datasets with no data scope on a non-archived asset are not reached through an asset,
+    # so the generated config lists them as standalone datasets.
+    orphaned_datasets: dict[str, Dataset] = {d.rid: d for d in datasets if d.rid not in datasets_with_assets}
+    logger.info("  Orphaned datasets (migrated as standalone datasets): %d", len(orphaned_datasets))
     for rid in sorted(orphaned_datasets)[:3]:
         logger.info("    e.g. %s", rid)
+
+    if include_dataset_files:
+        # Copy skips archived datasets on an asset, so their files are not counted.
+        in_scope = [d for d in datasets_with_assets.values() if not d.is_archived]
+        _log_dataset_file_counts([*in_scope, *orphaned_datasets.values()])
+
+    logger.info("Out-of-scope migration numbers:")
 
     streaming_checklists = client.list_streaming_checklists()
     logger.info("  Streaming checklists: %d", len(streaming_checklists))
@@ -695,7 +856,7 @@ def prep(client: NominalClient, migration_name: str, output_path: Path) -> None:
     config = {
         "migration": {
             "name": migration_name,
-            "include_dataset_files": False,
+            "include_dataset_files": include_dataset_files,
             "preserve_dataset_uuid": True,
             "include_video": True,
             "include_runs": True,
@@ -703,10 +864,13 @@ def prep(client: NominalClient, migration_name: str, output_path: Path) -> None:
             "include_attachments": True,
             "include_checklists": True,
             "include_workbooks": True,
+            "include_retention": False,
             "set_to_demo_workbook": False,
+            "add_labels": list(added_labels),
             "source_asset_rids": [{"asset_rid": rid} for rid in sorted(all_assets)],
             "standalone_workbook_template_rids": [t.rid for t in workbook_templates],
             "standalone_checklist_rids": [],
+            "standalone_dataset_rids": sorted(orphaned_datasets),
         }
     }
     output_path.parent.mkdir(parents=True, exist_ok=True)

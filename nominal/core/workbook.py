@@ -1,17 +1,25 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Iterable, Mapping, Protocol, Self, Sequence, overload
 
-from nominal_api import scout, scout_chartdefinition_api, scout_notebook_api, scout_workbookcommon_api
+from nominal_api import (
+    scout,
+    scout_chartdefinition_api,
+    scout_layout_api,
+    scout_notebook_api,
+    scout_workbookcommon_api,
+)
 
+from nominal.core import _display
 from nominal.core._clientsbunch import HasScoutParams
 from nominal.core._utils.api_tools import HasRid, RefreshableConjureMixin, rid_from_instance_or_string
-from nominal.core._utils.api_types import NominalProperties
-from nominal.core._utils.frontend_urls import workbook_url
+from nominal.core._utils.frontend_urls import asset_url, run_url, workbook_url
 from nominal.core._utils.pagination_tools import search_workbooks_paginated
 from nominal.core._utils.query_tools import ArchiveStatusFilter, create_search_workbooks_query
 from nominal.protos.run.v1 import run_service_pb2_grpc
@@ -72,6 +80,8 @@ def _strip_video_datasources(
 
 
 class WorkbookType(Enum):
+    """Workbook layouts for standard and comparison views."""
+
     WORKBOOK = "WORKBOOK"
     COMPARISON_WORKBOOK = "COMPARISON_WORKBOOK"
 
@@ -95,6 +105,8 @@ class WorkbookType(Enum):
 class Workbook(
     HasRid, RefreshableConjureMixin[scout_notebook_api.Notebook | scout_notebook_api.NotebookMetadataWithRid]
 ):
+    """An interactive view for visualizing data from assets and runs."""
+
     rid: str
     title: str
     description: str
@@ -130,6 +142,53 @@ class Workbook(
         """Returns a link to the page for this Workbook in the Nominal app"""
         return workbook_url(self._clients, self.rid)
 
+    @_display.card
+    def _repr_html_(self) -> str | None:
+        kind = "Comparison workbook" if self.workbook_type == WorkbookType.COMPARISON_WORKBOOK else "Workbook"
+        return _display.render(
+            kind=kind,
+            title=self.title,
+            fallback=repr(self),
+            fields=[
+                ("RID", _display.identifier(self.rid)),
+                ("Description", _display.escape(self.description) if self.description else None),
+                ("Labels", _display.labels(self.labels) if self.labels else None),
+            ],
+            properties=self.properties,
+            sections=[
+                _display.Section(
+                    "Runs",
+                    [[_display.identifier(rid, partial(run_url, self._clients, rid))] for rid in self.run_rids or ()],
+                ),
+                _display.Section(
+                    "Assets",
+                    [
+                        [_display.identifier(rid, partial(asset_url, self._clients, rid))]
+                        for rid in self.asset_rids or ()
+                    ],
+                ),
+            ],
+            url=lambda: self.nominal_url,
+            graph=self._graph,
+        )
+
+    def _graph(self) -> _display.Graph:
+        """The runs or assets the workbook points at, below it.
+
+        A comparison workbook compares its runs. Any other workbook points at one run at a time, so its run edges
+        are dashed, as in the Nominal docs.
+        """
+        node = _display.Node("Workbook", self.title, self.rid, lambda: self.nominal_url)
+        runs = [_display.Node("Run", rid, rid, partial(run_url, self._clients, rid)) for rid in self.run_rids or ()]
+        assets = [
+            _display.Node("Asset", rid, rid, partial(asset_url, self._clients, rid)) for rid in self.asset_rids or ()
+        ]
+        one_at_a_time = self.workbook_type != WorkbookType.COMPARISON_WORKBOOK
+        return _display.Graph(
+            node,
+            [_display.Group("Runs", runs, node, dashed=one_at_a_time), _display.Group("Assets", assets, node)],
+        )
+
     def _get_latest_api(self) -> scout_notebook_api.Notebook:
         return self._clients.notebook.get(self._clients.auth_header, self.rid)
 
@@ -138,25 +197,26 @@ class Workbook(
         *,
         title: str | None = None,
         description: str | None = None,
-        properties: NominalProperties | None = None,
+        properties: Mapping[str, str] | None = None,
         labels: Sequence[str] | None = None,
         is_draft: bool | None = None,
+        is_locked: bool | None = None,
     ) -> Self:
-        """Replace workbook metadata.
-        Updates the current instance, and returns it.
+        """Replace workbook metadata and refresh this instance from the response.
 
-        Only the metadata passed in will be replaced, the rest will remain untouched.
+        None leaves a field unchanged. Labels and properties replace existing collections;
+        merge with their current values before calling this method to append entries.
 
-        Note:
-            This replaces the metadata rather than appending it. To append to labels or properties, merge them before
-            calling this method. E.g.:
+        Args:
+            title: Replacement title.
+            description: Replacement description. An empty string clears it.
+            properties: Replacement properties. An empty mapping clears them.
+            labels: Replacement labels. An empty sequence clears them.
+            is_draft: True makes the workbook private; False publishes it.
+            is_locked: True locks content editing; False unlocks it.
 
-            ```python
-            new_labels = ["new-label-a", "new-label-b"]
-            for old_label in workbook.labels:
-                new_labels.append(old_label)
-            workbook = workbook.update(labels=new_labels)
-            ```
+        Returns:
+            This instance with refreshed metadata, without an additional fetch.
         """
         # TODO(drake): Support updating runs / assets on a workbook once behavior is more defined
         metadata = self._clients.notebook.update_metadata(
@@ -167,6 +227,7 @@ class Workbook(
                 labels=None if labels is None else [*labels],
                 properties=None if properties is None else {**properties},
                 is_draft=is_draft,
+                is_locked=is_locked,
             ),
             self.rid,
         )
@@ -180,7 +241,7 @@ class Workbook(
         *,
         title_suffix: str | None = None,
         labels: Sequence[str] | None = None,
-        properties: NominalProperties | None = None,
+        properties: Mapping[str, str] | None = None,
         runs: Sequence[Run | str] | None = None,
         assets: None = None,
         is_draft: bool | None = False,
@@ -196,7 +257,7 @@ class Workbook(
         *,
         title_suffix: str | None = None,
         labels: Sequence[str] | None = None,
-        properties: NominalProperties | None = None,
+        properties: Mapping[str, str] | None = None,
         runs: None = None,
         assets: Sequence[Asset | str] | None = None,
         is_draft: bool | None = False,
@@ -211,7 +272,7 @@ class Workbook(
         *,
         title_suffix: str | None = None,
         labels: Sequence[str] | None = None,
-        properties: NominalProperties | None = None,
+        properties: Mapping[str, str] | None = None,
         runs: Sequence[Run | str] | None = None,
         assets: Sequence[Asset | str] | None = None,
         is_draft: bool | None = False,
@@ -292,17 +353,31 @@ class Workbook(
 
     def is_locked(self) -> bool:
         """Return whether or not the workbook is currently locked."""
-        return self._get_latest_api().metadata.lock.is_locked
+        raw_workbook = self._get_latest_api()
+        self._refresh_from_api(raw_workbook)
+        return raw_workbook.metadata.lock.is_locked
 
     def is_archived(self) -> bool:
         """Return whether or not the workbook is currently archived."""
-        return self._get_latest_api().metadata.is_archived
+        raw_workbook = self._get_latest_api()
+        self._refresh_from_api(raw_workbook)
+        return raw_workbook.metadata.is_archived
 
     def is_draft(self) -> bool:
         """Return whether or not the workbook is currently a draft. Note that a workbook in draft state isn't visible
         to other users and shows up as Private in the UI.
         """
-        return self._get_latest_api().metadata.is_draft
+        raw_workbook = self._get_latest_api()
+        self._refresh_from_api(raw_workbook)
+        return raw_workbook.metadata.is_draft
+
+    def publish(self) -> None:
+        """Publish this workbook and refresh its metadata from the update response."""
+        self.update(is_draft=False)
+
+    def unpublish(self) -> None:
+        """Return this workbook to draft state and refresh its metadata from the update response."""
+        self.update(is_draft=True)
 
     def lock(self) -> None:
         """Locks the workbook, preventing changes from being made to it.
@@ -311,7 +386,7 @@ class Workbook(
             Locking is an idemponent operation-- calling lock() on a locked workbook
             will result in the workbook staying locked.
         """
-        self._clients.notebook.lock(self._clients.auth_header, self.rid)
+        self.update(is_locked=True)
 
     def unlock(self) -> None:
         """Unlocks the workbook, allowing changes to be made to it.
@@ -320,7 +395,7 @@ class Workbook(
             Unlocking is an idemponent operation-- calling unlock() on an unlocked workbook
             will result in the workbook staying unlocked.
         """
-        self._clients.notebook.unlock(self._clients.auth_header, self.rid)
+        self.update(is_locked=False)
 
     def archive(self) -> None:
         """Archive this workbook.
@@ -351,7 +426,7 @@ class Workbook(
         title: str | None = None,
         description: str | None = None,
         labels: Sequence[str] | None = None,
-        properties: NominalProperties | None = None,
+        properties: Mapping[str, str] | None = None,
         workspace_rid: str | None = None,
     ) -> WorkbookTemplate:
         """Create a workbook template from this workbook.
@@ -436,7 +511,7 @@ def _search_workbooks(
     exact_match: str | None = None,
     search_text: str | None = None,
     labels: Sequence[str] | None = None,
-    properties: NominalProperties | None = None,
+    properties: Mapping[str, str] | None = None,
     asset_rid: str | None = None,
     exact_asset_rids: Sequence[str] | None = None,
     author_rid: str | None = None,
@@ -459,3 +534,63 @@ def _search_workbooks(
         archive_status=archive_status,
     )
     return list(_iter_search_workbooks(clients, query))
+
+
+def _blank_workbook_layout() -> scout_layout_api.WorkbookLayout:
+    """A layout with no tabs, as the app shows a new workbook before any panels are added."""
+    return scout_layout_api.WorkbookLayout(
+        v1=scout_layout_api.WorkbookLayoutV1(
+            root_panel=scout_layout_api.Panel(
+                tabbed=scout_layout_api.TabbedPanel(v1=scout_layout_api.TabbedPanelV1(id=str(uuid.uuid4()), tabs=[]))
+            )
+        )
+    )
+
+
+def _blank_workbook_content() -> scout_workbookcommon_api.WorkbookContent:
+    """Content with no channel variables and no charts."""
+    return scout_workbookcommon_api.WorkbookContent(channel_variables={}, charts={})
+
+
+def _workbook_title(names: Sequence[str]) -> str:
+    """The default title of a workbook scoped to resources with these names."""
+    if len(names) == 1:
+        return f"Workbook for {names[0]}"
+    if len(names) == 2:
+        return f"Workbook for {names[0]} and {names[1]}"
+    return f"Workbook for {names[0]}, {names[1]} and {len(names) - 2} more"
+
+
+def _create_blank_workbook(
+    clients: Workbook._Clients,
+    *,
+    title: str,
+    run_rids: Sequence[str] | None = None,
+    asset_rids: Sequence[str] | None = None,
+    description: str | None = None,
+    labels: Sequence[str] | None = None,
+    properties: Mapping[str, str] | None = None,
+    is_draft: bool = False,
+    workspace: Workspace | str | None = None,
+) -> Workbook:
+    """Create a workbook with no panels, scoped to the given runs or the given assets; callers pass exactly one."""
+    request = scout_notebook_api.CreateNotebookRequest(
+        title=title,
+        description=description if description is not None else "",
+        labels=None if labels is None else [*labels],
+        properties=None if properties is None else {**properties},
+        is_draft=is_draft,
+        state_as_json="{}",
+        data_scope=scout_notebook_api.NotebookDataScope(
+            run_rids=None if run_rids is None else [*run_rids],
+            asset_rids=None if asset_rids is None else [*asset_rids],
+        ),
+        layout=_blank_workbook_layout(),
+        content_v2=scout_workbookcommon_api.UnifiedWorkbookContent(workbook=_blank_workbook_content()),
+        event_refs=[],
+        workspace=clients.resolve_default_workspace_rid()
+        if workspace is None
+        else rid_from_instance_or_string(workspace),
+    )
+    raw_notebook = clients.notebook.create(clients.auth_header, request)
+    return Workbook._from_conjure(clients, raw_notebook)

@@ -3,17 +3,17 @@ from __future__ import annotations
 import datetime
 import logging
 from dataclasses import dataclass, field
-from types import MappingProxyType
+from functools import partial
 from typing import Iterable, Mapping, Protocol, Self, Sequence, TypeAlias
 
-from nominal_api import scout_spatial
 from typing_extensions import deprecated
 
-from nominal.core import data_review, streaming_checklist
+from nominal.core import _display, data_review, streaming_checklist
+from nominal.core._checklist_types import Priority
 from nominal.core._clientsbunch import HasScoutParams
 from nominal.core._dataset_scope_ingest import _DatasetScopeIngestMixin
 from nominal.core._event_types import EventType, SearchEventOriginType
-from nominal.core._scope_resolution import DataScopes, resolve_connections, resolve_datasets, resolve_videos
+from nominal.core._scope_resolution import DataScopes, resolve_datasets, resolve_videos
 from nominal.core._utils.api_tools import (
     HasRid,
     Link,
@@ -21,34 +21,40 @@ from nominal.core._utils.api_tools import (
     RefreshableGrpcMixin,
     create_proto_links,
     label_update,
-    property_update,
     rid_from_instance_or_string,
 )
 from nominal.core._utils.api_types import NominalProperties
-from nominal.core._utils.frontend_urls import asset_url
+from nominal.core._utils.frontend_urls import asset_url, run_url
 from nominal.core._utils.grpc_tools import translate_grpc_errors
-from nominal.core._utils.pagination_tools import search_runs_by_asset_paginated
-from nominal.core._utils.query_tools import ArchiveStatusFilter
-from nominal.core.attachment import Attachment, _get_accessible_attachments
-from nominal.core.connection import Connection
-from nominal.core.dataset import Dataset, _create_dataset
-from nominal.core.datasource import DataSource
+from nominal.core._utils.pagination_tools import search_runs_by_asset_paginated, search_runs_paginated
+from nominal.core._utils.properties import properties_from_proto, typed_property_update
+from nominal.core._utils.query_tools import ArchiveStatusFilter, create_search_runs_query
+from nominal.core.asset_type import AssetType, _get_asset_types
+from nominal.core.attachment import Attachment, _attachments_section, _get_accessible_attachments
+from nominal.core.dataset import Dataset, _create_dataset, _data_scope_nodes, _data_scopes_section
 from nominal.core.event import Event, _create_event, _search_events
 from nominal.core.video import Video, _create_video
-from nominal.core.workbook import Workbook, _search_workbooks
+from nominal.core.workbook import Workbook, _create_blank_workbook, _search_workbooks, _workbook_title
+from nominal.core.workspace import Workspace
 from nominal.exceptions import LegacyVideoDeprecationWarning, NominalDataScopeNotFoundError, NominalNotFoundError
 from nominal.protos.asset.v2 import asset_pb2, asset_pb2_grpc
 from nominal.protos.comments.v1 import comments_pb2_grpc
 from nominal.protos.run.v1 import run_service_pb2_grpc
+from nominal.protos.spatial.v2 import spatial_pb2_grpc
 from nominal.ts import IntegralNanosecondsDuration, IntegralNanosecondsUTC
 
-ScopeType: TypeAlias = Connection | Dataset | Video
+ScopeType: TypeAlias = Dataset | Video
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Asset]):
+    """A logical grouping of datasets, runs, events, and attachments.
+
+    Often a digital twin of a physical asset; it can also represent a shared concept.
+    """
+
     rid: str
     name: str
     description: str | None
@@ -59,9 +65,11 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
 
     _clients: _Clients = field(repr=False)
     created_by_rid: str | None = field(default=None, repr=False)
+    type_rids: Sequence[str] = ()
+    """Asset type memberships in this snapshot; use ``get_types()`` to fetch their definitions."""
 
     class _Clients(
-        DataSource._Clients,
+        Dataset._Clients,
         Video._Clients,
         Attachment._Clients,
         Event._Clients,
@@ -77,12 +85,86 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
         @property
         def run(self) -> run_service_pb2_grpc.RunServiceStub: ...
         @property
-        def spatial(self) -> scout_spatial.SpatialService: ...
+        def spatial(self) -> spatial_pb2_grpc.SpatialServiceStub: ...
 
     @property
     def nominal_url(self) -> str:
         """Returns a link to the page for this Asset in the Nominal app"""
         return asset_url(self._clients, self.rid)
+
+    @_display.card
+    def _repr_html_(self) -> str | None:
+        # The datasets and runs load once, for their sections and for the diagram.
+        datasets = _display.start(self.list_datasets)
+        runs = _display.start(self._first_runs)
+        return _display.render(
+            kind="Asset",
+            title=self.name,
+            fallback=repr(self),
+            fields=[
+                ("RID", _display.identifier(self.rid)),
+                ("Description", _display.escape(self.description) if self.description else None),
+                ("Created", _display.timestamp(self.created_at)),
+                ("Labels", _display.labels(self.labels) if self.labels else None),
+            ],
+            properties=self.properties,
+            sections=[
+                _display.fetched_from("Datasets", datasets, _data_scopes_section),
+                _display.fetched_from("Runs", runs, self._runs_section),
+                _display.fetched("Attachments", lambda: _attachments_section(self._iter_list_attachments())),
+            ],
+            archived=self.is_archived,
+            url=lambda: self.nominal_url,
+            graph=lambda: (
+                self._graph(_display.wait(datasets), _display.wait(runs))
+                if datasets is not None and runs is not None
+                else None
+            ),
+        )
+
+    def _first_runs(self) -> tuple[list[Run], bool]:
+        """The asset's newest runs, up to `max_items`, and whether it has more."""
+        # The search returns active runs newest first, so the card loads only the runs it lists.
+        protos, has_more = _display.first(
+            search_runs_paginated(self._clients.run, create_search_runs_query(asset_rid=self.rid))
+        )
+        return [Run._from_proto(self._clients, proto) for proto in protos], has_more
+
+    def _runs_section(self, runs: tuple[list[Run], bool]) -> _display.Section:
+        shown, has_more = runs
+        rows = [
+            [
+                _display.escape(f"#{run.run_number}"),
+                _display.named(run.name, run.rid, partial(run_url, self._clients, run.rid)),
+                _display.timestamp(run.start),
+                _display.duration(run.end - run.start) if run.end is not None else "ongoing",
+            ]
+            for run in shown
+        ]
+        return _display.Section("Runs", rows, columns=("Run", "Name", "Start", "Duration"), has_more=has_more)
+
+    def _graph(self, datasets: Sequence[tuple[str, Dataset]], runs: tuple[list[Run], bool]) -> _display.Graph:
+        """The asset's datasets, labeled with their ref names, below it, and its runs above it."""
+        node = _display.Node("Asset", self.name, self.rid, lambda: self.nominal_url)
+        shown, has_more = runs
+        run_nodes = [_display.Node("Run", run.name, run.rid, partial(run_url, self._clients, run.rid)) for run in shown]
+        return _display.Graph(
+            node,
+            [
+                _display.Group("Datasets", _data_scope_nodes(datasets), node),
+                _display.Group("Runs", run_nodes, node, below=False, has_more=has_more),
+            ],
+        )
+
+    def get_types(self) -> Sequence[AssetType]:
+        """Fetch definitions for this snapshot's memberships, including archived types.
+
+        Call ``refresh()`` first to fetch changed memberships. Missing or inaccessible
+        definitions raise ``NominalNotFoundError`` rather than silently disappearing.
+        Unknown property value types or requirements raise ``ValueError`` for the
+        entire lookup; unsupported rules are not silently weakened.
+        """
+        return [AssetType._from_proto(self._clients, raw) for raw in _get_asset_types(self._clients, self.type_rids)]
 
     def _get_latest_api(self) -> asset_pb2.Asset:
         return _get_asset(self._clients, self.rid)
@@ -106,12 +188,24 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
         properties: NominalProperties | None = None,
         labels: Sequence[str] | None = None,
         links: Sequence[str] | Sequence[Link] | None = None,
+        types: Sequence[AssetType | str] | None = None,
     ) -> Self:
         """Replace asset metadata.
         Updates the current instance, and returns it.
         Only the metadata passed in will be replaced, the rest will remain untouched.
 
         Links can be URLs or tuples of (URL, name).
+
+        Args:
+            name: Replacement name.
+            description: Replacement description.
+            properties: String or numeric properties. Integers are stored as floats.
+                None leaves properties unchanged; an empty mapping clears them.
+            labels: Replacement labels.
+            links: Replacement links.
+            types: Replacement memberships. None preserves memberships; an empty
+                sequence removes them all. The server checks the resulting properties
+                against every assigned type.
 
         Note:
             This replaces the metadata rather than appending it. To append to labels or properties, merge them before
@@ -125,6 +219,7 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             ```
 
         Raises:
+            TypeError: If a property value is a boolean or is not a string, integer, or float.
             NominalError: If the update request fails.
         """
         updated_links = None if links is None else asset_pb2.LinkList(links=create_proto_links(links, asset_pb2.Link))
@@ -132,9 +227,14 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             asset_rid=self.rid,
             description=description,
             labels=label_update(labels),
-            properties=property_update(properties),
+            typed_properties=typed_property_update(properties),
             title=name,
             links=updated_links,
+            types=None
+            if types is None
+            else asset_pb2.TypeRidList(
+                types=[rid_from_instance_or_string(kind) for kind in types],
+            ),
         )
         with translate_grpc_errors():
             response = self._clients.assets.UpdateAsset(request)
@@ -161,7 +261,7 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
         return self
 
     def get_data_scope(self, data_scope_name: str) -> ScopeType:
-        """Retrieve the dataset, connection, or video behind a data scope name.
+        """Retrieve the dataset or video behind a data scope name.
 
         Raises:
             NominalNotFoundError: If no readable data scope has this name.
@@ -177,7 +277,7 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
         """List scopes associated with this asset.
 
         Returns:
-            (data_scope_name, scope) pairs, where scope can be a dataset, connection, or video. Data scopes
+            (data_scope_name, scope) pairs, where scope can be a dataset or video. Data scopes
             whose resource is missing or not readable are left out.
 
             Spatials are not included: they live in `nominal.experimental.spatial`, whose
@@ -195,7 +295,7 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
 
         Args:
             names: Names of datascopes to remove
-            scopes: Rids or instances of scope types (dataset, video, connection) to remove.
+            scopes: Rids or instances of scope types (dataset, video) to remove.
                 A spatial can be removed by passing its rid.
 
         Raises:
@@ -280,31 +380,6 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
         """
         self._add_data_scope(data_scope_name, asset_pb2.DataSource(video=rid_from_instance_or_string(video)))
 
-    def add_connection(
-        self,
-        data_scope_name: str,
-        connection: Connection | str,
-        *,
-        series_tags: Mapping[str, str] | None = None,
-    ) -> None:
-        """Add a connection to this asset.
-
-        Data_scope_name maps "data scope name" (the name within the asset) to a Connection (or connection rid). The same
-        type of connection should use the same data scope name across assets, since checklists and templates use data
-        scope names to reference connections.
-
-        Args:
-            data_scope_name: logical name for the data scope within the asset
-            connection: connection to add to the asset
-            series_tags: Key-value tags to pre-filter the connection with before adding to the asset.
-
-        Raises:
-            NominalError: If adding the data scope fails.
-        """
-        self._add_data_scope(
-            data_scope_name, asset_pb2.DataSource(connection=rid_from_instance_or_string(connection)), series_tags
-        )
-
     def _add_data_scope(
         self,
         data_scope_name: str,
@@ -362,7 +437,8 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             name: Name of the dataset to create, if one is not found.
             description: Human readable description of the dataset to create, if one is not found.
             labels: Labels of the dataset to create, if one is not found.
-            properties: Key-value properties of the dataset to create, if one is not found.
+            properties: String or numeric properties for a newly created dataset.
+                Integers are stored as floats.
             prefix_tree_delimiter: The prefix tree delimiter to use with the created dataset, if one is not found.
             series_tags: Tags to filter the created dataset by in the datascope, if one is not found.
 
@@ -370,6 +446,7 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             The retrieved or created dataset.
 
         Raises:
+            TypeError: If a property value is a boolean or is not a string, integer, or float.
             NominalNotFoundError: If a dataset data scope with this name exists but its dataset is not readable.
             ValueError: If a dataset data scope with this name exists with different series tags, or a data scope
                 of another type has this name.
@@ -433,7 +510,7 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
         name: str | None = None,
         description: str | None = None,
         labels: Sequence[str] = (),
-        properties: NominalProperties | None = None,
+        properties: Mapping[str, str] | None = None,
     ) -> Video:
         """Retrieve a video by data scope name, or create a new one if it does not exist.
 
@@ -487,11 +564,15 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             start: Starting timestamp of the event
             duration: Duration of the event, or 0 for an event without duration.
             description: Optionally, a human readable description of the event to create
-            properties: Key-value pairs to use as properties on the created event
+            properties: String or numeric properties for the created event.
+                Integers are stored as floats.
             labels: Sequence of labels to use on the created event.
 
         Returns:
             The created event that is associated with the asset.
+
+        Raises:
+            TypeError: If a property value is a boolean or is not a string, integer, or float.
         """
         return _create_event(
             self._clients,
@@ -524,13 +605,17 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             start: Starting timestamp of the run.
             end: Ending timestamp of the run, or None for an unbounded run.
             description: Optionally, a human readable description of the run to create.
-            properties: Key-value pairs to use as properties on the created run.
+            properties: String or numeric properties for the created run.
+                Integers are stored as floats.
             labels: Sequence of labels to use on the created run.
             links: Link metadata to add to the created run.
             attachments: Attachments to associate with the created run.
 
         Returns:
             Returns the created run
+
+        Raises:
+            TypeError: If a property value is a boolean or is not a string, integer, or float.
         """
         return _create_run(
             self._clients,
@@ -565,26 +650,6 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             )
         return dataset
 
-    def get_connection(self, data_scope_name: str) -> Connection:
-        """Retrieve a connection by data scope name.
-
-        Args:
-            data_scope_name: Name of the asset data scope to resolve.
-
-        Returns:
-            Connection associated with the data scope name.
-
-        Raises:
-            NominalNotFoundError: If no readable connection has this data scope name.
-        """
-        named = self._scopes().named(data_scope_name)
-        connection = resolve_connections(self._clients, named.connections).get(data_scope_name)
-        if connection is None:
-            raise NominalDataScopeNotFoundError(
-                f"No connection with data scope name '{data_scope_name}' found for this asset"
-            )
-        return connection
-
     @deprecated(
         "Resolving a standalone `Video` data scope is deprecated in favor of video channels on a dataset. Use "
         "`Asset.get_dataset` with the data scope name, then `Dataset.list_video_files` to reach the video files.",
@@ -617,14 +682,6 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             (data_scope_name, dataset) pairs. Data scopes whose dataset is missing or not readable are left out.
         """
         return list(resolve_datasets(self._clients, self._scopes().datasets).items())
-
-    def list_connections(self) -> Sequence[tuple[str, Connection]]:
-        """List the connections associated with this asset.
-
-        Returns:
-            (data_scope_name, connection) pairs. Data scopes whose connection is missing or not readable are left out.
-        """
-        return list(resolve_connections(self._clients, self._scopes().connections).items())
 
     def list_videos(self) -> Sequence[tuple[str, Video]]:
         """List the videos associated with this asset.
@@ -669,10 +726,31 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
         data_review_rid: str | None = None,
         assignee_rid: str | None = None,
         event_type: EventType | None = None,
+        priority: Priority | None = None,
         origin_types: Iterable[SearchEventOriginType] | None = None,
         archive_status: ArchiveStatusFilter = ArchiveStatusFilter.NOT_ARCHIVED,
     ) -> Sequence[Event]:
-        """Search for events associated with this Asset. See nominal.core.event._search_events for details."""
+        """Search for events associated with this Asset. See nominal.core.event._search_events for details.
+
+        Args:
+            search_text: Searches for a string in the event's metadata.
+            after: Filters to end times after this time, exclusive.
+            before: Filters to start times before this time, exclusive.
+            labels: Labels that must all be present on an event.
+            properties: Property equalities that must all match. Strings and numbers match their
+                respective types. Integer values are converted to floats.
+            created_by_rid: Search for events created by this author.
+            workbook_rid: Search for events on this workbook.
+            data_review_rid: Search for events from this data review.
+            assignee_rid: Search for events assigned to this user.
+            event_type: Search for events of this verbosity level.
+            priority: Filter events by disposition priority. None leaves priority unrestricted.
+            origin_types: Search for events created by these origin types.
+            archive_status: Filter by archive status. Defaults to NOT_ARCHIVED.
+
+        Raises:
+            TypeError: If a property value is a boolean or is not a string, integer, or float.
+        """
         return _search_events(
             self._clients,
             search_text=search_text,
@@ -686,6 +764,7 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             data_review_rid=data_review_rid,
             assignee_rid=assignee_rid,
             event_type=event_type,
+            priority=priority,
             origin_types=origin_types,
             archive_status=archive_status,
         )
@@ -714,7 +793,7 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
         exact_match: str | None = None,
         search_text: str | None = None,
         labels: Sequence[str] | None = None,
-        properties: NominalProperties | None = None,
+        properties: Mapping[str, str] | None = None,
         created_by_rid: str | None = None,
         run_rid: str | None = None,
         include_drafts: bool = False,
@@ -735,6 +814,49 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             run_rid=run_rid,
             include_drafts=include_drafts,
             archive_status=archive_status,
+        )
+
+    def create_workbook(
+        self,
+        *,
+        title: str | None = None,
+        description: str | None = None,
+        labels: Sequence[str] | None = None,
+        properties: Mapping[str, str] | None = None,
+        is_draft: bool = False,
+        workspace: Workspace | str | None = None,
+    ) -> Workbook:
+        """Create a blank workbook scoped to this asset.
+
+        The workbook has no panels yet: open its `Workbook.nominal_url` to add them in the Nominal app. To start from
+        existing panels instead, use `WorkbookTemplate.create_workbook` or `Workbook.clone`.
+
+        Args:
+            title: Title of the workbook. Defaults to "Workbook for {name}", with this asset's name.
+            description: Description of the workbook. Defaults to no description.
+            labels: Labels to attach to the workbook.
+            properties: Properties to attach to the workbook.
+            is_draft: Whether to create the workbook as a draft. Defaults to False.
+            workspace: Workspace or workspace RID for the workbook. Defaults to the client's default workspace.
+
+        Returns:
+            The created workbook.
+
+        Example:
+            ```python
+            workbook = asset.create_workbook()
+            print(workbook.nominal_url)
+            ```
+        """
+        return _create_blank_workbook(
+            self._clients,
+            title=_workbook_title([self.name]) if title is None else title,
+            asset_rids=[self.rid],
+            description=description,
+            labels=labels,
+            properties=properties,
+            is_draft=is_draft,
+            workspace=workspace,
         )
 
     def list_streaming_checklists(self) -> Sequence[str]:
@@ -795,12 +917,13 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             rid=asset.rid,
             name=asset.title,
             description=asset.description if asset.HasField("description") else None,
-            properties=MappingProxyType(dict(asset.properties)),
+            properties=properties_from_proto(asset.typed_properties),
             labels=tuple(asset.labels),
             created_at=asset.created_at.ToNanoseconds(),
             is_archived=asset.is_archived,
             _clients=clients,
             created_by_rid=asset.created_by if asset.HasField("created_by") else None,
+            type_rids=tuple(asset.types),
         )
 
 
@@ -832,10 +955,9 @@ def _get_asset(clients: Asset._Clients, rid: str) -> asset_pb2.Asset:
 
 
 def _resolve_scopes(clients: Asset._Clients, scopes: DataScopes) -> Mapping[str, ScopeType]:
-    """The readable datasets, connections, and videos behind these scopes, with one request per type that has any."""
+    """The readable datasets and videos behind these scopes, with one request per type that has any."""
     return {
         **resolve_datasets(clients, scopes.datasets),
-        **resolve_connections(clients, scopes.connections),
         **resolve_videos(clients, scopes.videos),
     }
 

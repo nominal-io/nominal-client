@@ -6,6 +6,7 @@ from typing import Self
 from nominal_api import datasource, scout_catalog
 
 from nominal.ts import (
+    IntegralNanosecondsDuration,
     IntegralNanosecondsUTC,
     _SecondsNanos,
 )
@@ -13,8 +14,15 @@ from nominal.ts import (
 
 @dataclass(frozen=True)
 class Bounds:
+    """Start and end timestamps of a time interval, in UTC nanoseconds."""
+
     start: IntegralNanosecondsUTC
     end: IntegralNanosecondsUTC
+
+    @property
+    def duration(self) -> IntegralNanosecondsDuration:
+        """Length of the interval, in nanoseconds."""
+        return self.end - self.start
 
     @classmethod
     def _from_conjure(cls, bounds: scout_catalog.Bounds) -> Self:
