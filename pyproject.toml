@@ -106,6 +106,8 @@ nominal-ibis = { workspace = true }
 nominal-tdms = { workspace = true }
 
 [project.optional-dependencies]
+# Existing Dagger model replication uses an authenticated WebSocket.
+spatial = ["websockets>=14,<16"]
 mis = ["openpyxl>=3.1.0"]
 tdms = ["nominal-tdms>=1.143.0"]
 ibis = ["nominal-ibis>=0.1.0"]

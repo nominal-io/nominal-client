@@ -22,6 +22,7 @@ from nominal.experimental.spatial import (
     list_spatials_in_asset,
     list_spatials_in_run,
 )
+from nominal.experimental.spatial._frame_ingest import FrameIngestResult
 from nominal.experimental.spatial._spatial import _PointCloudTimeMetadata
 from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.run.v1 import run_service_pb2
@@ -34,6 +35,47 @@ _WORKSPACE_RID = "ri.scout.x.workspace.w"
 
 _STATIC_CSV = "x,y,z,count\n0,0,0,1\n"
 _TIMED_CSV = "x,y,z,t_s\n0,0,0,0\n1,1,1,45\n"
+
+
+def test_frame_ingest_updates_metadata_before_archiving_sources(spatial: Spatial, tmp_path: Path) -> None:
+    source = tmp_path / "frames.csv"
+    source.write_text(_TIMED_CSV)
+    spatial._clients.api_base_url = "https://example.com/api"  # type: ignore[misc]
+    intermediate = MagicMock()
+    expected = FrameIngestResult(spatial.dagger_uuid, 2, 2, 2)
+    events = MagicMock()
+    with (
+        patch(
+            "nominal.experimental.spatial._spatial._ingest_frames", return_value=(expected, [intermediate])
+        ) as ingest,
+        patch.object(Spatial, "_upload_csv", return_value="s3://bucket/source") as upload,
+        patch.object(Spatial, "_record_ingest_metadata") as metadata,
+    ):
+        events.attach_mock(metadata, "metadata")
+        events.attach_mock(intermediate.archive, "archive")
+        result = spatial.add_point_cloud_csv_frames(source, frame_column="t_s", tenant="organization")
+    assert result is expected
+    assert [event[0] for event in events.mock_calls] == ["metadata", "archive"]
+    upload.assert_called_once_with(source)
+    assert "frame_column" not in ingest.call_args.args[1].import_config._to_wire()["format"]
+
+
+def test_frame_metadata_failure_retains_sources(spatial: Spatial, tmp_path: Path) -> None:
+    source = tmp_path / "frames.csv"
+    source.write_text(_TIMED_CSV)
+    spatial._clients.api_base_url = "https://example.com/api"  # type: ignore[misc]
+    intermediate = MagicMock()
+    with (
+        patch(
+            "nominal.experimental.spatial._spatial._ingest_frames",
+            return_value=(FrameIngestResult(spatial.dagger_uuid, 2, 2, 2), [intermediate]),
+        ),
+        patch.object(Spatial, "_upload_csv", return_value="s3://bucket/source"),
+        patch.object(Spatial, "_record_ingest_metadata", side_effect=RuntimeError("metadata failed")),
+        pytest.raises(RuntimeError, match="metadata failed"),
+    ):
+        spatial.add_point_cloud_csv_frames(source, frame_column="t_s", tenant="organization")
+    intermediate.archive.assert_not_called()
 
 
 @pytest.fixture

@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
@@ -22,6 +22,7 @@ from nominal.core._utils.multipart import upload_multipart_file
 from nominal.core.filetype import FileTypes
 from nominal.core.ingestion_job import IngestionJob
 from nominal.core.marking import _marking_rids
+from nominal.experimental.spatial._frame_ingest import FrameIngestResult, _ingest_frames
 from nominal.experimental.spatial._point_cloud import ColumnDataType, _describe_point_cloud_csv, _PointCloudCsv
 from nominal.protos.spatial.v2 import spatial_pb2, spatial_pb2_grpc
 from nominal.protos.types import types_pb2
@@ -150,7 +151,7 @@ class Spatial(HasRid, RefreshableGrpcMixin[spatial_pb2.Spatial]):
     _clients: _Clients = field(repr=False)
     created_by_rid: str | None = field(default=None, repr=False)
 
-    class _Clients(IngestionJob._Clients, HasScoutParams, Protocol):
+    class _Clients(IngestionJob._Clients, Marking._Clients, HasScoutParams, Protocol):
         @property
         def spatial(self) -> spatial_pb2_grpc.SpatialServiceStub: ...
         @property
@@ -333,6 +334,66 @@ class Spatial(HasRid, RefreshableGrpcMixin[spatial_pb2.Spatial]):
                 self.rid,
             )
         return job
+
+    def add_point_cloud_csv_frames(
+        self,
+        csv_path: PathLike,
+        *,
+        frame_column: str,
+        tenant: str,
+        dagger_token: str | None = None,
+        dagger_url: str | None = None,
+        timeout: timedelta = timedelta(hours=1),
+        column_types: Mapping[str, ColumnDataType] | None = None,
+        rgb_column: str | None = None,
+        rgb_attribute: str = "color",
+        timestamp_column: str | None = None,
+        timestamp_type: Relative | None = None,
+    ) -> FrameIngestResult:
+        """Index each frame independently and publish one verified composite model.
+
+        Uses existing CSV imports and model APIs. Requires an empty spatial and
+        a frame ID on each row. The same trimmed ID denotes the same frame, even
+        when rows are interleaved; zero is valid. The call blocks until publication
+        and metadata updates complete. It cannot append to a published model.
+
+        ``tenant`` is the organization UUID. ``dagger_token`` optionally supplies
+        a session JWT for deployments whose model WebSocket bridge does not accept
+        the Core API key. No token is stored. Intermediate frame spatials are
+        archived only after successful publication and remain recoverable.
+        """
+        _validate_timestamp_pair(timestamp_column, timestamp_type)
+        if timestamp_type is not None and not isinstance(timestamp_type, Relative):
+            raise TypeError("timestamp_type must be a Relative")
+        if timeout.total_seconds() <= 0:
+            raise ValueError("timeout must be positive")
+        described = _describe_point_cloud_csv(
+            csv_path,
+            column_types=column_types,
+            rgb_column=rgb_column,
+            rgb_attribute=rgb_attribute,
+            timestamp_column=timestamp_column,
+            time_unit="seconds" if timestamp_type is None else timestamp_type.unit,
+        )
+        base = self._clients.api_base_url.rstrip("/")
+        if not base.endswith("/api"):
+            base += "/api"
+        result, intermediates = _ingest_frames(
+            self, described, frame_column, tenant, dagger_url or f"{base}/dagger", timeout, dagger_token
+        )
+        source_handle = self._upload_csv(described.path)
+        time_metadata = (
+            None
+            if described.time_range_us is None or timestamp_type is None
+            else _PointCloudTimeMetadata.from_extent(described.time_range_us, timestamp_type.start)
+        )
+        self._record_ingest_metadata(source_handle, time_metadata)
+        for intermediate in intermediates:
+            try:
+                intermediate.archive()
+            except Exception:
+                logger.warning("Could not archive intermediate frame spatial %s", intermediate.rid, exc_info=True)
+        return result
 
     def _upload_csv(self, path: Path) -> str:
         """Upload the CSV to object storage and return its location."""

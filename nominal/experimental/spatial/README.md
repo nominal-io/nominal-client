@@ -147,3 +147,37 @@ spatial.unarchive()
 
 `update` replaces only the fields you pass and leaves the rest untouched. Archiving is a
 search-visibility flag rather than a write lock — an archived spatial still accepts an ingest.
+
+## Independently indexed time frames
+
+Install `nominal[spatial]` for the optional WebSocket client. For recordings whose frames occupy
+the same space, index each frame separately so coarse geometry never aggregates different times:
+
+```py
+result = spatial.add_point_cloud_csv_frames(
+    "recording.csv",
+    frame_column="time",
+    tenant="<organization UUID>",
+    timestamp_column="time",
+    timestamp_type=Relative(start=recording_start, unit="seconds"),
+)
+print(result.frame_count, result.partition_count, result.point_count)
+```
+
+The target spatial must be empty. Frame IDs are trimmed strings; zero is valid, and rows may be
+interleaved. A frame can produce multiple spatial partitions. The client uses existing CSV
+imports to index frames and publishes one combined model referencing their existing partitions.
+No new server import fields or local native helper are required. This is one initial publication,
+not an append to an already published model.
+
+The call waits for indexing, publication, and a readback check before returning a `FrameIngestResult`.
+It resolves the target's actual workspace through the resource-access API and creates intermediate
+frame spatials in that workspace with the target's markings, then archives those metadata
+records after final publication and metadata updates succeed. Archiving does not delete their
+partition objects. Failed imports retain intermediate records for diagnosis. Imports are sequential,
+so this approach makes one indexing request per frame and is intended for bounded recordings.
+
+Some deployments accept Core API keys for ingestion but require a session JWT on the Dagger
+WebSocket bridge. In that case pass `dagger_token=session_jwt` explicitly. The SDK passes it only
+to model requests and does not store it. `dagger_url` can override the model endpoint, and `timeout`
+sets the ingestion deadline (one hour by default).
