@@ -170,8 +170,8 @@ class ClientsBunch:
     comments: comments_pb2_grpc.CommentsServiceStub
     containerized_extractor: containerized_extractor_pb2_grpc.ContainerizedExtractorServiceStub
     datareview: data_review_pb2_grpc.DataReviewServiceStub
+    datasets: datasets_pb2_grpc.DatasetServiceStub
     dataset_retention: dataset_retention_pb2_grpc.DatasetRetentionServiceStub
-    grpc_datasets: datasets_pb2_grpc.DatasetServiceStub
     event: event_pb2_grpc.EventServiceStub
     drive_files: files_pb2_grpc.FilesServiceStub
     drives: drives_pb2_grpc.DrivesServiceStub
@@ -364,8 +364,8 @@ class ClientsBunch:
             comments=grpc_factory(comments_pb2_grpc.CommentsServiceStub),
             containerized_extractor=grpc_factory(containerized_extractor_pb2_grpc.ContainerizedExtractorServiceStub),
             datareview=grpc_factory(data_review_pb2_grpc.DataReviewServiceStub),
+            datasets=grpc_factory(datasets_pb2_grpc.DatasetServiceStub),
             dataset_retention=grpc_factory(dataset_retention_pb2_grpc.DatasetRetentionServiceStub),
-            grpc_datasets=grpc_factory(datasets_pb2_grpc.DatasetServiceStub),
             event=grpc_factory(event_pb2_grpc.EventServiceStub),
             drive_files=grpc_factory(files_pb2_grpc.FilesServiceStub),
             drives=grpc_factory(drives_pb2_grpc.DrivesServiceStub),

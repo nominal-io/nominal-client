@@ -475,7 +475,7 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
 
         # No such dataset exists! Create dataset
         enriched_dataset = _create_dataset(
-            self._clients.grpc_datasets,
+            self._clients.datasets,
             name or data_scope_name,
             description=description,
             properties=properties,

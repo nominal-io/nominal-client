@@ -338,7 +338,7 @@ class DerivedDataset:
     def archive(self) -> None:
         """Archive this dataset. Archived datasets are not deleted, but are hidden from the UI."""
         with translate_grpc_errors():
-            self._clients.grpc_datasets.ArchiveDataset(datasets_pb2.ArchiveDatasetRequest(dataset_rid=self.rid))
+            self._clients.datasets.ArchiveDataset(datasets_pb2.ArchiveDatasetRequest(dataset_rid=self.rid))
 
     def get_definition(self, commit: str | None = None) -> scout_catalog.DerivedDefinition:
         """Fetch this dataset's derived definition: its compute spec and the commit that produced it.

@@ -12,7 +12,6 @@ from google.protobuf.field_mask_pb2 import FieldMask
 from nominal_api import (
     api,
     datasource_api,
-    scout_catalog,
     scout_compute_api,
     scout_dataexport_api,
     scout_datasource,
@@ -44,6 +43,7 @@ from nominal.protos.compute.v1 import (
     expressions_pb2,
     source_selection_pb2,
 )
+from nominal.protos.datasets.v1 import datasets_pb2, datasets_pb2_grpc
 from nominal.protos.seriesmetadata.v1 import series_metadata_pb2
 from nominal.protos.types.series import series_pb2
 from nominal.protos.types.time import time_pb2
@@ -179,7 +179,7 @@ class Channel(RefreshableGrpcMixin[channel_metadata_pb2.ChannelMetadata]):
         def channel_metadata(self) -> channel_metadata_pb2_grpc.ChannelMetadataServiceStub: ...
         # Reads the dataset's time span for the channel's notebook display.
         @property
-        def catalog(self) -> scout_catalog.CatalogService: ...
+        def datasets(self) -> datasets_pb2_grpc.DatasetServiceStub: ...
 
     class _NotProvided:
         """Sentinel class for detecting when a user has or has not provided a value during updates"""
@@ -207,12 +207,13 @@ class Channel(RefreshableGrpcMixin[channel_metadata_pb2.ChannelMetadata]):
 
     def _data_section(self) -> _display.Section:
         """Summary statistics and a chart of the channel's values over its dataset's time span."""
-        datasets = self._clients.catalog.get_enriched_datasets(
-            self._clients.auth_header, scout_catalog.GetDatasetsRequest(dataset_rids=[self.data_source])
-        )
-        if not datasets or datasets[0].bounds is None:
+        with translate_grpc_errors():
+            datasets = self._clients.datasets.BatchGetDatasets(
+                datasets_pb2.BatchGetDatasetsRequest(dataset_rids=[self.data_source])
+            ).datasets
+        if not datasets or not datasets[0].HasField("bounds"):
             return _display.Section("Data", note="The dataset has no data yet.")
-        bounds = Bounds._from_conjure(datasets[0].bounds)
+        bounds = Bounds._from_proto(datasets[0].bounds)
         # One request returns 60 buckets: enough for the chart, and they combine into whole-channel statistics.
         # A channel with few points comes back as the points themselves, which are their own buckets.
         response = self._decimate_request(bounds.start, bounds.end + 1, buckets=60)

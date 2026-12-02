@@ -41,7 +41,7 @@ def create_dataset_with_uuid(
         Reference to the created dataset in Nominal.
     """
     response = _create_dataset(
-        client._clients.grpc_datasets,
+        client._clients.datasets,
         name,
         description=description,
         labels=labels,

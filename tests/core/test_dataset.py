@@ -64,11 +64,11 @@ def test_update_sends_typed_properties_and_reads_them_back(
         "count": types_pb2.TypedPropertyValue(numeric_value=0.0),
     }
     response = datasets_pb2.Dataset(rid=mock_dataset.rid, properties=wire)
-    mock_clients.grpc_datasets.UpdateDataset.return_value = datasets_pb2.UpdateDatasetResponse(dataset=response)
+    mock_clients.datasets.UpdateDataset.return_value = datasets_pb2.UpdateDatasetResponse(dataset=response)
 
     mock_dataset.update(properties={"serial": "", "count": 0})
 
-    request = mock_clients.grpc_datasets.UpdateDataset.call_args.args[0]
+    request = mock_clients.datasets.UpdateDataset.call_args.args[0]
     assert request.dataset.properties == wire
     assert request.update_mask.paths == ["properties"]
     assert mock_dataset.properties == {"serial": "", "count": 0.0}

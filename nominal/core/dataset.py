@@ -48,7 +48,7 @@ from nominal.core.marking import MarkableMixin, Marking
 from nominal.core.retention import (
     RetentionExemption,
     RetentionPolicy,
-    _policy_from_conjure,
+    _policy_from_proto,
     _policy_to_proto,
 )
 from nominal.core.unit import UnitMapping, _error_on_invalid_units, _unit_symbol_from_unit_like
@@ -110,8 +110,6 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         def dataset_retention(self) -> dataset_retention_pb2_grpc.DatasetRetentionServiceStub: ...
         @property
         def catalog(self) -> scout_catalog.CatalogService: ...
-        @property
-        def grpc_datasets(self) -> datasets_pb2_grpc.DatasetServiceStub: ...
         @property
         def units(self) -> units_pb2_grpc.UnitsServiceStub: ...
         @property
@@ -207,7 +205,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         )
 
     def _get_latest_api(self) -> datasets_pb2.Dataset:
-        return _get_dataset(self._clients.grpc_datasets, self.rid)
+        return _get_dataset(self._clients.datasets, self.rid)
 
     def update(
         self,
@@ -262,7 +260,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
             # An empty update mask is invalid; refresh to retain the no-argument update behavior.
             return self.refresh()
         with translate_grpc_errors():
-            response = self._clients.grpc_datasets.UpdateDataset(
+            response = self._clients.datasets.UpdateDataset(
                 datasets_pb2.UpdateDatasetRequest(dataset=dataset, update_mask=update_mask)
             )
         return self._refresh_from_api(response.dataset)
@@ -293,7 +291,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
             end=_SecondsNanos.from_flexible(end).to_nanoseconds(),
         )
         with translate_grpc_errors():
-            response = self._clients.grpc_datasets.UpdateDatasetBounds(
+            response = self._clients.datasets.UpdateDatasetBounds(
                 datasets_pb2.UpdateDatasetBoundsRequest(dataset_rid=self.rid, bounds=bounds._to_proto())
             )
         return self._refresh_from_api(response.dataset)
@@ -1327,7 +1325,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
             This does not update the instance in place; call `refresh()` to see the change reflected.
         """
         with translate_grpc_errors():
-            self._clients.grpc_datasets.ArchiveDataset(datasets_pb2.ArchiveDatasetRequest(dataset_rid=self.rid))
+            self._clients.datasets.ArchiveDataset(datasets_pb2.ArchiveDatasetRequest(dataset_rid=self.rid))
 
     def unarchive(self) -> None:
         """Unarchives this dataset, allowing it to show up in the 'All Datasets' pane in the UI.
@@ -1336,7 +1334,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
             This does not update the instance in place; call `refresh()` to see the change reflected.
         """
         with translate_grpc_errors():
-            self._clients.grpc_datasets.UnarchiveDataset(datasets_pb2.UnarchiveDatasetRequest(dataset_rid=self.rid))
+            self._clients.datasets.UnarchiveDataset(datasets_pb2.UnarchiveDatasetRequest(dataset_rid=self.rid))
 
     def set_retention_policy(self, policy: RetentionPolicy | None) -> None:
         """Set how long this dataset's data is retained.
@@ -1470,7 +1468,9 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
             labels=tuple(dataset.labels),
             bounds=Bounds._from_proto(dataset.bounds) if dataset.HasField("bounds") else None,
             is_archived=dataset.is_archived,
-            retention_policy=_policy_from_conjure(dataset.retention_policy),
+            retention_policy=_policy_from_proto(
+                dataset.retention_policy if dataset.HasField("retention_policy") else None
+            ),
             _clients=clients,
         )
 

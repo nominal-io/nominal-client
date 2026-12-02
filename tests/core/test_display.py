@@ -7,7 +7,7 @@ import time
 from unittest.mock import MagicMock, NonCallableMock
 
 import pytest
-from nominal_api import api, datasource, scout_catalog
+from google.protobuf.timestamp_pb2 import Timestamp
 
 from nominal.core import (
     Asset,
@@ -27,11 +27,12 @@ from nominal.core.attachment import _attachments_section
 from nominal.core.retention import KeepForever
 from nominal.exceptions import NominalConfigError
 from nominal.protos.compute.v1 import compute_pb2, execution_results_pb2, numeric_results_pb2, result_common_pb2
+from nominal.protos.datasets.v1 import dataset_files_pb2, datasets_pb2
 from nominal.protos.run.v1 import run_service_pb2
 from nominal.protos.types.time import time_pb2
 
 START = 1_767_225_600_000_000_000  # 2026-01-01T00:00:00Z
-SECOND = api.Timestamp(seconds=START // 1_000_000_000, nanos=0)
+SECOND = Timestamp(seconds=START // 1_000_000_000, nanos=0)
 
 
 def _offline_clients() -> NonCallableMock:
@@ -254,9 +255,9 @@ def test_attachments_link_to_their_downloads_by_name():
 
 def _channel_with_response(response: execution_results_pb2.ComputationResult) -> Channel:
     clients = MagicMock()
-    clients.catalog.get_enriched_datasets.return_value = [
-        MagicMock(bounds=scout_catalog.Bounds(start=SECOND, end=SECOND, type=datasource.TimestampType.ABSOLUTE))
-    ]
+    clients.datasets.BatchGetDatasets.return_value = datasets_pb2.BatchGetDatasetsResponse(
+        datasets=[datasets_pb2.Dataset(bounds=dataset_files_pb2.DataBounds(start=SECOND, end=SECOND))]
+    )
     clients.compute.Compute.return_value = compute_pb2.ComputeResponse(result=response)
     return Channel("rotor_speed", "ri.catalog.dataset.1", ChannelDataType.DOUBLE, "rad/s", None, clients)
 

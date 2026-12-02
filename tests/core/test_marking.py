@@ -317,12 +317,12 @@ def test_create_dataset_forwards_markings(
 ) -> None:
     """Markings reach the create request, and omitting them sends an empty list rather than null."""
     mock_clients.resolve_default_workspace_rid.return_value = "workspace"
-    mock_clients.grpc_datasets.CreateDataset.return_value = datasets_pb2.CreateDatasetResponse(
+    mock_clients.datasets.CreateDataset.return_value = datasets_pb2.CreateDatasetResponse(
         dataset=datasets_pb2.Dataset(rid="ds")
     )
     client.create_dataset("ds", markings=markings)
 
-    assert mock_clients.grpc_datasets.CreateDataset.call_args.args[0].marking_rids == expected_rids
+    assert mock_clients.datasets.CreateDataset.call_args.args[0].marking_rids == expected_rids
 
 
 def test_create_dataset_accepts_marking_instances(client: NominalClient, mock_clients: MagicMock) -> None:
@@ -330,10 +330,10 @@ def test_create_dataset_accepts_marking_instances(client: NominalClient, mock_cl
     marking = Marking._from_proto(mock_clients, _marking(rid="ri.marking.a"))
 
     mock_clients.resolve_default_workspace_rid.return_value = "workspace"
-    mock_clients.grpc_datasets.CreateDataset.return_value = datasets_pb2.CreateDatasetResponse(
+    mock_clients.datasets.CreateDataset.return_value = datasets_pb2.CreateDatasetResponse(
         dataset=datasets_pb2.Dataset(rid="ds")
     )
     client.create_dataset("ds", markings=[marking, "ri.marking.b"])
 
-    request = mock_clients.grpc_datasets.CreateDataset.call_args.args[0]
+    request = mock_clients.datasets.CreateDataset.call_args.args[0]
     assert request.marking_rids == ["ri.marking.a", "ri.marking.b"]

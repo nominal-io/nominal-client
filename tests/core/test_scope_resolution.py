@@ -15,7 +15,7 @@ from nominal.protos.run.v1 import run_service_pb2
 @pytest.fixture
 def clients():
     clients = MagicMock()
-    clients.grpc_datasets.BatchGetDatasets.return_value = datasets_pb2.BatchGetDatasetsResponse()
+    clients.datasets.BatchGetDatasets.return_value = datasets_pb2.BatchGetDatasetsResponse()
     return clients
 
 
@@ -72,7 +72,7 @@ def test_scope_resolution_makes_one_request_per_needed_type(clients, resolve, re
 
     assert clients.assets.GetAssets.call_count == 1
     assert (
-        clients.grpc_datasets.BatchGetDatasets.call_count,
+        clients.datasets.BatchGetDatasets.call_count,
         clients.video.batch_get.call_count,
     ) == requests
     clients.video.get.assert_not_called()
@@ -95,7 +95,7 @@ def test_a_scope_that_does_not_resolve_is_left_out_of_lists_and_not_found_by_loo
 
 def test_a_run_reads_its_own_refs_not_the_scopes_it_inherits(clients):
     """A run's dataset methods see its own refs, not the asset scopes it inherits for scoped ingest."""
-    clients.grpc_datasets.BatchGetDatasets.side_effect = lambda request: datasets_pb2.BatchGetDatasetsResponse(
+    clients.datasets.BatchGetDatasets.side_effect = lambda request: datasets_pb2.BatchGetDatasetsResponse(
         datasets=[_dataset(rid) for rid in request.dataset_rids]
     )
     run = _run(clients, direct={"dataset": "direct"})

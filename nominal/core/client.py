@@ -440,7 +440,7 @@ class NominalClient:
         query: datasets_pb2.DatasetQuery,
     ) -> Iterable[Dataset]:
         for raw_dataset in search_datasets_paginated(
-            self._clients.grpc_datasets,
+            self._clients.datasets,
             query,
         ):
             yield Dataset._from_proto(self._clients, raw_dataset)
@@ -950,7 +950,7 @@ class NominalClient:
             NominalError: The request fails.
         """
         response = _create_dataset(
-            self._clients.grpc_datasets,
+            self._clients.datasets,
             name,
             description=description,
             labels=labels,
@@ -1043,11 +1043,11 @@ class NominalClient:
             ValueError: The dataset does not exist or is not accessible.
             NominalError: The request fails.
         """
-        response = _get_dataset(self._clients.grpc_datasets, rid)
+        response = _get_dataset(self._clients.datasets, rid)
         return Dataset._from_proto(self._clients, response)
 
     def _iter_get_datasets(self, rids: Iterable[str]) -> Iterable[Dataset]:
-        for ds in _get_datasets(self._clients.grpc_datasets, rids):
+        for ds in _get_datasets(self._clients.datasets, rids):
             yield Dataset._from_proto(self._clients, ds)
 
     def get_datasets(self, rids: Iterable[str]) -> Sequence[Dataset]:

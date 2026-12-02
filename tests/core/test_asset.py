@@ -53,7 +53,7 @@ def _stub_scopes(mock_clients, *scopes: asset_pb2.DataScope, readable_rids: tupl
     """Serve the asset with these data scopes, and the catalog with only the readable datasets."""
     asset = asset_pb2.Asset(rid="asset-rid-1", data_scopes=list(scopes))
     mock_clients.assets.GetAssets.return_value = asset_pb2.GetAssetsResponse(responses={asset.rid: asset})
-    mock_clients.grpc_datasets.BatchGetDatasets.return_value = datasets_pb2.BatchGetDatasetsResponse(
+    mock_clients.datasets.BatchGetDatasets.return_value = datasets_pb2.BatchGetDatasetsResponse(
         datasets=[datasets_pb2.Dataset(rid=rid) for rid in readable_rids]
     )
 
