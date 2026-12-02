@@ -42,7 +42,6 @@ def _app() -> tuple[GenerativeApp, MagicMock]:
         app_version_pb2.CreateAppVersionResponse(
             app_version=app_version_pb2.AppVersion(
                 rid="ri.nova.main.app-version.3",
-                app_rid=request.app_version.app_rid,
                 tag=request.app_version.tag,
                 trust=app_version_pb2.APP_VERSION_TRUST_SANDBOXED,
             )
@@ -118,25 +117,23 @@ def test_publish_html_rejects_an_invalid_tag_before_uploading(uploads, tag) -> N
     clients.generative_app_versions.CreateAppVersion.assert_not_called()
 
 
-def test_list_versions_follows_pages() -> None:
+def test_list_versions_reads_every_page_and_converts_each_version() -> None:
     """Listing reads every page and reports each version's creation time and trust, unset trust included."""
     app, clients = _app()
     created = Timestamp(seconds=1, nanos=5)
     clients.generative_app_versions.SearchAppVersions.side_effect = [
         app_version_pb2.SearchAppVersionsResponse(
             app_versions=[
-                app_version_pb2.AppVersion(
-                    rid="v2", app_rid=_APP, tag="b", trust=app_version_pb2.APP_VERSION_TRUST_SANDBOXED
-                )
+                app_version_pb2.AppVersion(rid="v2", tag="b", trust=app_version_pb2.APP_VERSION_TRUST_SANDBOXED)
             ],
             next_page_token="next",
         ),
         app_version_pb2.SearchAppVersionsResponse(
             app_versions=[
                 app_version_pb2.AppVersion(
-                    rid="v1", app_rid=_APP, tag="a", trust=app_version_pb2.APP_VERSION_TRUST_SIGNED, created_at=created
+                    rid="v1", tag="a", trust=app_version_pb2.APP_VERSION_TRUST_SIGNED, created_at=created
                 ),
-                app_version_pb2.AppVersion(rid="v0", app_rid=_APP, tag="0"),
+                app_version_pb2.AppVersion(rid="v0", tag="0"),
             ]
         ),
     ]

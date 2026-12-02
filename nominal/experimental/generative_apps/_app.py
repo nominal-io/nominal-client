@@ -3,9 +3,10 @@ from __future__ import annotations
 import io
 import re
 import tarfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Protocol, Self, Sequence
+from typing import Protocol, Self
 
 from nominal.core import NominalClient
 from nominal.core._clientsbunch import HasScoutParams
