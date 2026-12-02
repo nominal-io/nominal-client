@@ -40,6 +40,7 @@ from nominal.protos.event.v2 import event_pb2_grpc
 from nominal.protos.file_store.v1 import drives_pb2_grpc, files_pb2_grpc
 from nominal.protos.ingest.v2 import containerized_extractor_pb2_grpc, ingest_service_pb2_grpc
 from nominal.protos.integrations.v1 import integrations_pb2_grpc
+from nominal.protos.nova.v1 import app_pb2_grpc, app_version_pb2_grpc
 from nominal.protos.registry.v2 import registry_pb2_grpc
 from nominal.protos.run.v1 import run_service_pb2_grpc
 from nominal.protos.sandbox.v1 import sandbox_workspace_pb2_grpc
@@ -160,6 +161,7 @@ class ClientsBunch:
     # GRPC services
     api_keys: api_keys_pb2_grpc.ApiKeyServiceStub
     upload: uploads_pb2_grpc.UploadServiceStub
+    app_version: app_version_pb2_grpc.AppVersionServiceStub
     assets: asset_pb2_grpc.AssetServiceStub
     attachment: attachments_pb2_grpc.AttachmentServiceStub
     channel_metadata: channel_metadata_pb2_grpc.ChannelMetadataServiceStub
@@ -173,6 +175,7 @@ class ClientsBunch:
     ingest_v2: ingest_service_pb2_grpc.IngestServiceStub
     integrations: integrations_pb2_grpc.IntegrationsServiceStub
     markings: markings_pb2_grpc.MarkingServiceStub
+    nova: app_pb2_grpc.NovaServiceStub
     registry: registry_pb2_grpc.RegistryServiceStub
     roles: roles_pb2_grpc.RoleServiceStub
     run: run_service_pb2_grpc.RunServiceStub
@@ -309,9 +312,11 @@ class ClientsBunch:
             user_agent=agent,
             auth_header=f"Bearer {token}",
             header_provider=header_provider,
-            # A replay can mask a committed write with a refusal and trigger incorrect skill-file cleanup.
+            # A replay can mask a committed write with a refusal: skill writes would trigger incorrect skill-file
+            # cleanup, and a created app version would surface as a taken tag.
             no_retry_methods=(
                 ("nominal.file_store.v1.FilesService", "ApplyFileChanges"),
+                ("nominal.nova.v1.AppVersionService", "CreateAppVersion"),
                 ("nominal.skills.v1.SkillsService", "CreateSkill"),
                 ("nominal.skills.v1.SkillsService", "UpdateSkill"),
             ),
@@ -348,6 +353,7 @@ class ClientsBunch:
             # GRPC Service Stubs
             api_keys=grpc_factory(api_keys_pb2_grpc.ApiKeyServiceStub),
             upload=grpc_factory(uploads_pb2_grpc.UploadServiceStub),
+            app_version=grpc_factory(app_version_pb2_grpc.AppVersionServiceStub),
             assets=grpc_factory(asset_pb2_grpc.AssetServiceStub),
             attachment=grpc_factory(attachments_pb2_grpc.AttachmentServiceStub),
             channel_metadata=grpc_factory(channel_metadata_pb2_grpc.ChannelMetadataServiceStub),
@@ -361,6 +367,7 @@ class ClientsBunch:
             ingest_v2=grpc_factory(ingest_service_pb2_grpc.IngestServiceStub),
             integrations=grpc_factory(integrations_pb2_grpc.IntegrationsServiceStub),
             markings=grpc_factory(markings_pb2_grpc.MarkingServiceStub),
+            nova=grpc_factory(app_pb2_grpc.NovaServiceStub),
             registry=grpc_factory(registry_pb2_grpc.RegistryServiceStub),
             roles=grpc_factory(roles_pb2_grpc.RoleServiceStub),
             run=grpc_factory(run_service_pb2_grpc.RunServiceStub),
