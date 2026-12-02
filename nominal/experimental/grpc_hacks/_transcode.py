@@ -33,18 +33,23 @@ import json
 import logging
 import re
 from collections.abc import Iterable, Iterator
+from types import TracebackType
 from typing import Any, Callable, NoReturn
 from urllib.parse import quote
 
 import grpc
 import requests
 from conjure_python_client import ServiceConfiguration
+from conjure_python_client._http.requests_client import RetryWithJitter
 
 # Importing annotations_pb2 registers the google.api.http extension on MethodOptions.
 from google.api import annotations_pb2  # type: ignore[import-untyped]
 from google.protobuf import descriptor_pool, json_format, message_factory
 from google.protobuf.descriptor import MethodDescriptor
 from google.protobuf.message import Message
+from urllib3 import BaseHTTPResponse
+from urllib3.connectionpool import ConnectionPool
+from urllib3.exceptions import ReadTimeoutError
 from urllib3.util.retry import Retry
 
 from nominal.core._utils.networking import (
@@ -85,6 +90,7 @@ _HTTP_STATUS_TO_STATUS: dict[int, grpc.StatusCode] = {
 }
 
 _HTTP_BODY = "google.api.HttpBody"
+_QUERY_ID_HEADER = "x-nominal-query-id"
 # Bytes read per message of a raw response stream, the size the gateway chunks raw bodies to.
 _STREAM_CHUNK_BYTES = 1024 * 1024
 
@@ -207,6 +213,28 @@ def _query_params(full_method: str, as_dict: dict[str, Any]) -> list[tuple[str, 
     return params
 
 
+class _RetryLikeGrpc(RetryWithJitter):
+    """The SDK's HTTP retry policy, minus replaying a call whose read timed out.
+
+    The gRPC channel reports that failure as DEADLINE_EXCEEDED and does not retry it on any method, since
+    the backend may still be running the call.
+    """
+
+    def increment(
+        self,
+        method: str | None = None,
+        url: str | None = None,
+        response: BaseHTTPResponse | None = None,
+        error: Exception | None = None,
+        _pool: ConnectionPool | None = None,
+        _stacktrace: TracebackType | None = None,
+    ) -> Retry:
+        if isinstance(error, ReadTimeoutError):
+            raise error.with_traceback(_stacktrace)
+        policy: Retry = super().increment(method, url, response, error, _pool, _stacktrace)
+        return policy
+
+
 def _build_session(header_provider: HeaderProvider | None, max_retries: Retry | int) -> requests.Session:
     """Build a requests session with the SDK's canonical trust-store behavior.
 
@@ -292,15 +320,18 @@ class _HttpRpc:
         """Send a server-streaming call whose response stream the gateway writes as raw bytes.
 
         Each chunk of bytes is yielded as a response message carrying it, so joining the chunks gives the
-        same bytes as joining the gRPC messages. Message boundaries and the other response fields are lost,
-        except that the first ``google.api.HttpBody`` carries the content type, as it does over gRPC.
+        same bytes as joining the gRPC messages. Message boundaries are lost. The first message carries
+        what the gateway sends as headers: the content type of a ``google.api.HttpBody``, or a query id.
         """
         assert self._raw_response_field is not None  # the channel binds this only to routes that have one
         verb, url, params, body_json = self._build(request)
         with self._request(verb, url, params, body_json, "application/json", stream=True) as resp:
+            # What the gateway moves from the first gRPC message into response headers.
             first_only: dict[str, str] = {}
             if self._method_desc.output_type.full_name == _HTTP_BODY:
                 first_only["content_type"] = resp.headers.get("content-type", "")
+            elif "query_id" in self._method_desc.output_type.fields_by_name:
+                first_only["query_id"] = resp.headers.get(_QUERY_ID_HEADER, "")
             try:
                 for chunk in resp.iter_content(chunk_size=_STREAM_CHUNK_BYTES):
                     yield self._response_cls(**{self._raw_response_field: chunk}, **first_only)
@@ -493,7 +524,7 @@ class HttpTranscodeChannel(grpc.Channel):
         self._pool = descriptor_pool.Default()  # type: ignore[no-untyped-call]
         self._headers = {"authorization": auth_header, "User-Agent": user_agent}
         # The last 429 or 503 comes back as a response, so it keeps its own status and body.
-        retry = create_retry_policy(service_config).new(raise_on_status=False)
+        retry = create_retry_policy(service_config, retry_class=_RetryLikeGrpc).new(raise_on_status=False)
         self._session = _build_session(header_provider, retry)
         self._no_retry_session = _build_session(header_provider, 0)
         self._no_retry_methods = {f"/{service}/{method}" for service, method in no_retry_methods}
