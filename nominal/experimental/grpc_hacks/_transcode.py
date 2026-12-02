@@ -21,10 +21,15 @@ Scope: unary RPCs, and client-streaming RPCs whose route takes each request mess
 newline-delimited JSON), and server-streaming RPCs whose response stream is raw bytes. Any other
 streaming RPC raises `TranscodeError` when it is called. Field binding
 follows what the backend's gateway reads from a ``google.api.http`` route: path templates (including
-nested fields), body ``'*'``/``''``/named-field, ``response_body`` whole/named-field, and top-level
-scalar query parameters (repeated -> repeated key). A message-typed field that would have to travel as
-a query parameter raises `TranscodeError`, because the gateway ignores it. A response enum value the
-installed protos do not know is dropped, where a gRPC channel keeps its number.
+nested fields), body ``'*'``/``''``/named-field, ``response_body`` whole/named-field, and
+query parameters named by field path (``parentPath.path``; repeated -> repeated key). A field with no
+query-string form, such as a map, raises `TranscodeError`. When a method has ``additional_bindings``, the
+first route that can carry the request is used.
+
+A gateway that predates nested query parameters ignores them without an error, so a request that sets
+one must only be sent to a gateway that binds them.
+
+A response enum value the installed protos do not know is dropped, where a gRPC channel keeps its number.
 """
 
 from __future__ import annotations
@@ -45,7 +50,7 @@ from conjure_python_client._http.requests_client import RetryWithJitter
 # Importing annotations_pb2 registers the google.api.http extension on MethodOptions.
 from google.api import annotations_pb2  # type: ignore[import-untyped]
 from google.protobuf import descriptor_pool, json_format, message_factory
-from google.protobuf.descriptor import MethodDescriptor
+from google.protobuf.descriptor import Descriptor, MethodDescriptor
 from google.protobuf.message import Message
 from urllib3 import BaseHTTPResponse
 from urllib3.connectionpool import ConnectionPool
@@ -195,21 +200,29 @@ def _fill_path(full_method: str, template: str, as_dict: dict[str, Any]) -> str:
     return _PATH_SEGMENT.sub(sub, template)
 
 
-def _query_params(full_method: str, as_dict: dict[str, Any]) -> list[tuple[str, str]]:
-    """Map a proto3-JSON dict onto query params (camelCase): repeated -> repeated key.
+def _query_params(
+    full_method: str, message_desc: Descriptor, as_dict: dict[str, Any], prefix: str = ""
+) -> list[tuple[str, str]]:
+    """Map a proto3-JSON dict onto query params named by field path: ``parentPath.path``, repeated -> repeated key.
 
     Raises:
-        TranscodeError: If a field holds a message. The gateway binds only top-level scalar fields from
-            the query string and ignores anything else, so sending it would silently drop the field.
+        TranscodeError: If a field has no query-string form the gateway binds: a map, a repeated message,
+            a free-form message such as ``google.protobuf.Struct``, or a message with no fields set.
     """
+    fields = {field.json_name: field for field in message_desc.fields}
     params: list[tuple[str, str]] = []
     for key, value in as_dict.items():
+        field, name = fields[key], f"{prefix}{key}"
+        if isinstance(value, dict):
+            # A well-known type with a string form, such as Timestamp, is already a string here.
+            if field.is_repeated or field.message_type.full_name.startswith("google.protobuf.") or not value:
+                raise TranscodeError(f"{full_method}: field {name!r} has no form a query parameter can carry")
+            params += _query_params(full_method, field.message_type, value, f"{name}.")
+            continue
         for item in value if isinstance(value, list) else [value]:
-            if isinstance(item, dict):
-                raise TranscodeError(
-                    f"{full_method}: field {key!r} is a message, which the HTTP route cannot carry as a query parameter"
-                )
-            params.append((key, _param_text(item)))
+            if isinstance(item, (dict, list)):
+                raise TranscodeError(f"{full_method}: field {name!r} has no form a query parameter can carry")
+            params.append((name, _param_text(item)))
     return params
 
 
@@ -279,38 +292,56 @@ class _HttpRpc:
         rule = _http_rule(method_desc)
         self._verb = rule.WhichOneof("pattern")
         self._path_template = getattr(rule, self._verb)
-        self._body = rule.body  # '', '*', or a request field name
         self._response_body = rule.response_body  # '', '*', or a response field name
+        # The primary route, then any others that answer in the same shape, tried in order per request.
+        self._rules = [
+            rule,
+            *(extra for extra in rule.additional_bindings if extra.response_body == rule.response_body),
+        ]
         # The response message class comes from the descriptor we already resolved — no reliance on the
         # serializer/deserializer the stub passes.
         self._response_cls = message_factory.GetMessageClass(method_desc.output_type)
-        self._body_json_name = _json_name(self._body) if self._body and self._body != "*" else None
         self._response_body_json_name = (
             _json_name(self._response_body) if self._response_body and self._response_body != "*" else None
         )
         self._raw_response_field = _raw_response_field(method_desc)
 
     def _build(self, request: Message) -> tuple[str, str, list[tuple[str, str]], str | None]:
+        """Bind the request to the first of the method's routes that can carry it."""
+        refusal: TranscodeError | None = None
+        for rule in self._rules:
+            try:
+                return self._bind(rule, request)
+            except TranscodeError as e:
+                refusal = refusal or e
+        assert refusal is not None  # there is always a primary route
+        raise refusal
+
+    def _bind(self, rule: Any, request: Message) -> tuple[str, str, list[tuple[str, str]], str | None]:
+        verb = rule.WhichOneof("pattern")
         as_dict = json_format.MessageToDict(request, preserving_proto_field_name=False)
-        url = f"{self._base_url}{_fill_path(self._full_method, self._path_template, as_dict)}"
+        url = f"{self._base_url}{_fill_path(self._full_method, getattr(rule, verb), as_dict)}"
         params: list[tuple[str, str]] = []
         body_json: str | None = None
-        if self._body == "*":
+        if rule.body == "*":
             # Whole message is the body, minus fields already bound to the path.
             body_json = json.dumps(as_dict)
-        elif self._body:
-            # A named field is the body ("subrequest"); other non-path fields become query params.
-            # Read it from the JSON dict so repeated/map/scalar body fields work, not just messages.
-            assert self._body_json_name is not None  # set whenever self._body is a named field
-            if self._body_json_name in as_dict:
-                body_json = json.dumps(as_dict.pop(self._body_json_name))
+        elif rule.body:
+            # A named field is the body ("subrequest"). Read it from the JSON dict so repeated/map/scalar
+            # body fields work, not just messages.
+            body_field = request.DESCRIPTOR.fields_by_name[rule.body]
+            if body_field.json_name in as_dict:
+                body_json = json.dumps(as_dict.pop(body_field.json_name))
             else:
-                repeated = request.DESCRIPTOR.fields_by_name[self._body].is_repeated
-                body_json = "[]" if repeated else "{}"
-            params = _query_params(self._full_method, as_dict)
+                body_json = "[]" if body_field.is_repeated else "{}"
+            if as_dict:
+                # The gateway reads no query parameters on a route with a body.
+                raise TranscodeError(
+                    f"{self._full_method}: fields {sorted(as_dict)} are outside the path and body of the HTTP route"
+                )
         else:
-            params = _query_params(self._full_method, as_dict)
-        return self._verb.upper(), url, params, body_json
+            params = _query_params(self._full_method, request.DESCRIPTOR, as_dict)
+        return verb.upper(), url, params, body_json
 
     def __call__(self, request: Message, **_: Any) -> Message:
         verb, url, params, body_json = self._build(request)

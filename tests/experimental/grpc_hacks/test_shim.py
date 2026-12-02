@@ -23,14 +23,6 @@ _BASE_URL = "https://api.example.test/api"
 _GRPC_SERVICES = ("workspace", "run", "registry", "containerized_extractor", "upload", "sql", "skills")
 _CONJURE_SERVICES = ("ingest", "catalog")
 
-# Request fields no HTTP route carries: a message outside the path and body. Setting one raises
-# TranscodeError, so callers of these RPCs must avoid them until the backend route changes.
-# An API upgrade that changes this set either adds a field to refuse or retires a caller-side workaround.
-_FIELDS_WITHOUT_AN_HTTP_BINDING = {
-    ("nominal.file_store.v1.FilesService.ListFiles", "parent_path"),
-    ("nominal.file_store.v1.FilesService.GetDownloadUrl", "source_ref"),
-}
-
 
 @pytest.fixture
 def offline_client() -> NominalClient:
@@ -83,11 +75,15 @@ def test_with_http_shim_sends_the_impersonation_header(
     assert sent[0].headers[ON_BEHALF_OF_USER_RID_HEADER] == "ri.authn.test.user.1"
 
 
-def test_only_known_request_fields_lack_an_http_binding(offline_client: NominalClient) -> None:
-    """Across every unary RPC the client binds, only the known fields cannot travel over HTTP."""
+def test_every_request_field_of_a_bound_rpc_has_an_http_form(offline_client: NominalClient) -> None:
+    """No unary RPC the client binds has a request field its primary route can never carry.
+
+    That is a field outside the path and body of a named-body route, or a map or repeated message outside
+    the path of a route without a body.
+    """
     shimmed = with_http_shim(offline_client)._clients
     stubs = [stub for field in dataclasses.fields(shimmed) if _is_grpc_stub(stub := getattr(shimmed, field.name))]
-    unbound = set()
+    uncarried = set()
     for stub in stubs:
         for call in vars(stub).values():
             if not isinstance(call, _HttpRpc):
@@ -98,9 +94,10 @@ def test_only_known_request_fields_lack_an_http_binding(offline_client: NominalC
                 continue
             template = getattr(rule, rule.WhichOneof("pattern"))
             carried = {match.group(1).split(".")[0] for match in _PATH_SEGMENT.finditer(template)} | {rule.body}
-            unbound |= {
+            uncarried |= {
                 (method.full_name, request_field.name)
                 for request_field in method.input_type.fields
-                if request_field.message_type is not None and request_field.name not in carried
+                if request_field.name not in carried
+                and (rule.body or (request_field.message_type is not None and request_field.is_repeated))
             }
-    assert unbound == _FIELDS_WITHOUT_AN_HTTP_BINDING
+    assert uncarried == set()
