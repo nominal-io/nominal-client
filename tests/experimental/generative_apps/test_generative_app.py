@@ -4,10 +4,13 @@ import io
 import tarfile
 from unittest.mock import MagicMock
 
+import grpc
 import pytest
+from google.api.httpbody_pb2 import HttpBody
 from google.protobuf.timestamp_pb2 import Timestamp
 
 from nominal.core.client import NominalClient
+from nominal.exceptions import NominalNotFoundError
 from nominal.experimental.generative_apps import (
     GenerativeApp,
     GenerativeAppVersion,
@@ -148,6 +151,38 @@ def test_list_versions_reads_every_page_and_converts_each_version() -> None:
         (_APP, False, ""),
         (_APP, True, "next"),
     ]
+
+
+def test_stream_version_file_yields_the_files_bytes_in_order() -> None:
+    """Streaming requests one file of one version, once iterated, and yields each message's bytes in order."""
+    app, clients = _app()
+    clients.app_version.GetAppVersionFile.return_value = iter(
+        [HttpBody(content_type="text/plain", data=b"<p>"), HttpBody(data=b"hi</p>")]
+    )
+
+    chunks = app.stream_version_file("ri.nova.main.app-version.3", "index.html")
+
+    clients.app_version.GetAppVersionFile.assert_not_called()
+    assert list(chunks) == [b"<p>", b"hi</p>"]
+    clients.app_version.GetAppVersionFile.assert_called_once_with(
+        app_version_pb2.GetAppVersionFileRequest(app_version_rid="ri.nova.main.app-version.3", path="index.html")
+    )
+
+
+def test_stream_version_file_reports_a_missing_file_when_iterated(fake_rpc_error) -> None:
+    """A version or file the service can't find surfaces as NominalNotFoundError on the first iteration."""
+    app, clients = _app()
+
+    def refuse(request):
+        raise fake_rpc_error(grpc.StatusCode.NOT_FOUND)
+        yield  # makes this a stream that fails when first read, as the service's does
+
+    clients.app_version.GetAppVersionFile.side_effect = refuse
+
+    chunks = app.stream_version_file("ri.nova.main.app-version.3", "missing.txt")
+
+    with pytest.raises(NominalNotFoundError):
+        next(chunks)
 
 
 @pytest.mark.parametrize("default_version_rid", [None, "ri.nova.main.app-version.3"])

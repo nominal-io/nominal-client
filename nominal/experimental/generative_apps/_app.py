@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import re
 import tarfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Protocol, Self
@@ -169,6 +169,33 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
             for response in paginate_grpc(self._clients.app_version.SearchAppVersions, request_factory=factory)
             for version in response.app_versions
         ]
+
+    def stream_version_file(self, version_rid: str, path: str) -> Iterator[bytes]:
+        """Stream one file of a published version, such as the page that was passed to `publish_html`.
+
+        A version published by `publish_html` holds "index.html" and, when a source was given, "source.txt".
+        To read the page the app serves now, call `refresh` and pass its `default_version_rid`.
+
+        Nothing is requested until the result is iterated, so the errors below are raised by the first
+        iteration. The service refuses a missing version or file before sending any content.
+
+        Args:
+            version_rid: The version to read: `default_version_rid`, or the `rid` of a version returned by
+                `publish_html` or `list_versions`.
+            path: The file's path within the version, such as "index.html".
+
+        Returns:
+            The file's bytes, in order, in chunks of the service's choosing.
+
+        Raises:
+            NominalNotFoundError: If the version doesn't exist, isn't being served, has no file at ``path``, or
+                the user can't view apps in its workspace.
+            NominalInvalidArgumentError: If ``path`` is not a valid path within a version.
+        """
+        request = app_version_pb2.GetAppVersionFileRequest(app_version_rid=version_rid, path=path)
+        with translate_grpc_errors():
+            for body in self._clients.app_version.GetAppVersionFile(request):
+                yield body.data
 
     @classmethod
     def _from_proto(cls, clients: _Clients, app: app_pb2.App) -> Self:
