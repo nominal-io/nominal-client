@@ -8,7 +8,7 @@ from click.testing import CliRunner
 
 from nominal.cli.util.global_decorators import client_options
 from nominal.core.client import NominalClient
-from nominal.experimental.grpc_hacks._transcode import _HttpRpc
+from nominal.experimental.http_transcoding._transcode import _HttpRpc
 
 
 @pytest.mark.parametrize(("args", "shimmed"), [([], False), (["--http-transcoding"], True)])

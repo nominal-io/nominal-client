@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
-import grpc
 import pytest
 import requests
 from conjure_python_client import ServiceConfiguration, SslConfiguration
@@ -27,9 +26,25 @@ from requests.adapters import BaseAdapter
 from nominal.core._utils.ai_agent import AI_AGENT_HEADER, ai_agent_header_value
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core._utils.networking import HeaderProvider
-from nominal.exceptions import HeaderConflictError, NominalAlreadyExistsError, NominalConfigError
-from nominal.experimental.grpc_hacks import TranscodeError
-from nominal.experimental.grpc_hacks._transcode import HttpTranscodeChannel
+from nominal.exceptions import (
+    HeaderConflictError,
+    NominalAlreadyExistsError,
+    NominalAuthenticationError,
+    NominalConfigError,
+    NominalConflictError,
+    NominalDeadlineExceededError,
+    NominalError,
+    NominalFailedPreconditionError,
+    NominalInternalError,
+    NominalInvalidArgumentError,
+    NominalNotFoundError,
+    NominalPermissionDeniedError,
+    NominalResourceExhaustedError,
+    NominalUnavailableError,
+    NominalUnknownError,
+)
+from nominal.experimental.http_transcoding import TranscodeError
+from nominal.experimental.http_transcoding._transcode import HttpTranscodeChannel
 from nominal.protos.attachments.v2 import attachments_pb2, attachments_pb2_grpc
 from nominal.protos.authorization.markings.v1 import markings_pb2, markings_pb2_grpc
 from nominal.protos.comments.v1 import comments_pb2, comments_pb2_grpc
@@ -221,95 +236,94 @@ def test_response_body_wraps_singular_subfield() -> None:
 @pytest.mark.parametrize(
     ("status", "error_code", "expected"),
     [
-        (400, "INVALID_ARGUMENT", grpc.StatusCode.INVALID_ARGUMENT),
-        (401, "UNAUTHORIZED", grpc.StatusCode.UNAUTHENTICATED),
-        (403, "PERMISSION_DENIED", grpc.StatusCode.PERMISSION_DENIED),
-        (404, "NOT_FOUND", grpc.StatusCode.NOT_FOUND),
-        (409, "CONFLICT", grpc.StatusCode.ALREADY_EXISTS),
-        (500, "FAILED_PRECONDITION", grpc.StatusCode.FAILED_PRECONDITION),
-        (500, "TIMEOUT", grpc.StatusCode.DEADLINE_EXCEEDED),
-        (500, "INTERNAL", grpc.StatusCode.INTERNAL),
+        (400, "INVALID_ARGUMENT", NominalInvalidArgumentError),
+        (401, "UNAUTHORIZED", NominalAuthenticationError),
+        (403, "PERMISSION_DENIED", NominalPermissionDeniedError),
+        (404, "NOT_FOUND", NominalNotFoundError),
+        (409, "CONFLICT", NominalAlreadyExistsError),
+        (500, "FAILED_PRECONDITION", NominalFailedPreconditionError),
+        (500, "TIMEOUT", NominalDeadlineExceededError),
+        (500, "INTERNAL", NominalInternalError),
     ],
 )
-def test_gateway_error_code_maps_to_grpc_status(status: int, error_code: str, expected: grpc.StatusCode) -> None:
-    """A gateway error raises grpc.RpcError with the status the same failure has on a gRPC channel."""
+def test_gateway_error_code_raises_the_matching_sdk_error(
+    status: int, error_code: str, expected: type[NominalError]
+) -> None:
+    """A gateway error raises the SDK error the same failure raises on a gRPC channel."""
     session = MagicMock(
         spec=requests.Session,
         request=MagicMock(return_value=_response(status=status, text=json.dumps({"errorCode": error_code}))),
     )
     stub = workspaces_pb2_grpc.WorkspaceServiceStub(_channel(session))
-    with pytest.raises(grpc.RpcError) as exc_info:
+    with pytest.raises(NominalError) as exc_info:
         stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
-    assert exc_info.value.code() is expected
+    assert type(exc_info.value) is expected
 
 
 @pytest.mark.parametrize(
     ("error_name", "expected"),
     [
-        ("NominalSkillsV1:SkillErrorVersionConflict", grpc.StatusCode.ABORTED),
-        ("NominalSkillsV1:SkillErrorSkillAlreadyExists", grpc.StatusCode.ALREADY_EXISTS),
+        ("NominalSkillsV1:SkillErrorVersionConflict", NominalConflictError),
+        ("NominalSkillsV1:SkillErrorSkillAlreadyExists", NominalAlreadyExistsError),
     ],
 )
-def test_conflict_takes_the_status_its_service_error_declares(error_name: str, expected: grpc.StatusCode) -> None:
-    """The gateway reports a stale update and a duplicate both as CONFLICT; the named error's status differs."""
+def test_conflict_raises_the_error_its_service_error_declares(error_name: str, expected: type[NominalError]) -> None:
+    """The gateway reports a stale update and a duplicate both as CONFLICT; the error each declares differs."""
     body = json.dumps({"errorCode": "CONFLICT", "errorName": error_name})
     session = MagicMock(spec=requests.Session, request=MagicMock(return_value=_response(status=409, text=body)))
     stub = skills_pb2_grpc.SkillsServiceStub(_channel(session))
-    with pytest.raises(grpc.RpcError) as exc_info:
+    with pytest.raises(NominalError) as exc_info:
         stub.UpdateSkill(skills_pb2.UpdateSkillRequest(skill=skills_pb2.Skill(skill_rid="ri.skill.1")))
-    assert exc_info.value.code() is expected
+    assert type(exc_info.value) is expected
 
 
 @pytest.mark.parametrize(
     ("status", "expected"),
     [
-        (429, grpc.StatusCode.RESOURCE_EXHAUSTED),
-        (503, grpc.StatusCode.UNAVAILABLE),
-        (504, grpc.StatusCode.DEADLINE_EXCEEDED),
-        (500, grpc.StatusCode.UNKNOWN),
+        (429, NominalResourceExhaustedError),
+        (503, NominalUnavailableError),
+        (504, NominalDeadlineExceededError),
+        (500, NominalUnknownError),
     ],
 )
-def test_error_without_an_error_code_maps_by_http_status(status: int, expected: grpc.StatusCode) -> None:
+def test_error_without_an_error_code_is_named_by_http_status(status: int, expected: type[NominalError]) -> None:
     """The gateway's 429 and 503 and a proxy's error pages carry no errorCode, so the HTTP status decides."""
     session = MagicMock(
         spec=requests.Session,
         request=MagicMock(return_value=_response(status=status, text=json.dumps({"parameters": {}}))),
     )
     stub = workspaces_pb2_grpc.WorkspaceServiceStub(_channel(session))
-    with pytest.raises(grpc.RpcError) as exc_info:
+    with pytest.raises(NominalError) as exc_info:
         stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
-    assert exc_info.value.code() is expected
+    assert type(exc_info.value) is expected
 
 
 @pytest.mark.parametrize(
     ("failure", "expected"),
     [
-        (requests.ConnectionError("connection refused"), grpc.StatusCode.UNAVAILABLE),
-        (requests.ConnectTimeout("connect timed out"), grpc.StatusCode.UNAVAILABLE),
-        (requests.ReadTimeout("read timed out"), grpc.StatusCode.DEADLINE_EXCEEDED),
+        (requests.ConnectionError("connection refused"), NominalUnavailableError),
+        (requests.ConnectTimeout("connect timed out"), NominalUnavailableError),
+        (requests.ReadTimeout("read timed out"), NominalDeadlineExceededError),
     ],
 )
-def test_transport_failure_maps_to_grpc_status(failure: Exception, expected: grpc.StatusCode) -> None:
-    """A request with no usable response raises grpc.RpcError, not a requests exception."""
+def test_transport_failure_raises_an_sdk_error(failure: Exception, expected: type[NominalError]) -> None:
+    """A request with no usable response raises an SDK error, not a requests exception."""
     session = MagicMock(spec=requests.Session, request=MagicMock(side_effect=failure))
     stub = workspaces_pb2_grpc.WorkspaceServiceStub(_channel(session))
-    with pytest.raises(grpc.RpcError) as exc_info:
+    with pytest.raises(NominalError) as exc_info:
         stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
-    assert exc_info.value.code() is expected
+    assert type(exc_info.value) is expected
 
 
-def test_failure_translates_to_the_sdk_error_with_its_status_as_the_cause() -> None:
-    """translate_grpc_errors gives the same NominalError as on gRPC, chained to an error callers can classify."""
+def test_failure_passes_through_grpc_error_translation_unchanged() -> None:
+    """A call site's translate_grpc_errors block leaves the transport's SDK error as it is."""
     session = MagicMock(
         spec=requests.Session,
         request=MagicMock(return_value=_response(status=409, text=json.dumps({"errorCode": "CONFLICT"}))),
     )
     stub = workspaces_pb2_grpc.WorkspaceServiceStub(_channel(session))
-    with pytest.raises(NominalAlreadyExistsError) as exc_info, translate_grpc_errors():
+    with pytest.raises(NominalAlreadyExistsError, match="HTTP 409"), translate_grpc_errors():
         stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
-    cause = exc_info.value.__cause__
-    assert isinstance(cause, grpc.RpcError)
-    assert cause.code() is grpc.StatusCode.ALREADY_EXISTS
 
 
 def test_non_json_404_raises_route_level_transcode_error() -> None:
@@ -454,17 +468,17 @@ def test_server_streaming_http_body_rpc_yields_its_data() -> None:
     assert adapter.requests[0].url == f"{_BASE_URL}/attachments/v2/attachments/ri.a.1/content"
 
 
-def test_server_streaming_failure_raises_its_grpc_status_when_iterated() -> None:
-    """A stream the gateway refuses raises the mapped status from the iterator, as a gRPC stream does."""
+def test_server_streaming_failure_raises_its_sdk_error_when_iterated() -> None:
+    """A stream the gateway refuses raises its SDK error from the iterator, as a gRPC stream does."""
     body = json.dumps({"errorCode": "INVALID_ARGUMENT"}).encode()
     adapter = _RecordingAdapter(status=400, headers={"content-type": "application/json"}, body=body)
     stub = sql_pb2_grpc.SqlServiceStub(_recorded_channel(adapter))
 
     responses = stub.Query(sql_pb2.SqlServiceQueryRequest(query="SELEC"))
 
-    with pytest.raises(grpc.RpcError) as exc_info:
+    with pytest.raises(NominalError) as exc_info:
         next(responses)
-    assert exc_info.value.code() is grpc.StatusCode.INVALID_ARGUMENT
+    assert type(exc_info.value) is NominalInvalidArgumentError
 
 
 def test_request_carries_the_clients_token_user_agent_and_ai_agent() -> None:
@@ -503,7 +517,7 @@ def test_redirect_fails_the_call_instead_of_being_followed() -> None:
     """A 307 is an error, not a second request, so a write's body is sent once."""
     adapter = _RecordingAdapter(status=307, headers={"location": f"{_BASE_URL}/elsewhere"})
     stub = skills_pb2_grpc.SkillsServiceStub(_recorded_channel(adapter))
-    with pytest.raises(grpc.RpcError):
+    with pytest.raises(NominalError):
         stub.CreateSkill(skills_pb2.CreateSkillRequest(skill=skills_pb2.Skill(workspace_rid="ri.ws.1")))
     assert len(adapter.requests) == 1
 
@@ -553,9 +567,9 @@ def test_exhausted_retries_surface_the_last_status(throttling_gateway: _Throttli
         auth_header="Bearer test",
     )
     stub = workspaces_pb2_grpc.WorkspaceServiceStub(channel)
-    with pytest.raises(grpc.RpcError) as exc_info:
+    with pytest.raises(NominalError) as exc_info:
         stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
-    assert exc_info.value.code() is grpc.StatusCode.RESOURCE_EXHAUSTED
+    assert type(exc_info.value) is NominalResourceExhaustedError
     assert throttling_gateway.request_count == 2
 
 
@@ -570,9 +584,9 @@ def test_read_timeout_is_not_retried(throttling_gateway: _ThrottlingGateway) -> 
         auth_header="Bearer test",
     )
     stub = workspaces_pb2_grpc.WorkspaceServiceStub(channel)
-    with pytest.raises(grpc.RpcError) as exc_info:
+    with pytest.raises(NominalError) as exc_info:
         stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
-    assert exc_info.value.code() is grpc.StatusCode.DEADLINE_EXCEEDED
+    assert type(exc_info.value) is NominalDeadlineExceededError
     assert throttling_gateway.request_count == 1
 
 
