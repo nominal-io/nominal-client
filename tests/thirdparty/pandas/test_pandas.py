@@ -19,7 +19,7 @@ def test_channel_to_series_parses_mixed_precision_iso_index(make_channel, mock_c
     assert s.index.name == "timestamp"
     assert isinstance(s.index, pd.DatetimeIndex)
     assert str(s.index.tz) == "UTC"
-    assert list(s.index.diff()[1:]) == [pd.Timedelta(milliseconds=100), pd.Timedelta(milliseconds=900)]
+    assert list(s.index[1:] - s.index[:-1]) == [pd.Timedelta(milliseconds=100), pd.Timedelta(milliseconds=900)]
 
 
 def test_channel_to_series_keeps_relative_index_numeric(make_channel, mock_clients: MagicMock) -> None:

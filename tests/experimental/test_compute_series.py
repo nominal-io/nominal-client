@@ -138,4 +138,7 @@ def test_compute_series_parses_mixed_precision_iso_index(client: MagicMock, mock
 
     assert isinstance(result.index, pd.DatetimeIndex)
     assert str(result.index.tz) == "UTC"
-    assert list(result.index.diff()[1:]) == [pd.Timedelta(milliseconds=100), pd.Timedelta(milliseconds=900)]
+    assert list(result.index[1:] - result.index[:-1]) == [
+        pd.Timedelta(milliseconds=100),
+        pd.Timedelta(milliseconds=900),
+    ]
