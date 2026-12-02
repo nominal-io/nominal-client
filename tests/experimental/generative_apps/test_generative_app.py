@@ -185,6 +185,33 @@ def test_stream_version_file_reports_a_missing_file_when_iterated(fake_rpc_error
         next(chunks)
 
 
+def test_stream_latest_version_file_reads_the_default_version_the_service_reports_now() -> None:
+    """The latest version is looked up from the service, so one published after the app was fetched is read."""
+    app, clients = _app()
+    assert app.default_version_rid is None
+    clients.nova.GetApp.return_value = app_pb2.GetAppResponse(
+        app=app_pb2.App(rid=_APP, default_version_rid="ri.nova.main.app-version.9")
+    )
+    clients.app_version.GetAppVersionFile.return_value = iter([HttpBody(data=b"<p>new</p>")])
+
+    assert list(app.stream_latest_version_file("index.html")) == [b"<p>new</p>"]
+
+    clients.app_version.GetAppVersionFile.assert_called_once_with(
+        app_version_pb2.GetAppVersionFileRequest(app_version_rid="ri.nova.main.app-version.9", path="index.html")
+    )
+
+
+def test_stream_latest_version_file_refuses_an_app_with_no_version_when_called() -> None:
+    """An app with nothing published raises on the call itself and requests no file."""
+    app, clients = _app()
+    clients.nova.GetApp.return_value = app_pb2.GetAppResponse(app=app_pb2.App(rid=_APP))
+
+    with pytest.raises(NominalNotFoundError, match="no published version"):
+        app.stream_latest_version_file("index.html")
+
+    clients.app_version.GetAppVersionFile.assert_not_called()
+
+
 @pytest.mark.parametrize("default_version_rid", [None, "ri.nova.main.app-version.3"])
 def test_get_generative_app_reads_default_version_presence(default_version_rid) -> None:
     """An app with no default version has None rather than an empty RID."""

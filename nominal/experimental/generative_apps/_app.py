@@ -14,6 +14,7 @@ from nominal.core._utils.api_tools import HasRid, RefreshableGrpcMixin
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core._utils.multipart import _put_multipart_upload_to
 from nominal.core._utils.pagination_tools import DEFAULT_PAGE_SIZE, paginate_grpc
+from nominal.exceptions import NominalNotFoundError
 from nominal.protos.nova.v1 import app_pb2, app_pb2_grpc, app_version_pb2, app_version_pb2_grpc
 from nominal.protos.uploads.v1 import uploads_pb2, uploads_pb2_grpc
 from nominal.ts import IntegralNanosecondsUTC
@@ -174,7 +175,7 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
         """Stream one file of a published version, such as the page that was passed to `publish_html`.
 
         A version published by `publish_html` holds "index.html" and, when a source was given, "source.txt".
-        To read the page the app serves now, call `refresh` and pass its `default_version_rid`.
+        To read the page the app serves now, use `stream_latest_version_file`.
 
         Nothing is requested until the result is iterated, so the errors below are raised by the first
         iteration. The service refuses a missing version or file before sending any content.
@@ -196,6 +197,28 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
         with translate_grpc_errors():
             for body in self._clients.app_version.GetAppVersionFile(request):
                 yield body.data
+
+    def stream_latest_version_file(self, path: str) -> Iterator[bytes]:
+        """Stream one file of the version the app serves now.
+
+        The latest version is the app's default version, looked up from the service on each call rather than
+        taken from this object, so a version published after this object was fetched is found. It is then
+        read as `stream_version_file` reads it.
+
+        Args:
+            path: The file's path within the version, such as "index.html".
+
+        Returns:
+            The file's bytes, in order, in chunks of the service's choosing.
+
+        Raises:
+            NominalNotFoundError: If the app has no published version, no longer exists, or is not accessible to
+                the user. Raised by the call itself, before the result is iterated.
+        """
+        app = self._get_latest_api()
+        if not app.HasField("default_version_rid"):
+            raise NominalNotFoundError(f"app {self.rid} has no published version to read")
+        return self.stream_version_file(app.default_version_rid, path)
 
     @classmethod
     def _from_proto(cls, clients: _Clients, app: app_pb2.App) -> Self:
