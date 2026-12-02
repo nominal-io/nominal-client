@@ -20,15 +20,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  fork-check:
+    uses: ./.github/workflows/fork-check.yml
+
   e2e-tests:
     name: E2E Tests
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
 
-    # Fork PRs don't have access to secrets — skip gracefully.
-    if: >-
-      github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+    # Fork PRs don't have access to secrets; the fork check stops them here.
+    needs: fork-check
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -82,10 +83,8 @@ jobs:
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
 
-    # Fork PRs don't have access to secrets — skip gracefully.
-    if: >-
-      github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+    # Fork PRs don't have access to secrets; the fork check stops them here.
+    needs: fork-check
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -163,10 +162,8 @@ jobs:
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
 
-    # Fork PRs don't have access to secrets — skip gracefully.
-    if: >-
-      github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+    # Fork PRs don't have access to secrets; the fork check stops them here.
+    needs: fork-check
 
     strategy:
       fail-fast: false
