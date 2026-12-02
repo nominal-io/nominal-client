@@ -340,6 +340,8 @@ class ClientsBunch:
             user_agent=agent,
             auth_header=f"Bearer {token}",
             header_provider=header_provider,
+            # A channel export can keep streaming long after the ordinary request deadline.
+            minimum_timeouts={"/nominal.dataexports.v1.DataExportService/StreamExport": 3600.0},
             # Replaying a committed write can duplicate a run or export job, trigger incorrect
             # skill-file cleanup, or make a successful app version creation look like a taken tag.
             no_retry_methods=(

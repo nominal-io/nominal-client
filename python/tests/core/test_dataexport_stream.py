@@ -5,9 +5,10 @@ from unittest.mock import MagicMock
 
 import grpc
 import pytest
+from conjure_python_client import ServiceConfiguration
 
+from nominal.core._clientsbunch import ClientsBunch
 from nominal.core._utils.dataexport import stream_export
-from nominal.core._utils.grpc_tools import _DefaultDeadlineInterceptor
 from nominal.exceptions import NominalPermissionDeniedError
 from nominal.protos.dataexports.v1 import data_exports_pb2 as export_pb
 from nominal.protos.dataexports.v1 import data_exports_pb2_grpc
@@ -70,10 +71,10 @@ def test_productive_stream_outlives_default_deadline():
         port = server.add_insecure_port("127.0.0.1:0")
         server.start()
         try:
-            with grpc.insecure_channel(f"127.0.0.1:{port}") as channel:
-                intercepted = grpc.intercept_channel(channel, _DefaultDeadlineInterceptor(0.05))
-                stub = data_exports_pb2_grpc.DataExportServiceStub(intercepted)
-                with stream_export(stub, export_pb.ExportDefinition()) as stream:
-                    assert stream.read() == b"abcd"
+            url = f"http://127.0.0.1:{port}/api"
+            config = ServiceConfiguration(uris=[url], read_timeout=0.05)
+            clients = ClientsBunch.from_config(config, url, "test", "local-test", workspace_rid=None)
+            with stream_export(clients.grpc_dataexport, export_pb.ExportDefinition()) as stream:
+                assert stream.read() == b"abcd"
         finally:
             server.stop(0).wait()
