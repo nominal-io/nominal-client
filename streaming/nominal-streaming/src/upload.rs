@@ -561,6 +561,88 @@ impl FileObjectStoreUploader {
     }
 }
 
+/// Uploads a stream's fallback file to Nominal and ingests it into a dataset.
+///
+/// Use it on the [`CloseReport`](crate::stream::CloseReport) returned by
+/// [`NominalDatasetStream::close`](crate::stream::NominalDatasetStream::close), or later, for
+/// example on the next start, for fallback files left by a process that exited without closing
+/// its stream.
+///
+/// ```rust,ignore
+/// let report = stream.close();
+/// if let (Some(path), Some(dataset_rid)) = (&report.fallback_file, &report.dataset_rid) {
+///     let uploader = FallbackUploader::new(clients, handle.clone(), token, UploaderOpts::default());
+///     handle.block_on(uploader.upload(path, dataset_rid))?;
+/// }
+/// ```
+#[derive(Clone)]
+pub struct FallbackUploader<A: AuthProvider> {
+    uploader: FileObjectStoreUploader,
+    auth_provider: A,
+}
+
+impl<A: AuthProvider> std::fmt::Debug for FallbackUploader<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FallbackUploader")
+            .field("opts", &self.uploader.opts)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<A: AuthProvider> FallbackUploader<A> {
+    /// Uploads through `clients`, running multipart uploads on the runtime behind `handle`. The
+    /// upload's workspace is `auth_provider`'s workspace, or the caller's default workspace when
+    /// it has none.
+    pub fn new(
+        clients: NominalApiClients,
+        handle: tokio::runtime::Handle,
+        auth_provider: A,
+        opts: UploaderOpts,
+    ) -> Self {
+        let uploader = FileObjectStoreUploader::new(
+            clients.upload,
+            clients.ingest,
+            reqwest::Client::new(),
+            handle,
+            opts,
+        );
+        Self {
+            uploader,
+            auth_provider,
+        }
+    }
+
+    /// Uploads the avro file at `path` under its file name and starts ingesting it into
+    /// `dataset_rid`.
+    ///
+    /// Returns once Nominal has accepted the ingest request; the ingest itself runs
+    /// asynchronously and can still fail. The file is left on disk, so the caller decides when to
+    /// delete it. Uploading the same file twice ingests its points twice.
+    pub async fn upload(
+        &self,
+        path: &Path,
+        dataset_rid: &ResourceIdentifier,
+    ) -> Result<IngestResponse, UploaderError> {
+        let token = self
+            .auth_provider
+            .token()
+            .ok_or_else(|| UploaderError::Other("no auth token available".to_string()))?;
+        let s3_path = self
+            .uploader
+            .upload_file(&token, path, self.auth_provider.workspace_rid())
+            .await?;
+        let response = self
+            .uploader
+            .ingest_avro(&token, &s3_path, dataset_rid.clone())
+            .await?;
+        info!(
+            "uploaded {} and started ingest into {dataset_rid}",
+            path.display()
+        );
+        Ok(response)
+    }
+}
+
 pub struct ChunkedStreamReader {
     reader: Box<dyn Read + Send>,
     chunk_size: usize,

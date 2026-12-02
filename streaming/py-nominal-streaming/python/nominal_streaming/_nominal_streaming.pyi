@@ -358,17 +358,17 @@ class PyNominalDatasetStream:
             The updated instance for fluent chaining.
         """
 
-    def with_upload_on_close(self, delete_after_ingest: bool = False, timeout_secs: float = 300.0) -> Self:
-        """Upload the fallback file and ingest it into the dataset when the stream closes.
+    def with_upload_on_close(self, timeout_secs: float = 300.0) -> Self:
+        """Upload the fallback file and start ingesting it into the dataset from `close()`.
 
         Configure before `open()`, alongside `with_core_consumer` and
-        `with_file_fallback`; without both, `open()` fails. Requests that
-        failed or timed out reach the dataset once `close()` returns. If the
-        upload fails or exceeds `timeout_secs`, the file is left on disk and
-        the failure is logged. `close()` blocks while the upload runs.
+        `with_file_fallback`; without both, `open()` fails. `close()` blocks
+        while the upload runs and raises if it fails or exceeds `timeout_secs`,
+        leaving the file on disk. The ingest itself finishes asynchronously
+        after `close()` returns. `cancel()` and garbage collection skip the
+        upload and only log the file's path. The file is never deleted.
 
         Args:
-            delete_after_ingest: Delete the fallback file once Nominal accepts it for ingest.
             timeout_secs: Upper bound on the time `close()` spends uploading.
 
         Returns:
@@ -390,13 +390,19 @@ class PyNominalDatasetStream:
     def close(self) -> None:
         """Gracefully drain pending data and stop the worker runtime.
 
+        With `with_upload_on_close`, then uploads the fallback file if any
+        request failed or timed out.
+
         NOTE: Blocks while joining internal threads. Safe to call multiple times.
+
+        Raises:
+            RuntimeError: If the fallback file upload fails or times out.
         """
 
     def cancel(self) -> None:
         """Close the stream, draining buffered points.
 
-        Currently delegates to `close()` and can block; it does not abort uploads.
+        Can block while buffered points drain, but skips `with_upload_on_close`.
         """
 
     def stop_accepting_writes(self) -> None:

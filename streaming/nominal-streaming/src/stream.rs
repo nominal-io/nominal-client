@@ -2,6 +2,7 @@ mod batching;
 
 use std::collections::HashMap;
 use std::fmt::Debug;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
@@ -37,16 +38,11 @@ use parking_lot::MutexGuard;
 use tracing::debug;
 use tracing::error;
 use tracing::info;
+use tracing::warn;
 
 use crate::client::NominalApiClients;
 use crate::client::ProductAgent;
 use crate::client::PRODUCTION_API_URL;
-use crate::close::CloseAction;
-use crate::close::CloseHandler;
-use crate::close::StreamFile;
-use crate::close::StreamFileKind;
-use crate::close::UploadOnClose;
-use crate::close::UploadOnCloseOpts;
 use crate::consumer::describe_request_error;
 use crate::consumer::AvroFileConsumer;
 use crate::consumer::DualWriteRequestConsumer;
@@ -196,19 +192,12 @@ fn with_start_time(path: &std::path::Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-#[derive(Debug, Clone)]
-enum OnClose {
-    Handler(Arc<dyn CloseHandler>),
-    Upload(UploadOnCloseOpts),
-}
-
 #[derive(Default)]
 pub struct NominalDatasetStreamBuilder {
     stream_to_core: Option<(BearerToken, ResourceIdentifier, tokio::runtime::Handle)>,
     stream_to_file: Option<PathBuf>,
     file_fallback: Option<PathBuf>,
     listeners: Vec<Arc<dyn crate::listener::NominalStreamListener>>,
-    on_close: Option<OnClose>,
     opts: NominalStreamOpts,
 }
 
@@ -219,7 +208,6 @@ impl Debug for NominalDatasetStreamBuilder {
             .field("stream_to_file", &self.stream_to_file)
             .field("file_fallback", &self.file_fallback)
             .field("listeners", &self.listeners.len())
-            .field("on_close", &self.on_close)
             .finish()
     }
 }
@@ -242,7 +230,6 @@ impl NominalDatasetStreamBuilder {
             stream_to_file: self.stream_to_file,
             file_fallback: self.file_fallback,
             listeners: self.listeners,
-            on_close: self.on_close,
             opts: self.opts,
         }
     }
@@ -252,6 +239,11 @@ impl NominalDatasetStreamBuilder {
         self
     }
 
+    /// Writes requests that fail or time out to an avro file instead of dropping them.
+    ///
+    /// The file is not uploaded automatically. [`NominalDatasetStream::close`] returns its path
+    /// in a [`CloseReport`] when it holds data; upload it with
+    /// [`FallbackUploader`](crate::upload::FallbackUploader).
     pub fn with_file_fallback(mut self, file_path: impl Into<PathBuf>) -> Self {
         self.file_fallback = Some(file_path.into());
         self
@@ -275,23 +267,6 @@ impl NominalDatasetStreamBuilder {
 
     pub fn with_options(mut self, opts: NominalStreamOpts) -> Self {
         self.opts = opts;
-        self
-    }
-
-    /// Runs `handler` when the stream is dropped, with the files the stream wrote instead of
-    /// delivering live. See [`CloseHandler`]. Replaces [`Self::upload_on_close`].
-    pub fn on_close(mut self, handler: impl CloseHandler + 'static) -> Self {
-        self.on_close = Some(OnClose::Handler(Arc::new(handler)));
-        self
-    }
-
-    /// When the stream is dropped, uploads the [`with_file_fallback`](Self::with_file_fallback)
-    /// file and ingests it into the stream's dataset, so requests that failed or timed out
-    /// still reach Nominal. Requires [`stream_to_core`](Self::stream_to_core) and
-    /// [`with_file_fallback`](Self::with_file_fallback). See [`UploadOnClose`]. Replaces
-    /// [`Self::on_close`].
-    pub fn upload_on_close(mut self, opts: UploadOnCloseOpts) -> Self {
-        self.on_close = Some(OnClose::Upload(opts));
         self
     }
 
@@ -341,19 +316,6 @@ impl NominalDatasetStreamBuilder {
             ));
         }
 
-        if matches!(self.on_close, Some(OnClose::Upload(_))) {
-            if self.stream_to_core.is_none() {
-                return Err(StreamBuildError::Invalid(
-                    "upload_on_close requires stream_to_core",
-                ));
-            }
-            if self.file_fallback.is_none() {
-                return Err(StreamBuildError::Invalid(
-                    "upload_on_close requires with_file_fallback",
-                ));
-            }
-        }
-
         if self.opts.max_points_per_record == 0 {
             return Err(StreamBuildError::Invalid(
                 "max_points_per_record must be greater than zero",
@@ -365,14 +327,13 @@ impl NominalDatasetStreamBuilder {
             ));
         }
 
-        let clients = self.clients()?;
-        let core_consumer = self.core_consumer(clients.as_ref());
+        let core_consumer = self.core_consumer()?;
         let fallback_consumer = self.fallback_consumer()?;
         let file_consumer = self.file_consumer()?;
-        let close_action = self.close_action(
-            clients,
-            fallback_consumer.as_ref().map(AvroFileConsumer::path),
-        );
+        let fallback_file = fallback_consumer
+            .as_ref()
+            .map(|consumer| consumer.path().to_path_buf());
+        let dataset_rid = self.dataset_rid();
 
         let stream = match (core_consumer, file_consumer, fallback_consumer) {
             (None, None, _) | (Some(_), Some(_), Some(_)) => {
@@ -391,17 +352,13 @@ impl NominalDatasetStreamBuilder {
                 self.into_stream(DualWriteRequestConsumer::new(core, file))
             }
         };
-
-        Ok(match close_action {
-            Some(close_action) => stream.with_close_action(close_action),
-            None => stream,
-        })
+        Ok(stream.with_targets(fallback_file, dataset_rid))
     }
 
-    fn clients(&self) -> Result<Option<NominalApiClients>, StreamBuildError> {
-        if self.stream_to_core.is_none() {
+    fn core_consumer(&self) -> Result<Option<NominalCoreConsumer<BearerToken>>, StreamBuildError> {
+        let Some((auth_provider, dataset, handle)) = &self.stream_to_core else {
             return Ok(None);
-        }
+        };
         let url = self.opts.base_api_url.as_str();
         let parsed = url
             .parse::<url::Url>()
@@ -409,50 +366,18 @@ impl NominalDatasetStreamBuilder {
                 url: url.to_string(),
                 source,
             })?;
-        NominalApiClients::try_from_url(parsed, &self.opts.user_agent)
-            .map(Some)
-            .map_err(|e| StreamBuildError::Client(describe_request_error(&e)))
-    }
-
-    fn core_consumer(
-        &self,
-        clients: Option<&NominalApiClients>,
-    ) -> Option<NominalCoreConsumer<BearerToken>> {
-        let (auth_provider, dataset, handle) = self.stream_to_core.as_ref()?;
-        Some(
+        let clients = NominalApiClients::try_from_url(parsed, &self.opts.user_agent)
+            .map_err(|e| StreamBuildError::Client(describe_request_error(&e)))?;
+        Ok(Some(
             NominalCoreConsumer::new(
-                clients?.clone(),
+                clients,
                 handle.clone(),
                 auth_provider.clone(),
                 dataset.clone(),
             )
             .with_track_metrics(self.opts.track_metrics)
             .with_additional_metric_channels(self.opts.additional_metric_channels.iter().cloned()),
-        )
-    }
-
-    fn close_action(
-        &self,
-        clients: Option<NominalApiClients>,
-        fallback_path: Option<&std::path::Path>,
-    ) -> Option<CloseAction> {
-        let handler: Arc<dyn CloseHandler> = match self.on_close.as_ref()? {
-            OnClose::Handler(handler) => handler.clone(),
-            OnClose::Upload(opts) => {
-                let (auth_provider, _, handle) = self.stream_to_core.as_ref()?;
-                Arc::new(UploadOnClose::new(
-                    clients?,
-                    handle.clone(),
-                    auth_provider.clone(),
-                    opts.clone(),
-                ))
-            }
-        };
-        let files = fallback_path
-            .map(|path| StreamFile::new(path, StreamFileKind::FailedRequests, self.dataset_rid()))
-            .into_iter()
-            .collect();
-        Some(CloseAction { files, handler })
+        ))
     }
 
     fn dataset_rid(&self) -> Option<ResourceIdentifier> {
@@ -503,7 +428,9 @@ pub struct NominalDatasetStream {
     primary_handle: thread::JoinHandle<()>,
     secondary_handle: thread::JoinHandle<()>,
     dispatcher_handles: Vec<thread::JoinHandle<()>>,
-    close_action: Option<CloseAction>,
+    fallback_file: Option<PathBuf>,
+    dataset_rid: Option<ResourceIdentifier>,
+    closed: bool,
     /// Records the total time spent processing batches on background threads.
     ///
     /// This field is only available when the `instrument` feature is enabled.
@@ -632,7 +559,9 @@ impl NominalDatasetStream {
             primary_handle,
             secondary_handle,
             dispatcher_handles,
-            close_action: None,
+            fallback_file: None,
+            dataset_rid: None,
+            closed: false,
             #[cfg(feature = "instrument")]
             batch_processor_ns,
             #[cfg(feature = "instrument")]
@@ -640,9 +569,56 @@ impl NominalDatasetStream {
         }
     }
 
-    pub(crate) fn with_close_action(mut self, close_action: CloseAction) -> Self {
-        self.close_action = Some(close_action);
+    pub(crate) fn with_targets(
+        mut self,
+        fallback_file: Option<PathBuf>,
+        dataset_rid: Option<ResourceIdentifier>,
+    ) -> Self {
+        self.fallback_file = fallback_file;
+        self.dataset_rid = dataset_rid;
         self
+    }
+
+    /// Delivers every buffered point, stops the stream, and reports what it left on local disk.
+    ///
+    /// Blocks until each buffered point has been delivered or written to the fallback file, and
+    /// until the request dispatchers have exited, so any file in the report is complete and
+    /// closed. It sends no requests beyond the ones that deliver buffered points.
+    ///
+    /// Dropping the stream drains it the same way, but returns nothing: it only logs a warning
+    /// when the fallback file holds data.
+    pub fn close(mut self) -> CloseReport {
+        self.drain();
+        // Dispatchers own the consumer; once they exit, its files are flushed and closed.
+        for dispatcher in self.dispatcher_handles.drain(..) {
+            if dispatcher.join().is_err() {
+                error!("request dispatcher panicked");
+            }
+        }
+        self.closed = true;
+        CloseReport {
+            fallback_file: self.fallback_file.take().filter(|path| holds_data(path)),
+            dataset_rid: self.dataset_rid.take(),
+        }
+    }
+
+    /// Stops accepting new batches and waits until every buffered point has been handled.
+    fn drain(&self) {
+        self.running.store(false, Ordering::Release);
+        // Wake sleeping workers to flush pending points and exit.
+        self.primary_handle.thread().unpark();
+        self.secondary_handle.thread().unpark();
+        loop {
+            let count = self.unflushed_points.load(Ordering::Acquire);
+            if count == 0 {
+                break;
+            }
+            debug!(
+                "waiting for all points to be flushed before dropping stream, {count} points remaining",
+            );
+            // todo: reduce this + give up after some maximum timeout is reached
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 
     pub fn double_writer(&self, channel_descriptor: ChannelDescriptor) -> NominalDoubleWriter<'_> {
@@ -1267,33 +1243,36 @@ fn batch_processor(
     debug!("batch processor thread exiting");
 }
 
+/// What a stream left on local disk when it closed. Returned by [`NominalDatasetStream::close`].
+///
+/// Marked `#[non_exhaustive]` so new fields can be added without a breaking change.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CloseReport {
+    /// The [`with_file_fallback`](NominalDatasetStreamBuilder::with_file_fallback) file, when
+    /// any request failed or timed out. That data is not in Nominal until the file is uploaded,
+    /// for example with [`FallbackUploader`](crate::upload::FallbackUploader).
+    pub fallback_file: Option<PathBuf>,
+    /// The dataset the stream was writing to, when it was streaming to Nominal.
+    pub dataset_rid: Option<ResourceIdentifier>,
+}
+
+fn holds_data(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+}
+
 impl Drop for NominalDatasetStream {
     fn drop(&mut self) {
-        debug!("starting drop for NominalDatasetStream");
-        self.running.store(false, Ordering::Release);
-        // Wake sleeping workers to flush pending points and exit.
-        self.primary_handle.thread().unpark();
-        self.secondary_handle.thread().unpark();
-        loop {
-            let count = self.unflushed_points.load(Ordering::Acquire);
-            if count == 0 {
-                break;
-            }
-            debug!(
-                "waiting for all points to be flushed before dropping stream, {count} points remaining",
-            );
-            // todo: reduce this + give up after some maximum timeout is reached
-            thread::sleep(Duration::from_millis(50));
+        if self.closed {
+            return;
         }
-
-        if let Some(close_action) = self.close_action.take() {
-            // Dispatchers own the consumer; once they exit, its files are flushed and closed.
-            for dispatcher in self.dispatcher_handles.drain(..) {
-                if dispatcher.join().is_err() {
-                    error!("request dispatcher panicked");
-                }
-            }
-            close_action.run();
+        debug!("starting drop for NominalDatasetStream");
+        self.drain();
+        if let Some(path) = self.fallback_file.as_ref().filter(|path| holds_data(path)) {
+            warn!(
+                "requests that failed or timed out were written to {}; that data is not in Nominal until the file is uploaded",
+                path.display()
+            );
         }
     }
 }
@@ -1352,3 +1331,6 @@ mod tests;
 
 #[cfg(test)]
 mod flow_control_tests;
+
+#[cfg(test)]
+mod close_tests;

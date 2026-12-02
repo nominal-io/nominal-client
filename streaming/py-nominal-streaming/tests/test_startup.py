@@ -57,6 +57,33 @@ class StartupTests(unittest.TestCase):
                 stream.close()
                 self.assertGreater(path.stat().st_size, 0)
 
+    def test_upload_on_close_requires_core_and_a_file_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "data.avro"
+            stream = PyNominalDatasetStream(None).to_file(path).with_upload_on_close()
+            with self.assertRaisesRegex(RuntimeError, r"with_upload_on_close requires"):
+                stream.open()
+
+    def test_upload_on_close_rejects_an_invalid_timeout(self):
+        stream = PyNominalDatasetStream(None)
+        for timeout in (-1.0, float("nan"), float("inf")):
+            with self.subTest(timeout=timeout), self.assertRaisesRegex(ValueError, "timeout_secs"):
+                stream.with_upload_on_close(timeout)
+
+    def test_close_without_failed_requests_uploads_nothing(self):
+        # Nothing listens on port 9, so any upload would fail and close() would raise.
+        with tempfile.TemporaryDirectory() as directory:
+            opts = PyNominalStreamOpts(base_api_url="http://127.0.0.1:9")
+            stream = (
+                PyNominalDatasetStream(opts)
+                .with_core_consumer("ri.catalog.main.dataset.00000000-0000-0000-0000-000000000000", "token")
+                .with_file_fallback(pathlib.Path(directory) / "fallback.avro")
+                .with_upload_on_close(timeout_secs=1.0)
+            )
+            stream.open()
+            stream.close()
+            self.assertEqual(list(pathlib.Path(directory).iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()
