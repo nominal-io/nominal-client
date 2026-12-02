@@ -21,6 +21,7 @@ import grpc
 import pytest
 import requests
 from conjure_python_client import ServiceConfiguration, SslConfiguration
+from google.api import http_pb2  # type: ignore[import-untyped]
 from requests.adapters import BaseAdapter
 
 from nominal.core._utils.grpc_tools import translate_grpc_errors
@@ -141,13 +142,62 @@ def test_empty_repeated_named_body_sends_json_array() -> None:
     assert json.loads(session.request.call_args.kwargs["data"]) == []
 
 
-def test_message_field_bound_to_query_raises_instead_of_being_dropped() -> None:
-    """A message field on a body-less route fails the call, since the gateway would ignore it."""
+def test_nested_query_field_is_sent_by_its_field_path() -> None:
+    """A message field on a body-less route is sent as query parameters named by field path."""
     session = MagicMock(spec=requests.Session, request=MagicMock(return_value=_response()))
     stub = files_pb2_grpc.FilesServiceStub(_channel(session))
-    request = files_pb2.ListFilesRequest(drive_rid="ri.drive.1", parent_path=file_store_pb2.LogicalPath(path="/logs"))
+    stub.ListFiles(
+        files_pb2.ListFilesRequest(drive_rid="ri.drive.1", parent_path=file_store_pb2.LogicalPath(path="/logs"))
+    )
+    assert session.request.call_args.kwargs["params"] == [("parentPath.path", "/logs")]
+
+
+def test_message_with_no_fields_set_cannot_travel_in_the_query() -> None:
+    """A set but empty message has no query parameter to carry its presence, so the call is refused."""
+    session = MagicMock(spec=requests.Session, request=MagicMock(return_value=_response()))
+    stub = files_pb2_grpc.FilesServiceStub(_channel(session))
     with pytest.raises(TranscodeError, match="parentPath"):
-        stub.ListFiles(request)
+        stub.ListFiles(files_pb2.ListFilesRequest(drive_rid="ri.drive.1", parent_path=file_store_pb2.LogicalPath()))
+    session.request.assert_not_called()
+
+
+def test_named_body_route_refuses_fields_outside_its_path_and_body() -> None:
+    """A route with a named body takes no query parameters, so any other set field fails the call."""
+    session = MagicMock(spec=requests.Session, request=MagicMock(return_value=_response()))
+    stub = registry_pb2_grpc.RegistryServiceStub(_channel(session))
+    # No bound RPC has this shape today, so give one a named-body route.
+    stub.GetImage._rules = [http_pb2.HttpRule(put="/registry/v2/images", body="rid")]
+    with pytest.raises(TranscodeError, match="workspaceRid"):
+        stub.GetImage(registry_pb2.GetImageRequest(rid="ri.image.1", workspace_rid="ri.ws.1"))
+    session.request.assert_not_called()
+
+
+def _virtual_download_request() -> files_pb2.GetDownloadUrlRequest:
+    """A download request naming a revision by reference, which has no RID for the primary route's path."""
+    request = files_pb2.GetDownloadUrlRequest()
+    request.source_ref.virtual.s3.path = "a.csv"
+    return request
+
+
+def test_additional_binding_carries_a_request_the_primary_route_cannot() -> None:
+    """A request the primary route cannot address is sent to the method's next route that can carry it."""
+    session = MagicMock(spec=requests.Session, request=MagicMock(return_value=_response()))
+    stub = files_pb2_grpc.FilesServiceStub(_channel(session))
+    # The installed protos predate this route.
+    stub.GetDownloadUrl._rules.append(http_pb2.HttpRule(post="/file-store/v1/file-revisions/download-url", body="*"))
+
+    stub.GetDownloadUrl(_virtual_download_request())
+
+    assert session.request.call_args.args == ("POST", f"{_BASE_URL}/file-store/v1/file-revisions/download-url")
+    assert json.loads(session.request.call_args.kwargs["data"]) == {"sourceRef": {"virtual": {"s3": {"path": "a.csv"}}}}
+
+
+def test_request_no_route_can_carry_reports_the_primary_routes_refusal() -> None:
+    """When no route can carry a request, the error names what the primary route was missing."""
+    session = MagicMock(spec=requests.Session, request=MagicMock(return_value=_response()))
+    stub = files_pb2_grpc.FilesServiceStub(_channel(session))
+    with pytest.raises(TranscodeError, match="'file_revision_rid' is unset"):
+        stub.GetDownloadUrl(_virtual_download_request())
     session.request.assert_not_called()
 
 
