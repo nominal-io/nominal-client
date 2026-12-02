@@ -309,8 +309,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
         # Fall back to the ingest job and require exactly one produced video file.
         if response.ingest_job_rid is None:
             raise NominalIngestError("video ingest returned neither a dataset-file id nor an ingest job to track")
-        job_conjure = self._clients.ingest_jobs.get_ingest_job(self._clients.auth_header, response.ingest_job_rid)
-        job = IngestionJob._from_conjure(self._clients, job_conjure)
+        job = IngestionJob._get(self._clients, response.ingest_job_rid)
         video_files = [f for f in job.dataset_files() if isinstance(f, VideoDatasetFile)]
         if len(video_files) != 1:
             raise NominalIngestError(
@@ -1297,8 +1296,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
         # handle (not a single dataset file). Return the job; callers pull outputs via `IngestionJob`.
         if resp.ingest_job_rid is None:
             raise NominalIngestError("Containerized ingest did not return an ingest job to track.")
-        job = self._clients.ingest_jobs.get_ingest_job(self._clients.auth_header, resp.ingest_job_rid)
-        return IngestionJob._from_conjure(self._clients, job)
+        return IngestionJob._get(self._clients, resp.ingest_job_rid)
 
     def archive(self) -> None:
         """Archive this dataset.

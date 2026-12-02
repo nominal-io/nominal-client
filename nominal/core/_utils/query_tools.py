@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING, Iterable, Mapping, Sequence
 
 from nominal_api import (
     api,
-    ingest_api,
     scout_catalog,
     scout_checks_api,
     scout_notebook_api,
@@ -23,6 +22,7 @@ from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.authentication.users.v1 import users_pb2
 from nominal.protos.authorization.markings.v1 import markings_pb2
 from nominal.protos.event.v2 import event_pb2
+from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2
 from nominal.protos.registry.v2 import registry_pb2
 from nominal.protos.run.v1 import run_service_pb2
 from nominal.protos.secrets.v1 import secrets_pb2
@@ -294,40 +294,37 @@ def create_search_ingest_jobs_query(
     start_time_after: str | datetime | IntegralNanosecondsUTC | None = None,
     start_time_before: str | datetime | IntegralNanosecondsUTC | None = None,
     workspace_rid: str | None = None,
-) -> ingest_api.IngestJobSearchFilter:
-    queries: list[ingest_api.IngestJobSearchFilter] = []
+) -> ingest_jobs_pb2.IngestJobFilter | None:
+    filters: list[ingest_jobs_pb2.IngestJobFilter] = []
     if datasets:
-        queries.append(
-            ingest_api.IngestJobSearchFilter(dataset_rids=[rid_from_instance_or_string(d) for d in datasets])
+        dataset_rids = ingest_jobs_pb2.IngestJobDatasetRidsFilter(
+            dataset_rids=map(rid_from_instance_or_string, datasets)
         )
+        filters.append(ingest_jobs_pb2.IngestJobFilter(dataset_rids=dataset_rids))
     if created_by:
-        queries.append(
-            ingest_api.IngestJobSearchFilter(
-                created_by_rids=[rid_from_instance_or_string(actor) for actor in created_by]
-            )
-        )
+        creators = ingest_jobs_pb2.IngestJobCreatorRidsFilter(user_rids=map(rid_from_instance_or_string, created_by))
+        filters.append(ingest_jobs_pb2.IngestJobFilter(created_by=creators))
     if statuses:
-        queries.append(ingest_api.IngestJobSearchFilter(statuses=[status._to_conjure() for status in statuses]))
-    if search_text is not None:
-        queries.append(ingest_api.IngestJobSearchFilter(search_text=search_text))
+        status_filter = ingest_jobs_pb2.IngestJobStatusFilter(statuses=[status._to_proto() for status in statuses])
+        filters.append(ingest_jobs_pb2.IngestJobFilter(statuses=status_filter))
+    if search_text:
+        filters.append(ingest_jobs_pb2.IngestJobFilter(origin_path_contains=search_text))
     if start_time_after is not None or start_time_before is not None:
-        queries.append(
-            ingest_api.IngestJobSearchFilter(
-                start_time_range=ingest_api.IngestJobStartTimeRange(
-                    start_time_after=(
-                        None if start_time_after is None else _SecondsNanos.from_flexible(start_time_after).to_iso8601()
-                    ),
-                    start_time_before=(
-                        None
-                        if start_time_before is None
-                        else _SecondsNanos.from_flexible(start_time_before).to_iso8601()
-                    ),
-                )
-            )
-        )
+        bounds = ingest_jobs_pb2.IngestJobCreateTimeRange()
+        if start_time_after is not None:
+            bounds.at_or_after.FromNanoseconds(_SecondsNanos.from_flexible(start_time_after).to_nanoseconds())
+        if start_time_before is not None:
+            bounds.before.FromNanoseconds(_SecondsNanos.from_flexible(start_time_before).to_nanoseconds())
+        filters.append(ingest_jobs_pb2.IngestJobFilter(create_time_range=bounds))
     if workspace_rid is not None:
-        queries.append(ingest_api.IngestJobSearchFilter(workspace=workspace_rid))
-    return ingest_api.IngestJobSearchFilter(and_=queries)
+        filters.append(ingest_jobs_pb2.IngestJobFilter(workspace_rid=workspace_rid))
+    if not filters:
+        return None
+    if len(filters) == 1:
+        return filters[0]
+    return ingest_jobs_pb2.IngestJobFilter(
+        **{"and": ingest_jobs_pb2.IngestJobFilterList(filters=filters)}  # type: ignore[arg-type]
+    )
 
 
 def create_search_checklists_query(
