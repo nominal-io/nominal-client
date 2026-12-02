@@ -8,6 +8,7 @@ from nominal.core._stream.batch_processor import process_log_batch
 from nominal.core._stream.write_stream import BatchItem
 from nominal.core.dataset import Dataset
 from nominal.core.log import LogPoint
+from nominal.core.retention import KeepForever
 from nominal.exceptions import NominalPermissionDeniedError
 from nominal.protos.channel_writer.v1 import nominal_channel_writer_pb2 as writer_pb
 
@@ -23,6 +24,7 @@ def dataset():
         properties={},
         labels=[],
         is_archived=False,
+        retention_policy=KeepForever(),
         _clients=MagicMock(),
     )
 
