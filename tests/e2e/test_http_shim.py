@@ -7,11 +7,24 @@ Requires an instance whose transcoding routes are deployed; run opt-in like the 
 
 from __future__ import annotations
 
+import dataclasses
+import re
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+
+import grpc
 import pytest
+from google.protobuf import message_factory
+from google.protobuf.message import Message
 
 from nominal.core import NominalClient
 from nominal.experimental import as_user
-from nominal.experimental.grpc_hacks import with_http_shim
+from nominal.experimental.grpc_hacks import TranscodeError, _is_grpc_stub, with_http_shim
+from nominal.experimental.grpc_hacks._transcode import _PATH_SEGMENT, _HttpRpc
+
+# RPCs that only read, by name; every GET route is included as well.
+_READ_RPC = re.compile(r"^(Get|List|Search|BatchGet|Count)(?!OrCreate)")
+_MISSING_RID = "ri.test.main.resource.00000000-0000-0000-0000-000000000000"
 
 
 @pytest.fixture(scope="session")
@@ -40,3 +53,48 @@ def test_impersonation_composes_with_shim(client: NominalClient) -> None:
     me = client.get_user()
     impersonated = with_http_shim(as_user(client, me.rid))
     assert impersonated.get_workspace().rid == client.get_workspace().rid
+
+
+def _request_naming_a_missing_resource(call: _HttpRpc) -> Message:
+    """An otherwise empty request with each path field set, so the route resolves to a resource that is absent."""
+    request = message_factory.GetMessageClass(call._method_desc.input_type)()
+    for match in _PATH_SEGMENT.finditer(call._path_template):
+        *parents, leaf = match.group(1).split(".")
+        holder = request
+        for parent in parents:
+            holder = getattr(holder, parent)
+        is_text = holder.DESCRIPTOR.fields_by_name[leaf].type == holder.DESCRIPTOR.fields_by_name[leaf].TYPE_STRING
+        setattr(holder, leaf, _MISSING_RID if is_text else 1)
+    return request
+
+
+def _outcome(call: Callable[[Message], Message], request: Message) -> str:
+    try:
+        call(request)
+    except grpc.RpcError as e:
+        return str(e.code().name)
+    except TranscodeError:
+        return "not sent over HTTP"
+    return "OK"
+
+
+def test_read_rpcs_answer_alike_over_grpc_and_http(client: NominalClient, http_client: NominalClient) -> None:
+    """Every read RPC succeeds or fails with the same status over the shim as over gRPC, given the same request."""
+    cases = []
+    for field in dataclasses.fields(http_client._clients):
+        stub = getattr(http_client._clients, field.name)
+        if not _is_grpc_stub(stub):
+            continue
+        for rpc, call in vars(stub).items():
+            if isinstance(call, _HttpRpc) and (call._verb == "get" or _READ_RPC.match(rpc)):
+                grpc_call = getattr(getattr(client._clients, field.name), rpc)
+                cases.append((f"{field.name}.{rpc}", grpc_call, call, _request_naming_a_missing_resource(call)))
+
+    def compare(case: tuple[str, Callable[[Message], Message], _HttpRpc, Message]) -> tuple[str, str, str]:
+        name, grpc_call, http_call, request = case
+        return name, _outcome(grpc_call, request), _outcome(http_call, request)
+
+    with ThreadPoolExecutor(8) as pool:
+        outcomes = list(pool.map(compare, cases))
+
+    assert [outcome for outcome in outcomes if outcome[1] != outcome[2]] == []

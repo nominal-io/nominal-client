@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import threading
+import time
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -376,14 +377,16 @@ def _recorded_channel(
 
 
 def test_server_streaming_rpc_yields_the_raw_response_bytes() -> None:
-    """A response stream the gateway writes as raw bytes is yielded as messages whose payloads join to it."""
-    payload = bytes(range(256)) * 8
-    adapter = _RecordingAdapter(headers={"content-type": "application/octet-stream"}, body=payload)
+    """A raw-byte response stream is yielded as messages whose payloads join to it, the first with the query id."""
+    payload = bytes(range(256)) * 8192  # two chunks
+    headers = {"content-type": "application/octet-stream", "x-nominal-query-id": "q-1"}
+    adapter = _RecordingAdapter(headers=headers, body=payload)
     stub = sql_pb2_grpc.SqlServiceStub(_recorded_channel(adapter))
 
     responses = list(stub.Query(sql_pb2.SqlServiceQueryRequest(query="SELECT 1")))
 
     assert b"".join(response.payload for response in responses) == payload
+    assert [response.query_id for response in responses[:2]] == ["q-1", ""]
     assert adapter.requests[0].method == "POST"
     assert adapter.requests[0].url == f"{_BASE_URL}/sql/v1/query"
 
@@ -455,6 +458,7 @@ def test_redirect_fails_the_call_instead_of_being_followed() -> None:
 
 class _ThrottlingGateway(HTTPServer):
     request_count = 0
+    seconds_before_answering = 0.0
 
 
 class _ThrottlingHandler(BaseHTTPRequestHandler):
@@ -464,6 +468,7 @@ class _ThrottlingHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         self.server.request_count += 1
+        time.sleep(self.server.seconds_before_answering)
         body = b'{"parameters": {}}'
         self.send_response(429)
         self.send_header("Content-Type", "application/json")
@@ -500,6 +505,23 @@ def test_exhausted_retries_surface_the_last_status(throttling_gateway: _Throttli
         stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
     assert exc_info.value.code() is grpc.StatusCode.RESOURCE_EXHAUSTED
     assert throttling_gateway.request_count == 2
+
+
+def test_read_timeout_is_not_retried(throttling_gateway: _ThrottlingGateway) -> None:
+    """A call whose read times out fails with DEADLINE_EXCEEDED after one attempt, as on the gRPC channel."""
+    throttling_gateway.seconds_before_answering = 0.5
+    url = f"http://127.0.0.1:{throttling_gateway.server_port}"
+    channel = HttpTranscodeChannel(
+        api_base_url=url,
+        service_config=ServiceConfiguration(uris=[url], max_num_retries=2, backoff_slot_size=1, read_timeout=0.1),
+        user_agent="test",
+        auth_header="Bearer test",
+    )
+    stub = workspaces_pb2_grpc.WorkspaceServiceStub(channel)
+    with pytest.raises(grpc.RpcError) as exc_info:
+        stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
+    assert exc_info.value.code() is grpc.StatusCode.DEADLINE_EXCEEDED
+    assert throttling_gateway.request_count == 1
 
 
 def test_trust_store_wins_over_ca_bundle_environment(monkeypatch: pytest.MonkeyPatch) -> None:
