@@ -1,6 +1,6 @@
 from nominal.core._checklist_types import Priority
 from nominal.core._display import DisplayOptions, get_display_options, set_display_options
-from nominal.core._event_types import EventType, SearchEventOriginType
+from nominal.core._event_types import DispositionState, EventType, SearchEventOriginType
 from nominal.core._stream.write_stream import DataStream, LogStream, WriteStream
 from nominal.core._utils.api_tools import LinkDict
 from nominal.core._utils.api_types import NominalProperties
@@ -111,6 +111,7 @@ __all__ = [
     "Dataset",
     "DatasetFile",
     "DisplayOptions",
+    "DispositionState",
     "DataStream",
     "Event",
     "EventDisposition",
