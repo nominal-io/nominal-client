@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::anyhow;
 use anyhow::Result;
+use nominal_streaming::close::UploadOnCloseOpts;
 use nominal_streaming::prelude::*;
 use nominal_streaming::stream::NominalDatasetStreamBuilder;
 
@@ -32,6 +33,7 @@ pub struct LazyDatasetStreamBuilder {
     pub log_level: Option<String>,
     pub opts: Option<PyNominalStreamOpts>,
     pub targets: StreamTargets,
+    pub upload_on_close: Option<UploadOnCloseOpts>,
 }
 
 impl LazyDatasetStreamBuilder {
@@ -56,6 +58,10 @@ impl LazyDatasetStreamBuilder {
 
         if let Some(file_fallback) = &self.targets.file_fallback {
             builder = builder.with_file_fallback(file_fallback);
+        }
+
+        if let Some(upload_on_close) = &self.upload_on_close {
+            builder = builder.upload_on_close(upload_on_close.clone());
         }
 
         if let Some(log_level) = &self.log_level {

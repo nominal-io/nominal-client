@@ -164,6 +164,24 @@ If there are metrics provided by upstream users of this library - such as the Py
 be excluded from the metrics above (where possible - e.g for metric-only requests and when fetching newest/oldest data timestamps). All metrics - including the
 ones added by this library - are appended into the existing requests the library makes, so overhead is minimal.
 
+### Uploading the fallback file on close
+
+With `upload_on_close`, requests that failed or timed out still reach the dataset: when the stream is dropped, the
+fallback file is uploaded to Nominal and ingested into the stream's dataset. If the upload fails or exceeds its
+timeout, the file stays on disk and the failure is logged.
+
+```rust,ignore
+use nominal_streaming::close::UploadOnCloseOpts;
+
+let stream = NominalDatasetStreamBuilder::new()
+    .stream_to_core(token, dataset_rid, handle)
+    .with_file_fallback("fallback.avro")
+    .upload_on_close(UploadOnCloseOpts::default().with_delete_after_ingest(true))
+    .build();
+```
+
+To handle those files some other way, implement [`CloseHandler`](close::CloseHandler) and pass it to `on_close`.
+
 ### Logging errors
 
 Most of the time, when things go wrong, we want some form of reporting. You can enable debug logging on the StreamBuilder by using `.enable_logging()`:
@@ -180,6 +198,7 @@ let stream = NominalDatasetStreamBuilder::new()
 
 pub mod ai_agent;
 pub mod client;
+pub mod close;
 pub mod consumer;
 pub mod listener;
 pub mod log;
