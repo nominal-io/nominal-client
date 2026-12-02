@@ -57,6 +57,7 @@ from urllib3.connectionpool import ConnectionPool
 from urllib3.exceptions import ReadTimeoutError
 from urllib3.util.retry import Retry
 
+from nominal.core._utils.ai_agent import AI_AGENT_HEADER, ai_agent_header_value
 from nominal.core._utils.networking import (
     SERVICE_SESSION_POOL_SIZE,
     HeaderProvider,
@@ -256,6 +257,8 @@ def _build_session(header_provider: HeaderProvider | None, max_retries: Retry | 
     routes are not guaranteed to decode gzipped request bodies.)
     """
     session = HeaderProviderSession(header_provider)
+    # A session default, as on the conjure sessions, so a header provider's value for it wins.
+    session.headers[AI_AGENT_HEADER] = ai_agent_header_value()
     # With no auth handler, requests replaces the bearer token with a matching .netrc entry.
     session.auth = lambda request: request
     adapter = SslBypassRequestsAdapter(max_retries=max_retries, pool_maxsize=SERVICE_SESSION_POOL_SIZE)
