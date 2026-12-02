@@ -358,9 +358,7 @@ class PyNominalDatasetStream:
             The updated instance for fluent chaining.
         """
 
-    def with_upload_on_close(
-        self, delete_after_ingest: bool = False, timeout_secs: float = 300.0
-    ) -> Self:
+    def with_upload_on_close(self, delete_after_ingest: bool = False, timeout_secs: float = 300.0) -> Self:
         """Upload the fallback file and ingest it into the dataset when the stream closes.
 
         Configure before `open()`, alongside `with_core_consumer` and
