@@ -261,12 +261,14 @@ class NominalRequestsAdapter(SslBypassRequestsAdapter):
         return super().send(request, stream=stream, timeout=timeout, verify=verify, cert=cert, proxies=proxies)
 
 
-def create_retry_policy(service_config: ServiceConfiguration) -> RetryWithJitter:
+def create_retry_policy(
+    service_config: ServiceConfiguration, *, retry_class: type[RetryWithJitter] = RetryWithJitter
+) -> RetryWithJitter:
     """Build the SDK's HTTP retry policy, matching java remoting.
 
     See https://github.com/palantir/http-remoting/tree/3.12.0#quality-of-service-retry-failover-throttling
     """
-    return RetryWithJitter(
+    return retry_class(
         total=service_config.max_num_retries,
         connect=service_config.max_num_retries,  # Allow connection error retries
         read=service_config.max_num_retries,  # Allow read error retries (e.g., RemoteDisconnected)
