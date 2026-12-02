@@ -26,6 +26,10 @@ df = datasource_to_dataframe(dataset, channel_exact_match=["temperature"], start
 ```
 
 Leave out the filters to read every channel. `start` and `end` also take datetimes and epoch nanoseconds.
+The SDK splits pandas and Polars export requests at 10,000 channels. Each gRPC export request gets one hour,
+or the configured read timeout if longer, for the entire transfer. On a legacy HTTP export the read timeout
+applies between reads. Both batch exporters log and skip failed batches.
+When a complete export is required, check that the result contains every requested channel and time range.
 For charts of long recordings, read fewer points with [Decimate data](/guides/datasets/decimating-data.md).
 
 ## Export in batches
@@ -59,7 +63,6 @@ For data on the run's asset, get the dataset with {py:meth}`~nominal.core.Asset.
 Some behavior to check before you rely on an export:
 
 - The handler is experimental. It exports `DOUBLE`, `INT` and `STRING` channels, and skips other types with a warning.
-- A batch that fails to download is logged and skipped, so check the logs and the row coverage.
 - Output timestamps are `Float64`, which can't tell apart every nanosecond at current epoch values.
 - Batches outer-join channels on timestamp by default, so missing values are nulls. Pass `join_batches=False` for one frame per channel group.
 

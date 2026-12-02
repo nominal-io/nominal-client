@@ -6,7 +6,7 @@ import functools
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import BinaryIO, Iterable, Iterator, Mapping, Protocol, Self, Sequence, assert_never, cast, overload
+from typing import Iterable, Iterator, Mapping, Protocol, Self, Sequence, assert_never, overload
 
 from google.protobuf.field_mask_pb2 import FieldMask
 from nominal_api import (
@@ -44,6 +44,7 @@ from nominal.protos.compute.v1 import (
     expressions_pb2,
     source_selection_pb2,
 )
+from nominal.protos.dataexports.v1 import data_exports_pb2_grpc
 from nominal.protos.seriesmetadata.v1 import series_metadata_pb2
 from nominal.protos.types.series import series_pb2
 from nominal.protos.types.time import time_pb2
@@ -52,10 +53,7 @@ from nominal.ts import (
     _MIN_TIMESTAMP,
     IntegralNanosecondsUTC,
     _InferrableTimestampType,
-    _LiteralTimeUnit,
     _SecondsNanos,
-    _to_export_timestamp_format,
-    _to_export_timestamp_type,
 )
 
 logger = logging.getLogger(__name__)
@@ -173,6 +171,8 @@ class Channel(RefreshableGrpcMixin[channel_metadata_pb2.ChannelMetadata]):
         def datasource(self) -> scout_datasource.DataSourceService: ...
         @property
         def dataexport(self) -> scout_dataexport_api.DataExportService: ...
+        @property
+        def grpc_dataexport(self) -> data_exports_pb2_grpc.DataExportServiceStub: ...
         @property
         def compute(self) -> compute_pb2_grpc.ComputeServiceStub: ...
         @property
@@ -570,61 +570,6 @@ class Channel(RefreshableGrpcMixin[channel_metadata_pb2.ChannelMetadata]):
         )
         with translate_grpc_errors():
             return self._clients.compute.Compute(request).result
-
-    def _get_series_values_csv(
-        self,
-        start: api.Timestamp,
-        end: api.Timestamp,
-        relative_to: datetime | IntegralNanosecondsUTC | None = None,
-        relative_resolution: _LiteralTimeUnit = "nanoseconds",
-        *,
-        enable_gzip: bool = True,
-        tags: Mapping[str, str] | None = None,
-    ) -> BinaryIO:
-        """Get the channel data as a CSV file-like object.
-
-        Args:
-            start: Start timestamp
-            end: End timestamp
-            relative_to: If provided, timestamps are returned relative to the given timestamp
-            relative_resolution: If timestamps are returned in relative time, the resolution to use.
-            enable_gzip: If true, use gzip when exporting data from Nominal. This will almost always make export
-                faster and use less bandwidth.
-            tags: Tags to filter the series by
-
-        Returns:
-            A binary file-like object containing the CSV data
-        """
-        request = scout_dataexport_api.ExportDataRequest(
-            channels=scout_dataexport_api.ExportChannels(
-                time_domain=scout_dataexport_api.ExportTimeDomainChannels(
-                    channels=[self._to_time_domain_channel(tags=tags)],
-                    merge_timestamp_strategy=scout_dataexport_api.MergeTimestampStrategy(
-                        # only one series will be returned, so no need to merge
-                        none=scout_dataexport_api.NoneStrategy(),
-                    ),
-                    output_timestamp_format=_to_export_timestamp_format(
-                        _to_export_timestamp_type(relative_to, relative_resolution)
-                    ),
-                )
-            ),
-            start_time=start,
-            end_time=end,
-            context=scout_compute_api.Context(
-                dataset_references={},
-                variables={},
-                function_variables={},
-            ),
-            format=scout_dataexport_api.ExportFormat(csv=scout_dataexport_api.Csv()),
-            resolution=scout_dataexport_api.ResolutionOption(
-                undecimated=scout_dataexport_api.UndecimatedResolution(),
-            ),
-            compression=scout_dataexport_api.CompressionFormat.GZIP if enable_gzip else None,
-        )
-        response = self._clients.dataexport.export_channel_data(self._clients.auth_header, request)
-        # note: the response is the same as the requests.Response.raw field, with stream=True on the request;
-        # this acts like a file-like object in binary-mode.
-        return cast(BinaryIO, response)
 
 
 def _create_series_from_channel(

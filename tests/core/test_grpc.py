@@ -187,6 +187,14 @@ def _patch_channel(monkeypatch) -> tuple[MagicMock, MagicMock, MagicMock]:
     return secure_channel, intercept_channel, ssl_channel_credentials
 
 
+@pytest.mark.parametrize(("configured", "expected"), [(300.0, 3600.0), (7200.0, 7200.0)])
+def test_export_deadline_honors_longer_configurations(configured: float, expected: float) -> None:
+    continuation = MagicMock()
+    details = _details()._replace(method="/nominal.dataexports.v1.DataExportService/StreamExport")
+    _DefaultDeadlineInterceptor(configured).intercept_unary_stream(continuation, details, object())
+    assert continuation.call_args.args[0].timeout == expected
+
+
 def test_create_grpc_channel_wires_credentials_options_and_interceptors(monkeypatch) -> None:
     """create_grpc_channel builds a gzip secure channel with union-bundle TLS and retry, plus interceptors."""
     secure_channel, intercept_channel, ssl_channel_credentials = _patch_channel(monkeypatch)
