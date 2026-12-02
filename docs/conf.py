@@ -25,7 +25,6 @@ copyright = "Nominal, Inc."
 
 extensions = [
     "myst_nb",
-    "sphinx_codeautolink",
     "sphinx.ext.autodoc",
     "sphinx.ext.autosummary",
     "sphinx.ext.napoleon",
@@ -36,9 +35,9 @@ extensions = [
     "sphinxext.rediraffe",
     "examples",
     "video",
-    "docstring_fences",
     "reference_presentation",
     "nominal_sphinx_theme",
+    "nominal_sphinx_theme.docstring_fences",
 ]
 
 templates_path = [str(HERE / "_templates")]
@@ -55,7 +54,7 @@ autosummary_context = {
 # Curate topic ownership by module; names still come from nominal.core.__all__.
 core_topic_modules = {
     "client": ("client", "workspace", "user", "_utils.networking", "_display"),
-    "assets-and-runs": ("asset", "run", "attachment", "comment"),
+    "assets-and-runs": ("asset", "asset_type", "run", "attachment", "comment"),
     "datasets-and-files": ("dataset", "dataset_file", "video_dataset_file", "filetype", "ingestion_job", "retention"),
     "channels-and-units": ("channel", "unit"),
     "streaming": ("_stream.write_stream", "log"),
@@ -132,8 +131,6 @@ codeautolink_inventory_map = {
     for member in dir(getattr(nominal.core, name))
     if not member.startswith("_")
 }
-# A page's code blocks run in sequence, so names from earlier blocks resolve in later ones.
-codeautolink_concat_default = True
 # Partials are included by guide pages rather than built as standalone pages.
 exclude_patterns = ["guides/_snippets", "ref/_summaries"]
 

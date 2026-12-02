@@ -14,6 +14,7 @@ A CLI to copy resources from one Nominal tenant to another.
 6. Video cloning
 7. Checklist cloning
 8. Run cloning
+9. Dataset retention policies, retention exemptions, and run locks (opt-in; see [Retention](#retention))
 
 ## One-time setup
 
@@ -50,6 +51,10 @@ nom migrate prep \
 
 Pass `--add-label` once for each label to be added, for example `--add-label migrated --add-label batch-1`.
 The labels are written to `add_labels` in the generated config.
+
+Pass `--include-dataset-files` to count the ingested files on every in-scope dataset (datasets reached
+through an asset plus standalone datasets) and set `include_dataset_files: true` in the generated config.
+This lists files once per dataset, so prep takes longer on tenants with many datasets.
 
 The generated config lists every non-archived dataset that has no data scope on a non-archived asset
 under `standalone_dataset_rids`, so those datasets migrate too. This includes datasets whose only asset
@@ -120,6 +125,7 @@ migration:
   preserve_dataset_uuid: true    # true to keep dataset UUIDs identical across tenants
   add_labels:                    # optional: added to every resource the migration creates
     - migrated
+  include_retention: false       # optional: true to copy dataset retention and run locks (needs destination org admin)
   source_asset_rids:
     - asset_rid: ri.scout.main.asset.<uuid>
   standalone_workbook_template_rids:
@@ -169,6 +175,23 @@ For timestamp-based video uploads, supported video extensions (`.avi`, `.m2ts`, 
 select the matching upload MIME type (for example, `.mkv` uses `video/x-matroska`). Names with no extension
 or an unrecognized extension retain the existing MP4 type default; an existing extension is still preserved exactly. This selects
 upload metadata from the name and does not inspect or convert the video's contents.
+
+## Retention
+
+Set `include_retention: true` to copy retention settings after every asset has migrated. It is off by default.
+
+The migration copies:
+- Retention exemptions on each migrated dataset.
+- Locks on each migrated run that is locked at the source. Locking a run creates its dataset exemptions at the destination, so exemptions the source created by locking a run are not copied separately.
+- Retention policies that expire data. A dataset with no policy keeps its data forever, so there is nothing to copy for it.
+
+It applies exemptions and run locks before any expiry policy. A dataset whose exemptions or run locks could not all be copied gets no expiry until a rerun copies them, so data the source protected is never exposed to deletion at the destination. A rerun also clears an expiry copied earlier if the source has since gone back to keeping data forever.
+
+Requirements:
+- The destination profile's user must be an organization admin. Retention changes ignore `impersonation` and use the destination profile directly.
+- Dataset retention must be enabled for the destination organization.
+
+If the destination rejects a change for either reason, the migration stops with a message naming it. Other failures are recorded in the end-of-run skip summary, and a rerun repeats them. A locked run with no end time is recorded there too, because it cannot be locked.
 
 ## Resumable Migrations
 

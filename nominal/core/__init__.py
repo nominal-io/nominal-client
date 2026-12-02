@@ -7,6 +7,12 @@ from nominal.core._utils.api_types import NominalProperties
 from nominal.core._utils.networking import HeaderProvider
 from nominal.core._utils.query_tools import ArchiveStatusFilter
 from nominal.core.asset import Asset
+from nominal.core.asset_type import (
+    AssetType,
+    AssetTypeProperty,
+    AssetTypePropertyValueType,
+    SeriesType,
+)
 from nominal.core.attachment import Attachment
 from nominal.core.bounds import Bounds
 from nominal.core.channel import (
@@ -84,6 +90,9 @@ __all__ = [
     "ArchiveStatusFilter",
     "as_files_ingested",
     "Asset",
+    "AssetType",
+    "AssetTypeProperty",
+    "AssetTypePropertyValueType",
     "Attachment",
     "Bounds",
     "BatchAddChannelsResult",
@@ -139,6 +148,7 @@ __all__ = [
     "SearchEventOriginType",
     "Secret",
     "SecureWebhookIntegrationDetails",
+    "SeriesType",
     "set_display_options",
     "SlackInstanceType",
     "SlackWebhookIntegrationDetails",

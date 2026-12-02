@@ -107,8 +107,10 @@ Avro streams <guides/datasets/avro-streams>
 
 Runs <guides/runs>
 Assets <guides/assets>
+Asset types <guides/assets/asset-types>
 Workbooks <guides/workbooks>
 Events <guides/events>
+Analyst skills <guides/skills>
 ```
 
 ```{toctree}
@@ -137,6 +139,13 @@ MCAP video ingest <guides/video/mcap-video-ingest>
 Live video streaming <guides/video/live-video-streaming>
 Chart animations <guides/video/chart-animations>
 Object identification <guides/video/object-identification>
+```
+
+```{toctree}
+:hidden:
+:caption: Drives
+
+Overview <guides/drives/overview>
 ```
 
 ```{toctree}
@@ -183,10 +192,12 @@ nom CLI <ref/cli>
 :caption: Experiments
 :maxdepth: 1
 
+ref/experimental/analyst
 ref/experimental/compute
 ref/experimental/compute-as-code
 ref/experimental/derived_datasets
 ref/experimental/extractors
+ref/experimental/drives
 ref/experimental/ingest
 ref/experimental/migration
 ref/experimental/spatial

@@ -8,7 +8,7 @@ The channel is configured to track the conjure HTTP transport as closely as gRPC
 
 - HTTP URLs allow plaintext gRPC only for literal loopback IP addresses; HTTPS URLs select TLS.
 - For TLS, roots combine the configured trust store and the OS trust store (`_grpc_root_certificates`).
-- Retry mirrors conjure's `RetryWithJitter` (`_service_config_json`).
+- Retry mirrors conjure's `RetryWithJitter`, with explicit per-method opt-outs (`_service_config_json`).
 - Per-call auth metadata and a default deadline are injected by client interceptors, so call sites never
   pass `metadata=` / `timeout=` themselves.
 """
@@ -29,6 +29,7 @@ from urllib.parse import urlparse
 import grpc
 from conjure_python_client import ServiceConfiguration
 
+from nominal.core._utils.ai_agent import AI_AGENT_HEADER, ai_agent_header_value
 from nominal.core._utils.networking import HeaderProvider, raise_header_conflict, validate_api_base_url
 from nominal.exceptions import (
     NominalAlreadyExistsError,
@@ -56,11 +57,18 @@ class GRPCStub(Protocol[TStub_co]):
 
 # gRPC channel-arg ints are int32; 2**31 - 1 (~2 GiB) lifts the 4 MB default receive cap without overflowing.
 _MAX_MESSAGE_LENGTH = 2**31 - 1
+_AI_AGENT_METADATA_KEY = AI_AGENT_HEADER.lower()
 # gRPC status codes we retry, mapped from conjure's retryable HTTP statuses (503 -> UNAVAILABLE,
 # 429 -> RESOURCE_EXHAUSTED; 308 has no gRPC analogue). Connection/read failures also surface as UNAVAILABLE.
 _RETRYABLE_STATUS = ("UNAVAILABLE", "RESOURCE_EXHAUSTED")
 # Backoff ceiling; matches urllib3 Retry.DEFAULT_BACKOFF_MAX, the cap conjure's RetryWithJitter uses.
 _MAX_BACKOFF_S = 120
+# A channel with no call for this long closes its connection and opens a new one on the next call. A
+# connection left idle for several minutes can die without notice, and a call sent on it then gets no answer
+# until its deadline. gRPC's default of 30 minutes keeps idle connections far past that point.
+# Keepalive pings are deliberately not used. They fail a waiting call as UNAVAILABLE, which the retry policy
+# replays even when the server already ran it, and their ping timeout breaks large transfers on slow links.
+_CLIENT_IDLE_TIMEOUT_MS = 60_000
 
 
 def api_base_url_to_grpc_target(api_base_url: str) -> str:
@@ -108,23 +116,26 @@ def _grpc_root_certificates(trust_store_path: str | None) -> bytes | None:
     return b"\n".join(parts) if parts else None
 
 
-def _service_config_json(service_config: ServiceConfiguration) -> str:
-    """Build the gRPC service config JSON: native retry applied uniformly to every method on the channel.
+def _service_config_json(
+    service_config: ServiceConfiguration, no_retry_methods: tuple[tuple[str, str], ...] = ()
+) -> str:
+    """Build the gRPC service config JSON, with native retries and explicit per-method opt-outs.
 
     This mirrors the conjure HTTP path (`RetryWithJitter` in `_utils.networking`): the same attempt count
     (`max_num_retries`), the same status mapping (503 -> UNAVAILABLE, 429 -> RESOURCE_EXHAUSTED; 308 has no
     gRPC analogue), jittered exponential backoff (`initialBackoff = backoff_slot_size`, x2 per attempt,
-    capped at 120s), and retry for every method regardless of idempotency.
+    capped at 120s). ``no_retry_methods`` contains (fully-qualified service, method) pairs
+    whose application-level replay is unsafe. More-specific entries override the wildcard policy.
 
-    Two intentional divergences from conjure's `RetryWithJitter`, accepted because gRPC's native retry is
-    simpler/more robust and both are negligible for the unary RPCs this client makes today:
+    Two intentional divergences from conjure's `RetryWithJitter`:
 
     - First-retry backoff: conjure's first retry is immediate (0); gRPC requires `initialBackoff > 0`, so
       our first retry waits ~uniform(0, backoff_slot_size) instead.
     - Commit state: gRPC only retries *uncommitted* RPCs (it stops once any response has been received),
       whereas conjure (urllib3) retries the whole request regardless. This only changes behaviour for
       streaming RPCs (a partial response received mid-stream); for unary calls the two are equivalent.
-      Revisit (e.g. a `RetryWithJitter`-mirroring interceptor) if/when streaming gRPC calls are added.
+      The experimental uploader recreates each UploadFile request stream in its own throttle/file retry
+      loops when native retries are exhausted or the request has already committed.
     """
     return json.dumps(
         {
@@ -138,7 +149,8 @@ def _service_config_json(service_config: ServiceConfiguration) -> str:
                         "backoffMultiplier": 2,
                         "retryableStatusCodes": list(_RETRYABLE_STATUS),
                     },
-                }
+                },
+                *({"name": [{"service": service, "method": method}]} for service, method in no_retry_methods),
             ]
         }
     )
@@ -201,16 +213,18 @@ class _ClientCallDetailsInterceptor(
 
 
 class _AuthMetadataInterceptor(_ClientCallDetailsInterceptor):
-    """Adds the bearer auth header (and any HeaderProvider headers) to every call's metadata.
+    """Adds the bearer auth header, any HeaderProvider headers, and the AI agent header to every call's metadata.
 
     The gRPC equivalent of conjure's `HeaderProviderSession`: the token and extra headers are injected here
     so call sites never pass `metadata=`. A HeaderProvider header that collides with an already-set header
-    (including ``authorization``) raises `HeaderConflictError`, matching the HTTP path.
+    (including ``authorization``) raises `HeaderConflictError`, matching the HTTP path. A HeaderProvider value for
+    the AI agent header wins, as it does over the HTTP session default.
     """
 
     def __init__(self, auth_header: str, header_provider: HeaderProvider | None) -> None:
         self._auth_header = auth_header
         self._header_provider = header_provider
+        self._ai_agent = ai_agent_header_value()
 
     def _amend(self, details: grpc.ClientCallDetails) -> _ClientCallDetails:
         # gRPC metadata keys must be lowercase ASCII, so keys are lowercased before comparison and use.
@@ -227,6 +241,8 @@ class _AuthMetadataInterceptor(_ClientCallDetailsInterceptor):
                     raise_header_conflict(key)
                 metadata.append((lowered, value))
                 existing.add(lowered)
+        if _AI_AGENT_METADATA_KEY not in existing:
+            metadata.append((_AI_AGENT_METADATA_KEY, self._ai_agent))
         return _replace_call_details(details, metadata=tuple(metadata))
 
 
@@ -254,18 +270,20 @@ def create_grpc_channel(
     user_agent: str,
     auth_header: str,
     header_provider: HeaderProvider | None,
+    no_retry_methods: tuple[tuple[str, str], ...] = (),
 ) -> grpc.Channel:
     """Build the shared gRPC channel, allowing plaintext only for loopback HTTP URLs.
 
-    Configures gzip compression, native retry, lifted message-size limits, the SDK user-agent, and the
-    auth-metadata + default-deadline interceptors. TLS channels use the union trust bundle; plaintext
-    channels do not load TLS credentials. All of a client's gRPC stubs share this one channel.
+    Configures gzip compression, native retry, lifted message-size limits, a one-minute idle timeout, the SDK
+    user-agent, and the auth-metadata + default-deadline interceptors. TLS channels use the union trust
+    bundle; plaintext channels do not load TLS credentials. All of a client's gRPC stubs share this one channel.
+    ``no_retry_methods`` disables application retries for the given (service, method) pairs.
 
     Raises:
         NominalConfigError: If the API URL is malformed, contains user information, or uses HTTP
             without a literal loopback address.
     """
-    channel = _build_grpc_channel(api_base_url, service_config, user_agent)
+    channel = _build_grpc_channel(api_base_url, service_config, user_agent, no_retry_methods)
     # The two interceptors are order-independent: one rewrites metadata, the other the deadline.
     return grpc.intercept_channel(
         channel,
@@ -274,14 +292,20 @@ def create_grpc_channel(
     )
 
 
-def _build_grpc_channel(api_base_url: str, service_config: ServiceConfiguration, user_agent: str) -> grpc.Channel:
+def _build_grpc_channel(
+    api_base_url: str,
+    service_config: ServiceConfiguration,
+    user_agent: str,
+    no_retry_methods: tuple[tuple[str, str], ...],
+) -> grpc.Channel:
     parsed = validate_api_base_url(api_base_url)
     options = [
         ("grpc.primary_user_agent", user_agent),
         ("grpc.enable_retries", 1),
-        ("grpc.service_config", _service_config_json(service_config)),
+        ("grpc.service_config", _service_config_json(service_config, no_retry_methods)),
         ("grpc.max_send_message_length", _MAX_MESSAGE_LENGTH),
         ("grpc.max_receive_message_length", _MAX_MESSAGE_LENGTH),
+        ("grpc.client_idle_timeout_ms", _CLIENT_IDLE_TIMEOUT_MS),
     ]
     target = parsed.netloc
     if parsed.scheme == "http":

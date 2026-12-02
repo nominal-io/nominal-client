@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import enum
 import logging
-import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from io import TextIOBase
@@ -15,10 +14,8 @@ from nominal_api import (
     ingest_api,
     scout_catalog,
     scout_checks_api,
-    scout_layout_api,
     scout_template_api,
     scout_video_api,
-    scout_workbookcommon_api,
 )
 from typing_extensions import deprecated
 
@@ -30,6 +27,7 @@ from nominal.core._constants import DEFAULT_API_BASE_URL
 from nominal.core._event_types import EventType
 from nominal.core._types import PathLike
 from nominal.core._utils.api_tools import (
+    HasRid,
     Link,
     LinkDict,
     construct_user_agent_string,
@@ -66,7 +64,16 @@ from nominal.core._utils.query_tools import (
     create_search_videos_query,
     create_search_workbook_templates_query,
 )
-from nominal.core.asset import Asset, _get_asset
+from nominal.core.asset import Asset, _get_asset, _get_assets
+from nominal.core.asset_type import (
+    AssetType,
+    AssetTypeProperty,
+    SeriesType,
+    _data_requirements_to_proto,
+    _get_asset_type,
+    _search_asset_types,
+    _search_type_rids,
+)
 from nominal.core.attachment import Attachment, _get_attachment, _get_attachments
 from nominal.core.checklist import Checklist
 from nominal.core.container_image import (
@@ -111,13 +118,20 @@ from nominal.core.marking import (
     _marking_rids,
     _search_markings,
 )
-from nominal.core.run import Run, _create_run, _get_run
+from nominal.core.run import Run, _create_run, _get_run, _get_runs
 from nominal.core.secret import Secret
 from nominal.core.streaming_checklist import _iter_list_streaming_checklists
 from nominal.core.unit import Unit, _available_units
 from nominal.core.user import User
 from nominal.core.video import Video, _create_video, _get_videos
-from nominal.core.workbook import Workbook, _search_workbooks
+from nominal.core.workbook import (
+    Workbook,
+    _blank_workbook_content,
+    _blank_workbook_layout,
+    _create_blank_workbook,
+    _search_workbooks,
+    _workbook_title,
+)
 from nominal.core.workbook_template import WorkbookTemplate
 from nominal.core.workspace import Workspace
 from nominal.exceptions import (
@@ -823,39 +837,6 @@ class NominalClient:
         response = _get_run(self._clients.run, rid)
         return Run._from_proto(self._clients, response)
 
-    def _iter_search_runs(
-        self,
-        start: str | datetime | IntegralNanosecondsUTC | None,
-        end: str | datetime | IntegralNanosecondsUTC | None,
-        name_substring: str | None,
-        labels: Sequence[str] | None,
-        properties: NominalProperties | None,
-        exact_match: str | None,
-        search_text: str | None,
-        created_after: str | datetime | IntegralNanosecondsUTC | None,
-        created_before: str | datetime | IntegralNanosecondsUTC | None,
-        asset_rid: str | None,
-        run_prefix: str | None,
-        workspace_rid: str | None,
-        archive_status: ArchiveStatusFilter,
-    ) -> Iterable[Run]:
-        query = create_search_runs_query(
-            start=start,
-            end=end,
-            name_substring=name_substring,
-            labels=labels,
-            properties=properties,
-            exact_match=exact_match,
-            search_text=search_text,
-            created_after=created_after,
-            created_before=created_before,
-            asset_rid=asset_rid,
-            run_prefix=run_prefix,
-            workspace_rid=workspace_rid,
-        )
-        for run in search_runs_paginated(self._clients.run, query, archive_status):
-            yield Run._from_proto(self._clients, run)
-
     def search_runs(
         self,
         start: str | datetime | IntegralNanosecondsUTC | None = None,
@@ -863,6 +844,7 @@ class NominalClient:
         name_substring: str | None = None,
         *,
         asset: Asset | str | None = None,
+        asset_types: AssetType | str | Sequence[AssetType | str] | None = None,
         run_prefix: str | None = None,
         labels: Sequence[str] | None = None,
         properties: NominalProperties | None = None,
@@ -883,6 +865,8 @@ class NominalClient:
                 of the run's name, description, labels, or properties. For name-only matching, filter the
                 returned runs on their names.
             asset: Filter runs associated with this asset or asset RID.
+            asset_types: Match runs with at least one linked asset of any requested type. Supply up to 10 types
+                or type RIDs. An empty sequence matches no runs.
             run_prefix: Filter by the stored run prefix, not a substring of the run name.
             labels: A sequence of labels that must ALL be present on a run to be included.
             properties: Property equalities that must ALL match. String values match string properties;
@@ -913,23 +897,28 @@ class NominalClient:
             NominalConfigError: If the default workspace is requested but cannot be resolved.
             NominalError: If a search request fails.
         """
-        return list(
-            self._iter_search_runs(
-                start=start,
-                end=end,
-                name_substring=name_substring,
-                labels=labels,
-                properties=properties,
-                exact_match=exact_match,
-                search_text=search_text,
-                created_after=created_after,
-                created_before=created_before,
-                asset_rid=None if asset is None else rid_from_instance_or_string(asset),
-                run_prefix=run_prefix,
-                workspace_rid=self._workspace_rid_for_search(workspace),
-                archive_status=archive_status,
-            )
+        type_rids = _search_type_rids(asset_types)
+        if type_rids == []:
+            return []
+        query = create_search_runs_query(
+            start=start,
+            end=end,
+            name_substring=name_substring,
+            labels=labels,
+            properties=properties,
+            exact_match=exact_match,
+            search_text=search_text,
+            created_after=created_after,
+            created_before=created_before,
+            asset_rid=None if asset is None else rid_from_instance_or_string(asset),
+            asset_type_rids=type_rids,
+            run_prefix=run_prefix,
+            workspace_rid=self._workspace_rid_for_search(workspace),
         )
+        return [
+            Run._from_proto(self._clients, run)
+            for run in search_runs_paginated(self._clients.run, query, archive_status)
+        ]
 
     def create_dataset(
         self,
@@ -1083,6 +1072,7 @@ class NominalClient:
         assignee: User | str | None = None,
         workspace: WorkspaceSearchT | None = WorkspaceSearchType.DEFAULT,
         *,
+        asset_types: AssetType | str | Sequence[AssetType | str] | None = None,
         archive_status: ArchiveStatusFilter = ArchiveStatusFilter.NOT_ARCHIVED,
     ) -> Sequence[Checklist]:
         """Search for checklists meeting the specified filters.
@@ -1094,6 +1084,8 @@ class NominalClient:
             properties: A mapping of key-value pairs that must ALL be present on a checklist to be included.
             author: Author of checklists to search for
             assignee: Assignee of checklists to search for
+            asset_types: Match checklists associated with every requested type or type RID. An empty sequence
+                matches no checklists.
             workspace: Filters search to given workspace.
             archive_status: Filter by archive status. Defaults to NOT_ARCHIVED.
 
@@ -1108,12 +1100,16 @@ class NominalClient:
         Returns:
             All checklists which match all of the provided conditions
         """
+        type_rids = _search_type_rids(asset_types)
+        if type_rids == []:
+            return []
         query = create_search_checklists_query(
             search_text=search_text,
             labels=labels,
             properties=properties,
             author=rid_from_instance_or_string(author) if author else None,
             assignee=rid_from_instance_or_string(assignee) if assignee else None,
+            asset_type_rids=type_rids,
             workspace_rid=self._workspace_rid_for_search(workspace),
         )
         return list(self._iter_search_checklists(query, archive_status))
@@ -1173,13 +1169,13 @@ class NominalClient:
         file_type = FileType(*file_type)
         workspace_rid = self._clients.resolve_default_workspace_rid()
         s3_path = upload_multipart_io(
-            self._clients.auth_header,
             workspace_rid,
             attachment,
             name,
             file_type,
             self._clients.upload,
             header_provider=self._clients.header_provider,
+            verify=self._clients.trust_store_path,
         )
         request = attachments_pb2.CreateAttachmentRequest(
             attachment=attachments_pb2.Attachment(
@@ -1257,6 +1253,85 @@ class NominalClient:
             )
         return [Unit._from_proto(unit) for unit in response.units]
 
+    def create_asset_type(
+        self,
+        name: str,
+        *,
+        primary_key: str,
+        properties: Mapping[str, AssetTypeProperty] | None = None,
+        description: str | None = None,
+        icon_name: str | None = None,
+        required_series: Mapping[str, SeriesType] | None = None,
+    ) -> AssetType:
+        """Create an asset type in this client's default workspace.
+
+        ``primary_key`` names the required string property identifying each member.
+        Do not repeat it in ``properties``, which defines other required or suggested
+        string/numeric properties. Each call creates a new type; names are not identities.
+
+        Required series are matched by exact channel name and kind when the type
+        is attached to an asset.
+
+        Raises:
+            NominalConfigError: If no default workspace can be resolved.
+            NominalError: If the definition is invalid or creation fails.
+            ValueError: If a supplied series kind is unsupported, before the request is sent.
+                Also raised if creation succeeded but the SDK could not read the returned definition.
+        """
+        request = asset_pb2.CreateTypeRequest(
+            name=name,
+            data_requirements=_data_requirements_to_proto(required_series),
+            primary_key=primary_key,
+            description=description,
+            icon_name=icon_name,
+            property_configs={key: value._to_proto() for key, value in (properties or {}).items()},
+            workspace=self._clients.resolve_default_workspace_rid(),
+        )
+        with translate_grpc_errors():
+            response = self._clients.assets.CreateType(request)
+        return AssetType._from_proto(self._clients, response.type)
+
+    def get_asset_type(self, rid: str) -> AssetType:
+        """Retrieve an asset type, including an archived type.
+
+        Raises:
+            NominalNotFoundError: If the type does not exist or is not accessible.
+            ValueError: If the type contains an unsupported property rule, data requirement, or series kind.
+            NominalError: If the lookup fails.
+        """
+        return AssetType._from_proto(self._clients, _get_asset_type(self._clients, rid))
+
+    def search_asset_types(
+        self,
+        search_text: str | None = None,
+        *,
+        property_names: str | Sequence[str] = (),
+        workspace: WorkspaceSearchT | None = WorkspaceSearchType.DEFAULT,
+        archive_status: ArchiveStatusFilter = ArchiveStatusFilter.NOT_ARCHIVED,
+    ) -> Sequence[AssetType]:
+        """Find asset types, newest first, across all result pages.
+
+        Each supplied name must occur in the additional property rules. The primary
+        key is separate. The search combines these names with the text and workspace
+        filters. By default, search active types
+        in the client's default workspace. Use ``WorkspaceSearchType.ALL`` for all
+        accessible workspaces, or provide a workspace object or RID.
+
+        Raises:
+            ValueError: If any result contains an unsupported property rule, data requirement, or series kind.
+            NominalConfigError: If the default workspace cannot be resolved.
+            NominalError: If the search fails.
+        """
+        return list(
+            _search_asset_types(
+                self._clients,
+                search_text,
+                self._workspace_rid_for_search(workspace),
+                archive_status,
+                property_names,
+            )
+        )
+
     def create_asset(
         self,
         name: str,
@@ -1264,6 +1339,7 @@ class NominalClient:
         *,
         properties: NominalProperties | None = None,
         labels: Sequence[str] = (),
+        types: Sequence[AssetType | str] = (),
     ) -> Asset:
         """Create an asset.
 
@@ -1273,6 +1349,8 @@ class NominalClient:
             properties: String or numeric properties for the created asset.
                 Integers are stored as floats.
             labels: Labels to apply to the asset.
+            types: Asset-type objects or RIDs to assign. Properties must satisfy every
+                selected type, including its required nonempty string primary key.
 
         Raises:
             TypeError: If a property value is a boolean or is not a string, integer, or float.
@@ -1284,6 +1362,7 @@ class NominalClient:
             labels=list(labels),
             typed_properties=typed_properties_to_proto(properties),
             title=name,
+            types=[rid_from_instance_or_string(kind) for kind in types],
             workspace=self._clients.resolve_default_workspace_rid(),
         )
         with translate_grpc_errors():
@@ -1337,6 +1416,68 @@ class NominalClient:
 
         return self.create_asset(name=name, description=description, properties=properties, labels=labels)
 
+    def create_or_update_asset_by_primary_key(
+        self,
+        asset_type: AssetType | str,
+        *,
+        name: str,
+        properties: NominalProperties,
+        update_if_exists: bool = False,
+        description: str | None = None,
+        labels: Sequence[str] = (),
+        types: Sequence[AssetType | str] = (),
+    ) -> Asset:
+        """Atomically create or resolve an active asset by its type's identity key.
+
+        ``properties`` must include the type's primary-key property as a nonempty
+        string. Concurrent calls with the same identity resolve to one active asset.
+        Archived assets are ignored, so their identity may create a new active asset.
+        Uses this client's default workspace. Returns a fresh snapshot without
+        refreshing previously retrieved asset objects.
+
+        Args:
+            asset_type: Type whose primary key identifies the asset; always assigned.
+            name: Name for a newly created or replaced asset.
+            properties: Complete properties, including all required type properties.
+            update_if_exists: Defaults to False, returning an existing asset unchanged.
+                True replaces its name, description, properties, labels and memberships.
+            description: Description for creation or replacement. Omitting it clears
+                the description when replacing an existing asset.
+            labels: Complete labels for creation or replacement. Defaults to no labels.
+            types: Additional memberships, alongside ``asset_type``. Include every
+                membership you want to retain when ``update_if_exists=True``.
+
+        Warning:
+            ``update_if_exists=True`` is replacement, not a patch. It also clears existing links
+            and legacy data scopes, which this method does not supply. Attached data
+            and attachments are preserved by the server. Use ``asset.update()`` for
+            partial metadata edits on an existing asset.
+
+        Returns:
+            The created, unchanged, or replaced asset snapshot.
+
+        Raises:
+            NominalConfigError: If no default workspace can be resolved.
+            NominalError: If properties violate the type or the operation fails.
+        """
+        type_rid = rid_from_instance_or_string(asset_type)
+        type_rids = list(dict.fromkeys([type_rid, *(rid_from_instance_or_string(kind) for kind in types)]))
+        request = asset_pb2.CreateOrUpdateAssetByPrimaryKeyRequest(
+            type_rid=type_rid,
+            if_exists=asset_pb2.UPDATE_EXISTING if update_if_exists else asset_pb2.RETURN_EXISTING,
+            asset=asset_pb2.CreateAssetRequest(
+                title=name,
+                description=description,
+                typed_properties=typed_properties_to_proto(properties),
+                labels=list(labels),
+                types=type_rids,
+                workspace=self._clients.resolve_default_workspace_rid(),
+            ),
+        )
+        with translate_grpc_errors():
+            response = self._clients.assets.CreateOrUpdateAssetByPrimaryKey(request)
+        return Asset._from_proto(self._clients, response.asset)
+
     def _iter_search_assets(
         self,
         query: asset_pb2.SearchAssetsQuery,
@@ -1350,19 +1491,24 @@ class NominalClient:
         search_text: str | None = None,
         *,
         labels: Sequence[str] | None = None,
+        types: AssetType | str | Sequence[AssetType | str] | None = None,
         properties: NominalProperties | None = None,
         exact_substring: str | None = None,
         workspace: WorkspaceSearchT | None = WorkspaceSearchType.DEFAULT,
         archive_status: ArchiveStatusFilter = ArchiveStatusFilter.NOT_ARCHIVED,
     ) -> Sequence[Asset]:
         """Search for assets meeting the specified filters.
-        Filters are ANDed together, e.g. `(asset.label == label) AND (asset.search_text =~ field)`
+
+        Separate filters are ANDed together. Within ``types``, membership in ANY
+        selected type is sufficient; within ``labels`` and ``properties``, ALL
+        supplied values must match.
 
         Args:
             search_text: Fuzzy match: tokenized across name, description, labels, and properties, with additional
                 substring and similarity matching on name and description, so results need not contain the given
                 text verbatim.
-            labels: A sequence of labels that must ALL be present on a asset to be included.
+            types: Match ANY selected type. None omits the filter; an empty sequence matches no assets.
+            labels: A sequence of labels that must ALL be present on an asset to be included.
             properties: Property equalities that must ALL match. String values match string properties;
                 numeric values match numeric properties, without coercing strings to numbers.
                 Integer values are converted to floats.
@@ -1388,6 +1534,7 @@ class NominalClient:
         """
         query = create_search_assets_query(
             search_text=search_text,
+            type_rids=_search_type_rids(types),
             labels=labels,
             properties=properties,
             exact_substring=exact_substring,
@@ -1846,6 +1993,122 @@ class NominalClient:
         raw_workbook = self._clients.notebook.get(self._clients.auth_header, rid)
         return Workbook._from_conjure(self._clients, raw_workbook)
 
+    @overload
+    def create_workbook(
+        self,
+        *,
+        runs: Run | str | Sequence[Run | str],
+        assets: None = None,
+        title: str | None = None,
+        description: str | None = None,
+        labels: Sequence[str] | None = None,
+        properties: Mapping[str, str] | None = None,
+        is_draft: bool = False,
+        workspace: Workspace | str | None = None,
+    ) -> Workbook: ...
+
+    @overload
+    def create_workbook(
+        self,
+        *,
+        runs: None = None,
+        assets: Asset | str | Sequence[Asset | str],
+        title: str | None = None,
+        description: str | None = None,
+        labels: Sequence[str] | None = None,
+        properties: Mapping[str, str] | None = None,
+        is_draft: bool = False,
+        workspace: Workspace | str | None = None,
+    ) -> Workbook: ...
+
+    def create_workbook(
+        self,
+        *,
+        runs: Run | str | Sequence[Run | str] | None = None,
+        assets: Asset | str | Sequence[Asset | str] | None = None,
+        title: str | None = None,
+        description: str | None = None,
+        labels: Sequence[str] | None = None,
+        properties: Mapping[str, str] | None = None,
+        is_draft: bool = False,
+        workspace: Workspace | str | None = None,
+    ) -> Workbook:
+        """Create a blank workbook scoped to one or more runs, or to one or more assets.
+
+        The workbook has no panels yet: open its `Workbook.nominal_url` to add them in the Nominal app. To start from
+        existing panels instead, use `WorkbookTemplate.create_workbook` or `Workbook.clone`.
+
+        Args:
+            runs: A run, a run RID, or a sequence of them, to scope the workbook to.
+                **Note:** May not be provided alongside `assets`.
+            assets: An asset, an asset RID, or a sequence of them, to scope the workbook to.
+                **Note:** May not be provided alongside `runs`.
+            title: Title of the workbook. Defaults to "Workbook for {name}", with the names of the runs or assets.
+                Given only RIDs, the default title fetches each run or asset to find its name.
+            description: Description of the workbook. Defaults to no description.
+            labels: Labels to attach to the workbook.
+            properties: Properties to attach to the workbook.
+            is_draft: Whether to create the workbook as a draft. Defaults to False.
+            workspace: Workspace or workspace RID for the workbook. Defaults to the client's default workspace.
+
+        Returns:
+            The created workbook.
+
+        Raises:
+            ValueError: If both or neither of `runs` and `assets` are given, or if either is empty.
+
+        Example:
+            ```python
+            workbook = client.create_workbook(runs=[run_a, run_b], title="Spin-up comparison")
+            print(workbook.nominal_url)
+            ```
+        """
+        if runs is not None and assets is not None:
+            raise ValueError("Only one of `runs` and `assets` may be used to create a workbook")
+        selected = runs if runs is not None else assets
+        if selected is None:
+            raise ValueError("One of `runs` or `assets` must be given to create a workbook")
+        scopes = _one_or_many(selected)
+        if not scopes:
+            raise ValueError("At least one run or asset must be given to create a workbook")
+        if title is None:
+            title = _workbook_title(self._scope_names(scopes, is_runs=runs is not None))
+        rids = [rid_from_instance_or_string(item) for item in scopes]
+        return _create_blank_workbook(
+            self._clients,
+            title=title,
+            run_rids=rids if runs is not None else None,
+            asset_rids=rids if assets is not None else None,
+            description=description,
+            labels=labels,
+            properties=properties,
+            is_draft=is_draft,
+            workspace=workspace,
+        )
+
+    def _scope_names(self, scopes: Sequence[HasRid | str], *, is_runs: bool) -> list[str]:
+        """The names of the runs or assets in `scopes`, in order, fetching the RIDs given as strings in one request.
+
+        Raises:
+            NominalNotFoundError: If a RID does not resolve.
+        """
+        rids = [item for item in scopes if isinstance(item, str)]
+        if is_runs:
+            fetched_runs = _get_runs(self._clients, rids) if rids else {}
+            fetched = {rid: run.title for rid, run in fetched_runs.items()}
+        else:
+            fetched_assets = _get_assets(self._clients, rids) if rids else {}
+            fetched = {rid: asset.title for rid, asset in fetched_assets.items()}
+        names = []
+        for item in scopes:
+            if isinstance(item, str):
+                if item not in fetched:
+                    raise NominalNotFoundError(f"no {'run' if is_runs else 'asset'} found with RID {item!r}")
+                names.append(fetched[item])
+            else:
+                names.append(item.name)  # type: ignore[attr-defined]
+        return names
+
     def search_workbooks(
         self,
         *,
@@ -2007,22 +2270,18 @@ class NominalClient:
             labels=labels if labels is not None else [],
             properties=dict(properties) if properties is not None else {},
             is_published=is_published,
-            layout=scout_layout_api.WorkbookLayout(
-                v1=scout_layout_api.WorkbookLayoutV1(
-                    root_panel=scout_layout_api.Panel(
-                        tabbed=scout_layout_api.TabbedPanel(
-                            v1=scout_layout_api.TabbedPanelV1(
-                                id=str(uuid.uuid4()),
-                                tabs=[],
-                            )
-                        )
-                    )
-                )
-            ),
-            content=scout_workbookcommon_api.WorkbookContent(channel_variables={}, charts={}),
+            layout=_blank_workbook_layout(),
+            content=_blank_workbook_content(),
             message=commit_message if commit_message is not None else "Initial blank workbook template",
             workspace=self._workspace_rid_for_search(workspace or WorkspaceSearchType.DEFAULT),
         )
 
         template = self._clients.template.create(self._clients.auth_header, request)
         return WorkbookTemplate._from_conjure(self._clients, template)
+
+
+def _one_or_many(value: Sequence[HasRid | str] | HasRid | str) -> list[HasRid | str]:
+    """A single resource or RID as a one-item list, or a sequence of them as a list."""
+    if isinstance(value, (str, HasRid)):
+        return [value]
+    return [*value]

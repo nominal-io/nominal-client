@@ -29,11 +29,13 @@ from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core._utils.pagination_tools import search_runs_by_asset_paginated, search_runs_paginated
 from nominal.core._utils.properties import properties_from_proto, typed_property_update
 from nominal.core._utils.query_tools import ArchiveStatusFilter, create_search_runs_query
+from nominal.core.asset_type import AssetType, _get_asset_types
 from nominal.core.attachment import Attachment, _attachments_section, _get_accessible_attachments
 from nominal.core.dataset import Dataset, _create_dataset, _data_scope_nodes, _data_scopes_section
 from nominal.core.event import Event, _create_event, _search_events
 from nominal.core.video import Video, _create_video
-from nominal.core.workbook import Workbook, _search_workbooks
+from nominal.core.workbook import Workbook, _create_blank_workbook, _search_workbooks, _workbook_title
+from nominal.core.workspace import Workspace
 from nominal.exceptions import LegacyVideoDeprecationWarning, NominalDataScopeNotFoundError, NominalNotFoundError
 from nominal.protos.asset.v2 import asset_pb2, asset_pb2_grpc
 from nominal.protos.comments.v1 import comments_pb2_grpc
@@ -63,6 +65,8 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
 
     _clients: _Clients = field(repr=False)
     created_by_rid: str | None = field(default=None, repr=False)
+    type_rids: Sequence[str] = ()
+    """Asset type memberships in this snapshot; use ``get_types()`` to fetch their definitions."""
 
     class _Clients(
         Dataset._Clients,
@@ -152,6 +156,16 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             ],
         )
 
+    def get_types(self) -> Sequence[AssetType]:
+        """Fetch definitions for this snapshot's memberships, including archived types.
+
+        Call ``refresh()`` first to fetch changed memberships. Missing or inaccessible
+        definitions raise ``NominalNotFoundError`` rather than silently disappearing.
+        Unknown property value types or requirements raise ``ValueError`` for the
+        entire lookup; unsupported rules are not silently weakened.
+        """
+        return [AssetType._from_proto(self._clients, raw) for raw in _get_asset_types(self._clients, self.type_rids)]
+
     def _get_latest_api(self) -> asset_pb2.Asset:
         return _get_asset(self._clients, self.rid)
 
@@ -174,6 +188,7 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
         properties: NominalProperties | None = None,
         labels: Sequence[str] | None = None,
         links: Sequence[str] | Sequence[Link] | None = None,
+        types: Sequence[AssetType | str] | None = None,
     ) -> Self:
         """Replace asset metadata.
         Updates the current instance, and returns it.
@@ -188,6 +203,9 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
                 None leaves properties unchanged; an empty mapping clears them.
             labels: Replacement labels.
             links: Replacement links.
+            types: Replacement memberships. None preserves memberships; an empty
+                sequence removes them all. The server checks the resulting properties
+                against every assigned type.
 
         Note:
             This replaces the metadata rather than appending it. To append to labels or properties, merge them before
@@ -212,6 +230,11 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             typed_properties=typed_property_update(properties),
             title=name,
             links=updated_links,
+            types=None
+            if types is None
+            else asset_pb2.TypeRidList(
+                types=[rid_from_instance_or_string(kind) for kind in types],
+            ),
         )
         with translate_grpc_errors():
             response = self._clients.assets.UpdateAsset(request)
@@ -793,6 +816,49 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             archive_status=archive_status,
         )
 
+    def create_workbook(
+        self,
+        *,
+        title: str | None = None,
+        description: str | None = None,
+        labels: Sequence[str] | None = None,
+        properties: Mapping[str, str] | None = None,
+        is_draft: bool = False,
+        workspace: Workspace | str | None = None,
+    ) -> Workbook:
+        """Create a blank workbook scoped to this asset.
+
+        The workbook has no panels yet: open its `Workbook.nominal_url` to add them in the Nominal app. To start from
+        existing panels instead, use `WorkbookTemplate.create_workbook` or `Workbook.clone`.
+
+        Args:
+            title: Title of the workbook. Defaults to "Workbook for {name}", with this asset's name.
+            description: Description of the workbook. Defaults to no description.
+            labels: Labels to attach to the workbook.
+            properties: Properties to attach to the workbook.
+            is_draft: Whether to create the workbook as a draft. Defaults to False.
+            workspace: Workspace or workspace RID for the workbook. Defaults to the client's default workspace.
+
+        Returns:
+            The created workbook.
+
+        Example:
+            ```python
+            workbook = asset.create_workbook()
+            print(workbook.nominal_url)
+            ```
+        """
+        return _create_blank_workbook(
+            self._clients,
+            title=_workbook_title([self.name]) if title is None else title,
+            asset_rids=[self.rid],
+            description=description,
+            labels=labels,
+            properties=properties,
+            is_draft=is_draft,
+            workspace=workspace,
+        )
+
     def list_streaming_checklists(self) -> Sequence[str]:
         """List all Streaming Checklists associated with this Asset. See
         nominal.core.client.list_streaming_checklists for details.
@@ -857,6 +923,7 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             is_archived=asset.is_archived,
             _clients=clients,
             created_by_rid=asset.created_by if asset.HasField("created_by") else None,
+            type_rids=tuple(asset.types),
         )
 
 

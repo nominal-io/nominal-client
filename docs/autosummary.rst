@@ -8,11 +8,13 @@
    :toctree: src/ref/_summaries
    :template: autosummary/module-summary.rst
 
+   nominal.experimental.analyst
    nominal.experimental.compute
    nominal.experimental.compute_as_code
    nominal.experimental.compute.dsl.exprs
    nominal.experimental.derived_datasets
    nominal.experimental.spatial
+   nominal.experimental.drives
    nominal.experimental.ingest
    nominal.experimental.video_processing
    nominal.experimental.video
