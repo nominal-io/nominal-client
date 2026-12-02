@@ -278,6 +278,14 @@ def _channels_named(datasource: Dataset, names: Sequence[str]) -> list[Channel]:
     return [found[name] for name in unique_names]
 
 
+def _empty_export_frame(channel_names: Sequence[str]) -> pd.DataFrame:
+    """An export result with no rows: one column per channel, indexed by an empty ``timestamp`` index.
+
+    The index is built separately rather than from a column, so a channel named ``timestamp`` keeps its column.
+    """
+    return pd.DataFrame({name: [] for name in channel_names}, index=pd.Index([], name=_EXPORTED_TIMESTAMP_COL_NAME))
+
+
 def datasource_to_dataframe(
     datasource: Dataset,
     channel_exact_match: Sequence[str] | None = None,
@@ -376,10 +384,7 @@ def datasource_to_dataframe(
 
     if not channels:
         logger.warning("Requested data for no columns: returning empty dataframe")
-        return pd.DataFrame({_EXPORTED_TIMESTAMP_COL_NAME: []}).set_index(_EXPORTED_TIMESTAMP_COL_NAME)
-
-    # Warn about renamed channels
-    renamed_timestamp_col = _get_renamed_timestamp_column(list(channels))
+        return _empty_export_frame([])
 
     def _export_channel_batch(channel_batch: tuple[Channel, ...]) -> pd.DataFrame:
         export_request = _construct_export_request(
@@ -395,32 +400,30 @@ def datasource_to_dataframe(
             datasource._clients.dataexport.export_channel_data(datasource._clients.auth_header, export_request),
         )
         batch_df = pd.DataFrame(pd.read_csv(export_response, compression="gzip" if enable_gzip else "infer"))
+        batch_names = [ch.name for ch in channel_batch]
         if batch_df.empty:
-            channel_names = [ch.name for ch in channel_batch]
             logger.warning(
                 "No data found for export for channels %s from datasource %s",
-                channel_names,
+                batch_names,
                 datasource.rid,
             )
-            return pd.DataFrame({col: [] for col in channel_names + [_EXPORTED_TIMESTAMP_COL_NAME]}).set_index(
-                _EXPORTED_TIMESTAMP_COL_NAME
-            )
-        else:
-            if relative_to is None:
-                batch_df[renamed_timestamp_col] = pd.to_datetime(batch_df[renamed_timestamp_col], format="ISO8601")
+            return _empty_export_frame(batch_names)
 
-            return batch_df.set_index(renamed_timestamp_col)
+        # The export renames its time column only when this batch has a channel named "timestamp".
+        time_col = _get_renamed_timestamp_column(list(channel_batch))
+        if relative_to is None:
+            batch_df[time_col] = pd.to_datetime(batch_df[time_col], format="ISO8601")
+        return batch_df.set_index(time_col).rename_axis(_EXPORTED_TIMESTAMP_COL_NAME)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=num_workers) as pool:
-        df_futures = {
-            pool.submit(_export_channel_batch, channel_batch): channel_batch
+        df_futures = [
+            (pool.submit(_export_channel_batch, channel_batch), channel_batch)
             for channel_batch in batched(channels, channel_batch_size)
-        }
+        ]
 
+        # Collect in submission order so columns follow the requested channel order.
         all_dataframes = []
-        for df_future in concurrent.futures.as_completed(df_futures):
-            channel_batch = df_futures[df_future]
-
+        for df_future, channel_batch in df_futures:
             ex = df_future.exception()
             if ex is not None:
                 logger.error(
@@ -435,8 +438,7 @@ def datasource_to_dataframe(
 
     if not all_dataframes:
         logger.warning(f"No data found for export from datasource {datasource.rid}")
-        all_column_names = [_EXPORTED_TIMESTAMP_COL_NAME] + [ch.name for ch in channels]
-        return pd.DataFrame({col: [] for col in all_column_names}).set_index(_EXPORTED_TIMESTAMP_COL_NAME)
+        return _empty_export_frame([ch.name for ch in channels])
 
     try:
         result_df = pd.concat(all_dataframes, axis=1, join="outer", sort=True)
@@ -444,9 +446,6 @@ def datasource_to_dataframe(
         raise RuntimeError(
             "Failed to join dataframe chunks-- ensure you have properly specified the tags for your datascope"
         ) from ex
-
-    if renamed_timestamp_col is not None:
-        result_df.index = result_df.index.rename(_EXPORTED_TIMESTAMP_COL_NAME)
 
     return result_df
 
