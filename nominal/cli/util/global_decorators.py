@@ -9,7 +9,7 @@ import typing
 import click
 
 from nominal.core.client import NominalClient
-from nominal.experimental.grpc_hacks import with_http_shim
+from nominal.experimental.http_transcoding import with_http_shim
 from nominal.experimental.logging import install_click_log_handler
 
 logger = logging.getLogger(__name__)
