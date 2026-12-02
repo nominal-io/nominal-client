@@ -12,15 +12,16 @@ import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
-import grpc
 import pytest
 from google.protobuf import message_factory
 from google.protobuf.message import Message
 
 from nominal.core import NominalClient
+from nominal.core._utils.grpc_tools import translate_grpc_errors
+from nominal.exceptions import NominalError
 from nominal.experimental import as_user
-from nominal.experimental.grpc_hacks import TranscodeError, _is_grpc_stub, with_http_shim
-from nominal.experimental.grpc_hacks._transcode import _PATH_SEGMENT, _HttpRpc
+from nominal.experimental.http_transcoding import with_http_shim
+from nominal.experimental.http_transcoding._transcode import _PATH_SEGMENT, _HttpRpc
 
 # RPCs that only read, by name; every GET route is included as well.
 _READ_RPC = re.compile(r"^(Get|List|Search|BatchGet|Count)(?!OrCreate)")
@@ -58,7 +59,8 @@ def test_impersonation_composes_with_shim(client: NominalClient) -> None:
 def _request_naming_a_missing_resource(call: _HttpRpc) -> Message:
     """An otherwise empty request with each path field set, so the route resolves to a resource that is absent."""
     request = message_factory.GetMessageClass(call._method_desc.input_type)()
-    for match in _PATH_SEGMENT.finditer(call._path_template):
+    rule = call._rules[0]
+    for match in _PATH_SEGMENT.finditer(getattr(rule, rule.WhichOneof("pattern"))):
         *parents, leaf = match.group(1).split(".")
         holder = request
         for parent in parents:
@@ -69,24 +71,22 @@ def _request_naming_a_missing_resource(call: _HttpRpc) -> Message:
 
 
 def _outcome(call: Callable[[Message], Message], request: Message) -> str:
+    """How the call ended: "OK", or the name of the SDK error it raised."""
     try:
-        call(request)
-    except grpc.RpcError as e:
-        return str(e.code().name)
-    except TranscodeError:
-        return "not sent over HTTP"
+        with translate_grpc_errors():
+            call(request)
+    except NominalError as e:
+        return type(e).__name__
     return "OK"
 
 
 def test_read_rpcs_answer_alike_over_grpc_and_http(client: NominalClient, http_client: NominalClient) -> None:
-    """Every read RPC succeeds or fails with the same status over the shim as over gRPC, given the same request."""
+    """Every read RPC succeeds or raises the same SDK error over the shim as over gRPC, given the same request."""
     cases = []
     for field in dataclasses.fields(http_client._clients):
         stub = getattr(http_client._clients, field.name)
-        if not _is_grpc_stub(stub):
-            continue
-        for rpc, call in vars(stub).items():
-            if isinstance(call, _HttpRpc) and (call._verb == "get" or _READ_RPC.match(rpc)):
+        for rpc, call in getattr(stub, "__dict__", {}).items():
+            if isinstance(call, _HttpRpc) and (call._rules[0].WhichOneof("pattern") == "get" or _READ_RPC.match(rpc)):
                 grpc_call = getattr(getattr(client._clients, field.name), rpc)
                 cases.append((f"{field.name}.{rpc}", grpc_call, call, _request_naming_a_missing_resource(call)))
 
