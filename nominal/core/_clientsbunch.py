@@ -150,7 +150,6 @@ class ClientsBunch:
     compute: compute_pb2_grpc.ComputeServiceStub
     dataexport: scout_dataexport_api.DataExportService
     datasource: scout_datasource.DataSourceService
-    ingest_jobs: ingest_api.IngestJobService
     ingest: ingest_api.IngestService
     notebook: scout.NotebookService
     proto_write: ProtoWriteService
@@ -165,7 +164,7 @@ class ClientsBunch:
     upload: uploads_pb2_grpc.UploadServiceStub
     app_version: app_version_pb2_grpc.AppVersionServiceStub
     dataset_files: dataset_files_pb2_grpc.DatasetFileServiceStub
-    grpc_ingest_jobs: ingest_jobs_pb2_grpc.IngestJobServiceStub
+    ingest_jobs: ingest_jobs_pb2_grpc.IngestJobServiceStub
     assets: asset_pb2_grpc.AssetServiceStub
     attachment: attachments_pb2_grpc.AttachmentServiceStub
     channel_metadata: channel_metadata_pb2_grpc.ChannelMetadataServiceStub
@@ -346,7 +345,6 @@ class ClientsBunch:
             compute=grpc_factory(compute_pb2_grpc.ComputeServiceStub),
             dataexport=client_factory(scout_dataexport_api.DataExportService),
             datasource=client_factory(scout_datasource.DataSourceService),
-            ingest_jobs=client_factory(ingest_api.IngestJobService),
             ingest=client_factory(ingest_api.IngestService),
             notebook=client_factory(scout.NotebookService),
             proto_write=client_factory(ProtoWriteService),
@@ -360,7 +358,7 @@ class ClientsBunch:
             upload=grpc_factory(uploads_pb2_grpc.UploadServiceStub),
             app_version=grpc_factory(app_version_pb2_grpc.AppVersionServiceStub),
             dataset_files=grpc_factory(dataset_files_pb2_grpc.DatasetFileServiceStub),
-            grpc_ingest_jobs=grpc_factory(ingest_jobs_pb2_grpc.IngestJobServiceStub),
+            ingest_jobs=grpc_factory(ingest_jobs_pb2_grpc.IngestJobServiceStub),
             assets=grpc_factory(asset_pb2_grpc.AssetServiceStub),
             attachment=grpc_factory(attachments_pb2_grpc.AttachmentServiceStub),
             channel_metadata=grpc_factory(channel_metadata_pb2_grpc.ChannelMetadataServiceStub),

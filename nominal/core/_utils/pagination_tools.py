@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence, TypeVar, overload
 
 from nominal_api import (
-    ingest_api,
     scout,
     scout_checklistexecution_api,
     scout_checks_api,
@@ -22,6 +21,7 @@ from nominal.protos.datareview.v2 import data_review_pb2, data_review_pb2_grpc
 from nominal.protos.datasets.v1 import dataset_files_pb2, dataset_files_pb2_grpc, datasets_pb2, datasets_pb2_grpc
 from nominal.protos.event.v2 import event_pb2, event_pb2_grpc
 from nominal.protos.ingest.v2 import containerized_extractor_pb2, containerized_extractor_pb2_grpc
+from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2, ingest_jobs_pb2_grpc
 from nominal.protos.integrations.v1 import integrations_pb2, integrations_pb2_grpc
 from nominal.protos.registry.v2 import registry_pb2, registry_pb2_grpc
 from nominal.protos.run.v1 import run_service_pb2, run_service_pb2_grpc
@@ -116,22 +116,20 @@ def search_assets_paginated(
 
 
 def search_ingest_jobs_paginated(
-    client: ingest_api.IngestJobService,
-    auth_header: str,
-    filter: ingest_api.IngestJobSearchFilter,
-) -> Iterable[ingest_api.IngestJob]:
-    def factory(page_token: str | None) -> ingest_api.SearchIngestJobsRequest:
-        return ingest_api.SearchIngestJobsRequest(
+    client: ingest_jobs_pb2_grpc.IngestJobServiceStub,
+    filter: ingest_jobs_pb2.IngestJobFilter | None,
+) -> Iterable[ingest_jobs_pb2.IngestJob]:
+    def factory(page_token: str | None) -> ingest_jobs_pb2.SearchIngestJobsRequest:
+        return ingest_jobs_pb2.SearchIngestJobsRequest(
             page_size=DEFAULT_PAGE_SIZE,
+            page_token=page_token or "",
             filter=filter,
-            sort=ingest_api.IngestJobSortOptions(
-                is_descending=True,
-                sort_key=ingest_api.IngestJobSortKey.CREATED_AT,
+            sort=ingest_jobs_pb2.IngestJobSort(
+                field=ingest_jobs_pb2.INGEST_JOB_SORT_FIELD_CREATE_TIME, descending=True
             ),
-            next_page_token=page_token,
         )
 
-    for response in paginate_rpc(client.search_ingest_jobs, auth_header, request_factory=factory):
+    for response in paginate_grpc(client.SearchIngestJobs, request_factory=factory):
         yield from response.ingest_jobs
 
 

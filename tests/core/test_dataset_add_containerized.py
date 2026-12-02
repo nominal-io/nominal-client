@@ -90,7 +90,7 @@ def test_add_containerized_returns_ingestion_job() -> None:
     )
     extractor = _extractor(clients, active_image=image)
     clients.ingest.ingest.return_value = MagicMock(ingest_job_rid="ri.ingest-job.1")
-    clients.grpc_ingest_jobs.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(
+    clients.ingest_jobs.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(
         ingest_job=ingest_jobs_pb2.IngestJob(
             created_by="ri.user",
             rid="ri.ingest-job.1",
@@ -103,6 +103,6 @@ def test_add_containerized_returns_ingestion_job() -> None:
 
     assert isinstance(job, IngestionJob)
     assert job.rid == "ri.ingest-job.1"
-    clients.grpc_ingest_jobs.GetIngestJob.assert_called_once_with(
+    clients.ingest_jobs.GetIngestJob.assert_called_once_with(
         ingest_jobs_pb2.GetIngestJobRequest(ingest_job_rid="ri.ingest-job.1")
     )

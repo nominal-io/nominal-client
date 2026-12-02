@@ -290,7 +290,7 @@ def test_from_config_wires_grpc_services_through_one_shared_channel(monkeypatch)
     assert isinstance(clients.comments, comments_pb2_grpc.CommentsServiceStub)
     assert isinstance(clients.workspace, workspaces_pb2_grpc.WorkspaceServiceStub)
     assert isinstance(clients.api_keys, api_keys_pb2_grpc.ApiKeyServiceStub)
-    assert isinstance(clients.grpc_ingest_jobs, ingest_jobs_pb2_grpc.IngestJobServiceStub)
+    assert isinstance(clients.ingest_jobs, ingest_jobs_pb2_grpc.IngestJobServiceStub)
     assert isinstance(clients.roles, roles_pb2_grpc.RoleServiceStub)
     assert isinstance(
         clients.containerized_extractor, containerized_extractor_pb2_grpc.ContainerizedExtractorServiceStub

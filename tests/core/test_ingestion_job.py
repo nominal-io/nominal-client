@@ -8,13 +8,10 @@ from unittest.mock import MagicMock
 
 import grpc
 import pytest
-import requests
-from conjure_python_client import ConjureHTTPError
 from google.protobuf.timestamp_pb2 import Timestamp
-from nominal_api import ingest_api
 
-from nominal.core.bounds import Bounds
 from nominal.core import NominalClient
+from nominal.core.bounds import Bounds
 from nominal.core.dataset_file import DatasetFile, IngestStatus
 from nominal.core.ingestion_job import IngestionJob, IngestionJobStatus, IngestType
 from nominal.exceptions import NominalError, NominalIngestFailed, NominalIngestTimeout, NominalNotFoundError
@@ -78,7 +75,7 @@ def _responses(*values: object) -> Callable[..., object]:
 
 def _serve_job(mock_clients: MagicMock, *statuses: ingest_jobs_pb2.IngestJobStatus.ValueType) -> None:
     """Serve the job status each successive refresh sees, repeating the last."""
-    mock_clients.grpc_ingest_jobs.GetIngestJob.side_effect = _responses(
+    mock_clients.ingest_jobs.GetIngestJob.side_effect = _responses(
         *(ingest_jobs_pb2.GetIngestJobResponse(ingest_job=_job_proto(status=s)) for s in statuses)
     )
 
@@ -112,13 +109,13 @@ def _ids(files: Sequence[DatasetFile]) -> list[str]:
 def test_cancel_calls_service_and_refreshes(mock_clients: MagicMock) -> None:
     """cancel() cancels the job server-side and leaves the local job reporting the new status."""
     job = IngestionJob._from_proto(mock_clients, _job_proto(status=ingest_jobs_pb2.INGEST_JOB_STATUS_IN_PROGRESS))
-    mock_clients.grpc_ingest_jobs.CancelIngestJob.return_value = ingest_jobs_pb2.CancelIngestJobResponse(
+    mock_clients.ingest_jobs.CancelIngestJob.return_value = ingest_jobs_pb2.CancelIngestJobResponse(
         ingest_job=_job_proto(status=ingest_jobs_pb2.INGEST_JOB_STATUS_CANCELLED)
     )
 
     result = job.cancel()
 
-    mock_clients.grpc_ingest_jobs.CancelIngestJob.assert_called_once_with(
+    mock_clients.ingest_jobs.CancelIngestJob.assert_called_once_with(
         ingest_jobs_pb2.CancelIngestJobRequest(ingest_job_rid=job.rid)
     )
     assert result is job
@@ -139,7 +136,7 @@ def test_dataset_files_returns_every_page(mock_clients: MagicMock) -> None:
 
 def test_file_bounds_spans_every_file_with_bounds(mock_clients: MagicMock) -> None:
     """file_bounds() runs from the earliest file start to the latest file end, skipping files without bounds."""
-    job = IngestionJob._from_conjure(mock_clients, _job_bean())
+    job = IngestionJob._from_proto(mock_clients, _job_proto())
     _serve_listing(
         mock_clients,
         _page(
@@ -168,7 +165,7 @@ def test_file_bounds_spans_every_file_with_bounds(mock_clients: MagicMock) -> No
 
 def test_file_bounds_is_none_before_any_file_has_bounds(mock_clients: MagicMock) -> None:
     """file_bounds() returns None rather than an empty range when no file has bounds yet."""
-    job = IngestionJob._from_conjure(mock_clients, _job_bean())
+    job = IngestionJob._from_proto(mock_clients, _job_proto())
     _serve_listing(mock_clients, _page(_file_bean("f1", IN_PROGRESS)))
 
     assert job.file_bounds() is None
@@ -209,7 +206,7 @@ def test_as_files_ingested_does_not_refetch_a_job_that_is_already_terminal(mock_
     _serve_refreshes(mock_clients, {"only": SUCCESS})
 
     assert _ids(list(job.as_files_ingested(poll_interval=FAST))) == ["only"]
-    mock_clients.grpc_ingest_jobs.GetIngestJob.assert_not_called()
+    mock_clients.ingest_jobs.GetIngestJob.assert_not_called()
 
 
 def test_as_files_ingested_yields_each_file_once_when_a_page_repeats_it(mock_clients: MagicMock) -> None:
@@ -244,7 +241,7 @@ def test_as_files_ingested_skips_relisting_files_while_the_produced_count_is_unc
 ) -> None:
     """The file list is not re-read on a poll where the job's produced file count has not moved."""
     job = IngestionJob._from_proto(mock_clients, _job_proto(status=ingest_jobs_pb2.INGEST_JOB_STATUS_IN_PROGRESS))
-    mock_clients.grpc_ingest_jobs.GetIngestJob.side_effect = _responses(
+    mock_clients.ingest_jobs.GetIngestJob.side_effect = _responses(
         ingest_jobs_pb2.GetIngestJobResponse(
             ingest_job=_job_proto(status=ingest_jobs_pb2.INGEST_JOB_STATUS_IN_PROGRESS, produced_file_count=1)
         ),
@@ -342,8 +339,8 @@ def test_as_files_ingested_stops_on_job_deletion(mock_clients: MagicMock, status
 
     assert _ids(list(job.as_files_ingested(poll_interval=FAST, timeout=timedelta(seconds=1)))) == ["landed"]
     assert job.status.value == status
-    assert job.status._to_conjure().name == status
-    mock_clients.grpc_ingest_jobs.GetIngestJob.assert_called_once()
+    assert job.status._to_proto() == api_status
+    mock_clients.ingest_jobs.GetIngestJob.assert_called_once()
 
 
 def test_as_files_ingested_stops_on_an_unrecognized_job_status(mock_clients: MagicMock) -> None:
@@ -421,7 +418,7 @@ def test_proto_conversion_preserves_optional_fields_and_nanoseconds(mock_clients
 def test_zero_produced_count_skips_running_job_listing(mock_clients) -> None:
     """An authoritative zero count avoids listing while the job is still running."""
     job = IngestionJob._from_proto(mock_clients, _job_proto(produced_file_count=0))
-    mock_clients.grpc_ingest_jobs.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(
+    mock_clients.ingest_jobs.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(
         ingest_job=_job_proto(produced_file_count=0)
     )
     assert job._poll_for_new_files(set()) == (True, [])
@@ -431,7 +428,7 @@ def test_zero_produced_count_skips_running_job_listing(mock_clients) -> None:
 def test_get_ingestion_job_translates_not_found(mock_clients, fake_rpc_error) -> None:
     """Missing jobs raise the SDK not-found error rather than a raw RPC error."""
     client = NominalClient(_clients=mock_clients)
-    mock_clients.grpc_ingest_jobs.GetIngestJob.side_effect = fake_rpc_error(grpc.StatusCode.NOT_FOUND)
+    mock_clients.ingest_jobs.GetIngestJob.side_effect = fake_rpc_error(grpc.StatusCode.NOT_FOUND)
     with pytest.raises(NominalNotFoundError):
         client.get_ingestion_job("missing")
 
@@ -440,29 +437,11 @@ def test_cancel_failure_preserves_snapshot(mock_clients, fake_rpc_error) -> None
     """Rejected cancellation raises an SDK error without changing the local job."""
     job = IngestionJob._from_proto(mock_clients, _job_proto())
     error = fake_rpc_error(grpc.StatusCode.FAILED_PRECONDITION)
-    mock_clients.grpc_ingest_jobs.CancelIngestJob.side_effect = error
+    mock_clients.ingest_jobs.CancelIngestJob.side_effect = error
     with pytest.raises(NominalError) as caught:
         job.cancel()
     assert caught.value.__cause__ is error
     assert job.status is IngestionJobStatus.IN_PROGRESS
-
-
-def test_conjure_search_result_refreshes_in_place_from_grpc(mock_clients) -> None:
-    """Search snapshots keep their identity when refreshed from the gRPC job service."""
-    raw = ingest_api.IngestJob(
-        ingest_job_rid="job",
-        status=ingest_api.IngestJobStatus.IN_PROGRESS,
-        ingest_type=ingest_api.IngestType.TABULAR,
-        created_by="user",
-        org_uuid="org",
-    )
-    job = IngestionJob._from_conjure(mock_clients, raw)
-    mock_clients.grpc_ingest_jobs.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(
-        ingest_job=ingest_jobs_pb2.IngestJob(rid="job", status=ingest_jobs_pb2.INGEST_JOB_STATUS_COMPLETED)
-    )
-    assert job.refresh() is job
-    assert job.status is IngestionJobStatus.COMPLETED
-    assert job.produced_file_count == 0
 
 
 @pytest.mark.parametrize(
@@ -492,62 +471,47 @@ def test_unknown_proto_type_is_readable(mock_clients) -> None:
 
 
 @pytest.mark.parametrize("truncated", [False, True])
-def test_get_ingestion_job_preserves_complete_origins(mock_clients, truncated) -> None:
-    """Only truncated gRPC origins trigger a compatibility read of the complete legacy list."""
+def test_get_ingestion_job_preserves_complete_origins(mock_clients: MagicMock, truncated: bool) -> None:
+    """A truncated origin list is replaced with all pages in recorded order, including duplicates."""
     raw = _job_proto()
     raw.origins.CopyFrom(ingest_jobs_pb2.IngestJobOrigins(paths=["first"], truncated=truncated))
-    mock_clients.grpc_ingest_jobs.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(ingest_job=raw)
-    mock_clients.ingest_jobs.get_ingest_job.return_value = ingest_api.IngestJob(
-        ingest_job_rid=raw.rid,
-        status=ingest_api.IngestJobStatus.COMPLETED,
-        ingest_type=ingest_api.IngestType.TABULAR,
-        created_by="user",
-        org_uuid="org",
-        origin_files=["first", "second"],
-    )
+    mock_clients.ingest_jobs.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(ingest_job=raw)
+    list_origins = mock_clients.ingest_jobs.ListIngestJobOrigins
+    list_origins.side_effect = [
+        ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["first", "first"], next_page_token="next"),
+        ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["last"]),
+    ]
+
     job = NominalClient(_clients=mock_clients).get_ingestion_job(raw.rid)
-    assert job.status is IngestionJobStatus.IN_PROGRESS
-    assert job.origin_files == (("first", "second") if truncated else ("first",))
-    if truncated:
-        mock_clients.ingest_jobs.get_ingest_job.assert_called_once_with(mock_clients.auth_header, raw.rid)
-    else:
-        mock_clients.ingest_jobs.get_ingest_job.assert_not_called()
 
-
-def test_cancel_preserves_complete_origins(mock_clients) -> None:
-    """Cancellation hydrates truncated origins while keeping the authoritative cancellation status."""
-    job = IngestionJob._from_proto(mock_clients, _job_proto())
-    raw = _job_proto(status=ingest_jobs_pb2.INGEST_JOB_STATUS_CANCELLED)
-    raw.origins.CopyFrom(ingest_jobs_pb2.IngestJobOrigins(paths=["first"], truncated=True))
-    mock_clients.grpc_ingest_jobs.CancelIngestJob.return_value = ingest_jobs_pb2.CancelIngestJobResponse(ingest_job=raw)
-    mock_clients.ingest_jobs.get_ingest_job.return_value = ingest_api.IngestJob(
-        ingest_job_rid=raw.rid,
-        status=ingest_api.IngestJobStatus.COMPLETED,
-        ingest_type=ingest_api.IngestType.TABULAR,
-        created_by="user",
-        org_uuid="org",
-        origin_files=["first", "second"],
+    assert job.origin_files == (("first", "first", "last") if truncated else ("first",))
+    requests = [call.args[0] for call in list_origins.call_args_list]
+    assert requests == (
+        [
+            ingest_jobs_pb2.ListIngestJobOriginsRequest(ingest_job_rid=raw.rid),
+            ingest_jobs_pb2.ListIngestJobOriginsRequest(ingest_job_rid=raw.rid, page_token="next"),
+        ]
+        if truncated
+        else []
     )
-    assert job.cancel() is job
-    assert job.status is IngestionJobStatus.CANCELLED
-    assert job.origin_files == ("first", "second")
 
 
-def test_cancel_updates_snapshot_when_origin_lookup_fails(mock_clients) -> None:
-    """A failed compatibility read cannot hide a cancellation that already succeeded."""
+def test_cancel_updates_snapshot_when_origin_lookup_fails(mock_clients, fake_rpc_error) -> None:
+    """A later origin page can fail after cancellation already succeeded."""
     job = IngestionJob._from_proto(mock_clients, _job_proto())
     raw = _job_proto(status=ingest_jobs_pb2.INGEST_JOB_STATUS_CANCELLED)
     raw.origins.CopyFrom(ingest_jobs_pb2.IngestJobOrigins(paths=["first"], truncated=True))
-    mock_clients.grpc_ingest_jobs.CancelIngestJob.return_value = ingest_jobs_pb2.CancelIngestJobResponse(ingest_job=raw)
-    response = requests.Response()
-    response.status_code = 503
-    error = ConjureHTTPError(requests.HTTPError("Origin lookup unavailable", response=response))
-    mock_clients.ingest_jobs.get_ingest_job.side_effect = error
+    mock_clients.ingest_jobs.CancelIngestJob.return_value = ingest_jobs_pb2.CancelIngestJobResponse(ingest_job=raw)
+    error = fake_rpc_error(grpc.StatusCode.NOT_FOUND)
+    mock_clients.ingest_jobs.ListIngestJobOrigins.side_effect = [
+        ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["other"], next_page_token="next"),
+        error,
+    ]
 
-    with pytest.raises(ConjureHTTPError) as raised:
+    with pytest.raises(NominalNotFoundError) as raised:
         job.cancel()
 
-    assert raised.value is error
+    assert raised.value.__cause__ is error
     assert job.status is IngestionJobStatus.CANCELLED
     assert job.origin_files == ("first",)
-    mock_clients.grpc_ingest_jobs.CancelIngestJob.assert_called_once()
+    mock_clients.ingest_jobs.CancelIngestJob.assert_called_once()

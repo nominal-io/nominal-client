@@ -42,9 +42,7 @@ def clients() -> MagicMock:
     clients.auth_header = "Bearer t"
     clients.resolve_default_workspace_rid.return_value = _WORKSPACE_RID
     clients.ingest.ingest.return_value.ingest_job_rid = _JOB_RID
-    clients.grpc_ingest_jobs.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(
-        ingest_job=_raw_ingest_job()
-    )
+    clients.ingest_jobs.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(ingest_job=_raw_ingest_job())
     # The time-range write reads properties back before replacing the map.
     clients.spatial.GetSpatial.return_value = spatial_pb2.GetSpatialResponse(spatial=_raw_spatial())
     clients.spatial.UpdateSpatial.return_value = spatial_pb2.UpdateSpatialResponse(spatial=_raw_spatial())
@@ -495,9 +493,7 @@ def test_ingest_time_metadata_preserves_nanoseconds_and_order(
     assert request.spatial.end_timestamp.ToNanoseconds() == 44_999_999_999
     assert set(request.update_mask.paths) == {"source_handle", "properties", "start_timestamp", "end_timestamp"}
     calls = [entry[0] for entry in clients.mock_calls]
-    assert (
-        calls.index("ingest.ingest") < calls.index("grpc_ingest_jobs.GetIngestJob") < calls.index("spatial.GetSpatial")
-    )
+    assert calls.index("ingest.ingest") < calls.index("ingest_jobs.GetIngestJob") < calls.index("spatial.GetSpatial")
     assert calls.index("spatial.GetSpatial") < calls.index("spatial.UpdateSpatial")
 
 
