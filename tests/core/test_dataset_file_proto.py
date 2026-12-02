@@ -6,6 +6,7 @@ from google.protobuf.timestamp_pb2 import Timestamp
 from nominal.core import Dataset
 from nominal.core.bounds import Bounds
 from nominal.core.dataset_file import DatasetFile, IngestStatus, _dataset_file_from_proto
+from nominal.core.retention import KeepForever
 from nominal.core.video_dataset_file import VideoDatasetFile
 from nominal.protos.datasets.v1 import dataset_files_pb2 as files_pb
 from nominal.protos.ingest.v2 import common_pb2
@@ -137,16 +138,29 @@ def test_origin_uri_lookup_follows_pages_and_matches_path():
     ]
 
 
-def test_dataset_file_search_preserves_truncation_and_pages(caplog, make_enriched_dataset):
+@pytest.fixture
+def dataset(mock_clients: MagicMock) -> Dataset:
+    return Dataset(
+        rid="dataset",
+        name="test",
+        description=None,
+        bounds=None,
+        properties={},
+        labels=[],
+        is_archived=False,
+        retention_policy=KeepForever(),
+        _clients=mock_clients,
+    )
+
+
+def test_dataset_file_search_preserves_truncation_and_pages(caplog, dataset, mock_clients):
     """Search retains whole-second overlap bounds, empty-tag match-all semantics, ordering, and page cursors."""
-    clients = MagicMock()
-    dataset = Dataset._from_conjure(clients, make_enriched_dataset(rid="dataset"))
-    clients.dataset_files.SearchDatasetFiles.side_effect = [
+    mock_clients.dataset_files.SearchDatasetFiles.side_effect = [
         files_pb.SearchDatasetFilesResponse(dataset_files=[files_pb.DatasetFile(id="first")], next_page_token="next"),
         files_pb.SearchDatasetFilesResponse(dataset_files=[files_pb.DatasetFile(id="second")]),
     ]
     assert [file.id for file in dataset.search_files(start=-1, file_tags={})] == ["first", "second"]
-    requests = [call.args[0] for call in clients.dataset_files.SearchDatasetFiles.call_args_list]
+    requests = [call.args[0] for call in mock_clients.dataset_files.SearchDatasetFiles.call_args_list]
     assert [request.page_token for request in requests] == ["", "next"]
     for request in requests:
         assert request.dataset_rid == "dataset"
@@ -159,11 +173,9 @@ def test_dataset_file_search_preserves_truncation_and_pages(caplog, make_enriche
     assert "Truncating sub-second precision" in caplog.text
 
 
-def test_list_files_filters_success_across_pages_and_retains_video_subtype(make_enriched_dataset):
+def test_list_files_filters_success_across_pages_and_retains_video_subtype(dataset, mock_clients):
     """Lazy listing advances empty-success pages and returns only successful files, including videos."""
-    clients = MagicMock()
-    dataset = Dataset._from_conjure(clients, make_enriched_dataset(rid="dataset"))
-    clients.dataset_files.ListDatasetFiles.side_effect = [
+    mock_clients.dataset_files.ListDatasetFiles.side_effect = [
         files_pb.ListDatasetFilesResponse(
             dataset_files=[
                 files_pb.DatasetFile(
@@ -183,26 +195,24 @@ def test_list_files_filters_success_across_pages_and_retains_video_subtype(make_
         ),
     ]
     files = dataset.list_files()
-    clients.dataset_files.ListDatasetFiles.assert_not_called()
+    mock_clients.dataset_files.ListDatasetFiles.assert_not_called()
     results = list(files)
     assert [file.id for file in results] == ["video"]
     assert isinstance(results[0], VideoDatasetFile)
-    assert [call.args[0].page_token for call in clients.dataset_files.ListDatasetFiles.call_args_list] == [
+    assert [call.args[0].page_token for call in mock_clients.dataset_files.ListDatasetFiles.call_args_list] == [
         "",
         "next",
     ]
 
 
 @pytest.mark.parametrize("file_tags", [None, {}])
-def test_dataset_file_search_without_filters_uses_unbounded_range(file_tags, make_enriched_dataset):
+def test_dataset_file_search_without_filters_uses_unbounded_range(file_tags, dataset, mock_clients):
     """No filters match all files using a valid query, including files without bounds."""
-    clients = MagicMock()
-    dataset = Dataset._from_conjure(clients, make_enriched_dataset(rid="dataset"))
-    clients.dataset_files.SearchDatasetFiles.return_value = files_pb.SearchDatasetFilesResponse(
+    mock_clients.dataset_files.SearchDatasetFiles.return_value = files_pb.SearchDatasetFilesResponse(
         dataset_files=[files_pb.DatasetFile(id="without-bounds")]
     )
     assert [file.id for file in dataset.search_files(file_tags=file_tags)] == ["without-bounds"]
-    query = clients.dataset_files.SearchDatasetFiles.call_args.args[0].query
+    query = mock_clients.dataset_files.SearchDatasetFiles.call_args.args[0].query
     assert query.WhichOneof("query") == "data_time_range"
     assert not query.data_time_range.HasField("start")
     assert not query.data_time_range.HasField("end")
