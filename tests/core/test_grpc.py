@@ -188,10 +188,13 @@ def _patch_channel(monkeypatch) -> tuple[MagicMock, MagicMock, MagicMock]:
 
 
 @pytest.mark.parametrize(("configured", "expected"), [(300.0, 3600.0), (7200.0, 7200.0)])
-def test_export_deadline_honors_longer_configurations(configured: float, expected: float) -> None:
+def test_method_deadline_honors_longer_configurations(configured: float, expected: float) -> None:
+    """Choose the longer of the configured timeout and the minimum for this method."""
     continuation = MagicMock()
-    details = _details()._replace(method="/nominal.dataexports.v1.DataExportService/StreamExport")
-    _DefaultDeadlineInterceptor(configured).intercept_unary_stream(continuation, details, object())
+    details = _details()
+    _DefaultDeadlineInterceptor(configured, {details.method: 3600.0}).intercept_unary_stream(
+        continuation, details, object()
+    )
     assert continuation.call_args.args[0].timeout == expected
 
 
