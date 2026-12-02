@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.188.0](https://github.com/nominal-io/nominal-client/compare/v1.187.0...v1.188.0) (2026-12-02)
+
+
+### Features
+
+* add experimental generative apps publishing ([#1353](https://github.com/nominal-io/nominal-client/issues/1353)) ([250d8b9](https://github.com/nominal-io/nominal-client/commit/250d8b9168f332102f1b846c6dded5c7f93e3490))
+* **video:** refresh WHIP credentials when the server rejects the token ([#1292](https://github.com/nominal-io/nominal-client/issues/1292)) ([db7d2ee](https://github.com/nominal-io/nominal-client/commit/db7d2ee0fcc8cf9777264b72a52a5197575cb74a))
+
+
+### Bug Fixes
+
+* reconnect gRPC channels that sat idle for a minute ([#1373](https://github.com/nominal-io/nominal-client/issues/1373)) ([ebb93b3](https://github.com/nominal-io/nominal-client/commit/ebb93b31070e80d0a52f157d21ff7c5c8c504669))
+
 ## [1.187.0](https://github.com/nominal-io/nominal-client/compare/v1.186.0...v1.187.0) (2026-11-26)
 
 
