@@ -14,7 +14,6 @@ from nominal_api import (
     datasource_api,
     ingest_api,
     scout_video_api,
-    storage_writer_api,
 )
 
 from nominal._utils import batched
@@ -61,6 +60,7 @@ from nominal.core.video_dataset_file import VideoDatasetFile, _dataset_file_from
 from nominal.exceptions import NominalIngestError, NominalVideoTimestampModeError
 from nominal.protos.authentication.users.v1 import users_pb2_grpc
 from nominal.protos.authorization.roles.v1 import roles_pb2_grpc
+from nominal.protos.channel_writer.v1 import nominal_channel_writer_pb2_grpc
 from nominal.protos.channelmetadata.v1 import channel_metadata_pb2
 from nominal.protos.datasets.v1 import dataset_files_pb2, datasets_pb2, datasets_pb2_grpc
 from nominal.protos.seriesmetadata.v1 import series_metadata_pb2, series_metadata_pb2_grpc
@@ -116,7 +116,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         @property
         def units(self) -> units_pb2_grpc.UnitsServiceStub: ...
         @property
-        def storage_writer(self) -> storage_writer_api.NominalChannelWriterService: ...
+        def storage_writer(self) -> nominal_channel_writer_pb2_grpc.NominalChannelWriterServiceStub: ...
         @property
         def proto_write(self) -> ProtoWriteService: ...
         @property

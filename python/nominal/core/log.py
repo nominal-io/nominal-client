@@ -5,13 +5,13 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Iterable, Mapping, Self
 
-from nominal_api import storage_writer_api
+from google.protobuf import timestamp_pb2
 
 from nominal._utils import batched
-from nominal.protos.compute.v1 import log_predicates_pb2, result_common_pb2
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.protos.channel_writer.v1 import nominal_channel_writer_pb2 as writer_pb
 from nominal.protos.channel_writer.v1 import nominal_channel_writer_pb2_grpc
+from nominal.protos.compute.v1 import log_predicates_pb2, result_common_pb2
 from nominal.protos.direct_channel_writer_common.v2 import direct_channel_writer_common_pb2
 from nominal.ts import IntegralNanosecondsUTC, _SecondsNanos
 
@@ -38,14 +38,6 @@ class LogPoint:
             timestamp=_SecondsNanos.from_flexible(timestamp).to_nanoseconds(),
             message=message,
             args=_EMPTY_MAP if args is None else MappingProxyType(args),
-        )
-
-    @classmethod
-    def _from_conjure(cls, point: storage_writer_api.LogPoint) -> Self:
-        return cls(
-            timestamp=_SecondsNanos.from_api(point.timestamp).to_nanoseconds(),
-            message=point.value.message,
-            args=MappingProxyType(point.value.args),
         )
 
     @classmethod

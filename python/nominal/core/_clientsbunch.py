@@ -15,7 +15,6 @@ from nominal_api import (
     scout_dataexport_api,
     scout_datasource,
     scout_video,
-    storage_writer_api,
 )
 
 from nominal._utils.dataclass_tools import LazyField
@@ -158,7 +157,6 @@ class ClientsBunch:
     notebook: scout.NotebookService
     proto_write: ProtoWriteService
     series_metadata: series_metadata_pb2_grpc.SeriesMetadataServiceStub
-    storage_writer: storage_writer_api.NominalChannelWriterService
     template: scout.TemplateService
     video_file: scout_video.VideoFileService
     video: scout_video.VideoService
@@ -377,7 +375,6 @@ class ClientsBunch:
             notebook=client_factory(scout.NotebookService),
             proto_write=client_factory(ProtoWriteService),
             series_metadata=grpc_factory(series_metadata_pb2_grpc.SeriesMetadataServiceStub),
-            storage_writer=client_factory(storage_writer_api.NominalChannelWriterService),
             template=client_factory(scout.TemplateService),
             video_file=client_factory(scout_video.VideoFileService),
             video=client_factory(scout_video.VideoService),
