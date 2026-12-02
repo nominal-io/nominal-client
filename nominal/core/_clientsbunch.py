@@ -35,6 +35,7 @@ from nominal.protos.authorization.roles.v1 import roles_pb2_grpc
 from nominal.protos.channelmetadata.v1 import channel_metadata_pb2_grpc
 from nominal.protos.comments.v1 import comments_pb2_grpc
 from nominal.protos.compute.v1 import compute_pb2_grpc
+from nominal.protos.dataexports.v1 import data_exports_pb2_grpc
 from nominal.protos.datareview.v2 import data_review_pb2_grpc
 from nominal.protos.datasets.v1 import dataset_files_pb2_grpc, datasets_pb2_grpc
 from nominal.protos.event.v2 import event_pb2_grpc
@@ -149,6 +150,7 @@ class ClientsBunch:
     checklist: scout_checks_api.ChecklistService
     compute: compute_pb2_grpc.ComputeServiceStub
     dataexport: scout_dataexport_api.DataExportService
+    grpc_dataexport: data_exports_pb2_grpc.DataExportServiceStub
     datasource: scout_datasource.DataSourceService
     ingest: ingest_api.IngestService
     notebook: scout.NotebookService
@@ -344,6 +346,7 @@ class ClientsBunch:
             checklist=client_factory(scout_checks_api.ChecklistService),
             compute=grpc_factory(compute_pb2_grpc.ComputeServiceStub),
             dataexport=client_factory(scout_dataexport_api.DataExportService),
+            grpc_dataexport=grpc_factory(data_exports_pb2_grpc.DataExportServiceStub),
             datasource=client_factory(scout_datasource.DataSourceService),
             ingest=client_factory(ingest_api.IngestService),
             notebook=client_factory(scout.NotebookService),

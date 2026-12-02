@@ -249,9 +249,8 @@ class _AuthMetadataInterceptor(_ClientCallDetailsInterceptor):
 class _DefaultDeadlineInterceptor(_ClientCallDetailsInterceptor):
     """Applies a default per-call deadline when the caller didn't set one.
 
-    Mirrors conjure passing `read_timeout` to each request. Because this interceptor runs per call (inside
-    retry), every attempt gets a fresh deadline, matching conjure's per-request timeout. A deadline the
-    caller set explicitly is left untouched.
+    gRPC deadlines cover the entire call. StreamExport gets at least one hour to deliver the file,
+    including time spent consuming earlier chunks. Explicit per-call deadlines take precedence.
     """
 
     def __init__(self, default_timeout_s: float) -> None:
@@ -260,7 +259,10 @@ class _DefaultDeadlineInterceptor(_ClientCallDetailsInterceptor):
     def _amend(self, details: grpc.ClientCallDetails) -> grpc.ClientCallDetails:
         if details.timeout is not None:
             return details
-        return _replace_call_details(details, timeout=self._default_timeout_s)
+        timeout = self._default_timeout_s
+        if details.method == "/nominal.dataexports.v1.DataExportService/StreamExport":
+            timeout = max(timeout, 3600.0)
+        return _replace_call_details(details, timeout=timeout)
 
 
 def create_grpc_channel(
