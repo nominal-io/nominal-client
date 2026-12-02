@@ -24,6 +24,7 @@ from conjure_python_client import ServiceConfiguration, SslConfiguration
 from google.api import http_pb2  # type: ignore[import-untyped]
 from requests.adapters import BaseAdapter
 
+from nominal.core._utils.ai_agent import AI_AGENT_HEADER, ai_agent_header_value
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core._utils.networking import HeaderProvider
 from nominal.exceptions import HeaderConflictError, NominalAlreadyExistsError, NominalConfigError
@@ -466,13 +467,14 @@ def test_server_streaming_failure_raises_its_grpc_status_when_iterated() -> None
     assert exc_info.value.code() is grpc.StatusCode.INVALID_ARGUMENT
 
 
-def test_request_carries_the_clients_token_and_user_agent() -> None:
-    """Each request is sent with the client's bearer token and user agent."""
+def test_request_carries_the_clients_token_user_agent_and_ai_agent() -> None:
+    """Each request is sent with the client's bearer token, user agent and AI agent header."""
     adapter = _RecordingAdapter()
     stub = workspaces_pb2_grpc.WorkspaceServiceStub(_recorded_channel(adapter))
     stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
     assert adapter.requests[0].headers["authorization"] == "Bearer test"
     assert adapter.requests[0].headers["user-agent"] == "test-agent"
+    assert adapter.requests[0].headers[AI_AGENT_HEADER] == ai_agent_header_value()
 
 
 def test_netrc_entry_does_not_replace_the_token(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
