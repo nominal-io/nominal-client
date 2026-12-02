@@ -83,15 +83,15 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
 
     class _Clients(HasScoutParams, Protocol):
         @property
-        def generative_apps(self) -> app_pb2_grpc.NovaServiceStub: ...
+        def nova(self) -> app_pb2_grpc.NovaServiceStub: ...
         @property
-        def generative_app_versions(self) -> app_version_pb2_grpc.AppVersionServiceStub: ...
+        def app_version(self) -> app_version_pb2_grpc.AppVersionServiceStub: ...
         @property
         def upload(self) -> uploads_pb2_grpc.UploadServiceStub: ...
 
     def _get_latest_api(self) -> app_pb2.App:
         with translate_grpc_errors():
-            return self._clients.generative_apps.GetApp(app_pb2.GetAppRequest(app_rid=self.rid)).app
+            return self._clients.nova.GetApp(app_pb2.GetAppRequest(app_rid=self.rid)).app
 
     def publish_html(self, html: str, tag: str, *, source: str | None = None) -> GenerativeAppVersion:
         """Publish a page as a new sandboxed version of this app.
@@ -149,7 +149,7 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
             sandboxed_bundle=app_version_pb2.SandboxedAppBundle(upload_object_key=upload_key),
         )
         with translate_grpc_errors():
-            response = self._clients.generative_app_versions.CreateAppVersion(request)
+            response = self._clients.app_version.CreateAppVersion(request)
         return GenerativeAppVersion._from_proto(response.app_version)
 
     def list_versions(self) -> Sequence[GenerativeAppVersion]:
@@ -166,9 +166,7 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
 
         return [
             GenerativeAppVersion._from_proto(version)
-            for response in paginate_grpc(
-                self._clients.generative_app_versions.SearchAppVersions, request_factory=factory
-            )
+            for response in paginate_grpc(self._clients.app_version.SearchAppVersions, request_factory=factory)
             for version in response.app_versions
         ]
 
@@ -192,7 +190,7 @@ def get_generative_app(client: NominalClient, rid: str) -> GenerativeApp:
         NominalNotFoundError: If no app with the given RID exists or it is not accessible to the user.
     """
     with translate_grpc_errors():
-        response = client._clients.generative_apps.GetApp(app_pb2.GetAppRequest(app_rid=rid))
+        response = client._clients.nova.GetApp(app_pb2.GetAppRequest(app_rid=rid))
     return GenerativeApp._from_proto(client._clients, response.app)
 
 

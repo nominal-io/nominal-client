@@ -38,13 +38,11 @@ def uploads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str | None, bytes]]:
 
 def _app() -> tuple[GenerativeApp, MagicMock]:
     clients = MagicMock()
-    clients.generative_app_versions.CreateAppVersion.side_effect = lambda request: (
-        app_version_pb2.CreateAppVersionResponse(
-            app_version=app_version_pb2.AppVersion(
-                rid="ri.nova.main.app-version.3",
-                tag=request.app_version.tag,
-                trust=app_version_pb2.APP_VERSION_TRUST_SANDBOXED,
-            )
+    clients.app_version.CreateAppVersion.side_effect = lambda request: app_version_pb2.CreateAppVersionResponse(
+        app_version=app_version_pb2.AppVersion(
+            rid="ri.nova.main.app-version.3",
+            tag=request.app_version.tag,
+            trust=app_version_pb2.APP_VERSION_TRUST_SANDBOXED,
         )
     )
     app = GenerativeApp._from_proto(clients, app_pb2.App(rid=_APP, workspace_rid=_WORKSPACE, name="a", title="A"))
@@ -72,7 +70,7 @@ def test_publish_html_uploads_a_ustar_bundle_and_creates_a_sandboxed_version(upl
         assert {m.name: tar.extractfile(m).read() for m in members} == expected  # type: ignore[union-attr]
     assert all(m.isfile() for m in members)
 
-    (call,) = clients.generative_app_versions.CreateAppVersion.call_args_list
+    (call,) = clients.app_version.CreateAppVersion.call_args_list
     request: app_version_pb2.CreateAppVersionRequest = call.args[0]
     assert request.app_version == app_version_pb2.AppVersion(app_rid=_APP, tag="release-1")
     assert request.sandboxed_bundle.upload_object_key == _KEY
@@ -94,7 +92,7 @@ def test_publish_html_rejects_empty_files_before_uploading(uploads, html, source
         app.publish_html(html, "release-1", source=source)
 
     assert uploads == []
-    clients.generative_app_versions.CreateAppVersion.assert_not_called()
+    clients.app_version.CreateAppVersion.assert_not_called()
 
 
 @pytest.mark.parametrize("tag", ["0", "v1.2_rc-3", "a" * 128])
@@ -114,14 +112,14 @@ def test_publish_html_rejects_an_invalid_tag_before_uploading(uploads, tag) -> N
         app.publish_html("<p>hi</p>", tag)
 
     assert uploads == []
-    clients.generative_app_versions.CreateAppVersion.assert_not_called()
+    clients.app_version.CreateAppVersion.assert_not_called()
 
 
 def test_list_versions_reads_every_page_and_converts_each_version() -> None:
     """Listing reads every page and reports each version's creation time and trust, unset trust included."""
     app, clients = _app()
     created = Timestamp(seconds=1, nanos=5)
-    clients.generative_app_versions.SearchAppVersions.side_effect = [
+    clients.app_version.SearchAppVersions.side_effect = [
         app_version_pb2.SearchAppVersionsResponse(
             app_versions=[
                 app_version_pb2.AppVersion(rid="v2", tag="b", trust=app_version_pb2.APP_VERSION_TRUST_SANDBOXED)
@@ -145,7 +143,7 @@ def test_list_versions_reads_every_page_and_converts_each_version() -> None:
         ("v1", GenerativeAppVersionTrust.SIGNED, 1_000_000_005),
         ("v0", GenerativeAppVersionTrust.UNKNOWN, 0),
     ]
-    requests = [call.args[0] for call in clients.generative_app_versions.SearchAppVersions.call_args_list]
+    requests = [call.args[0] for call in clients.app_version.SearchAppVersions.call_args_list]
     assert [(r.app_rid, r.HasField("page_token"), r.page_token) for r in requests] == [
         (_APP, False, ""),
         (_APP, True, "next"),
@@ -156,11 +154,11 @@ def test_list_versions_reads_every_page_and_converts_each_version() -> None:
 def test_get_generative_app_reads_default_version_presence(default_version_rid) -> None:
     """An app with no default version has None rather than an empty RID."""
     clients = MagicMock()
-    clients.generative_apps.GetApp.return_value = app_pb2.GetAppResponse(
+    clients.nova.GetApp.return_value = app_pb2.GetAppResponse(
         app=app_pb2.App(rid=_APP, workspace_rid=_WORKSPACE, default_version_rid=default_version_rid)
     )
 
     app = get_generative_app(NominalClient(_clients=clients), _APP)
 
-    clients.generative_apps.GetApp.assert_called_once_with(app_pb2.GetAppRequest(app_rid=_APP))
+    clients.nova.GetApp.assert_called_once_with(app_pb2.GetAppRequest(app_rid=_APP))
     assert (app.workspace_rid, app.default_version_rid) == (_WORKSPACE, default_version_rid)

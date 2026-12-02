@@ -161,6 +161,7 @@ class ClientsBunch:
     # GRPC services
     api_keys: api_keys_pb2_grpc.ApiKeyServiceStub
     upload: uploads_pb2_grpc.UploadServiceStub
+    app_version: app_version_pb2_grpc.AppVersionServiceStub
     assets: asset_pb2_grpc.AssetServiceStub
     attachment: attachments_pb2_grpc.AttachmentServiceStub
     channel_metadata: channel_metadata_pb2_grpc.ChannelMetadataServiceStub
@@ -169,13 +170,12 @@ class ClientsBunch:
     datareview: data_review_pb2_grpc.DataReviewServiceStub
     dataset_retention: dataset_retention_pb2_grpc.DatasetRetentionServiceStub
     event: event_pb2_grpc.EventServiceStub
-    generative_apps: app_pb2_grpc.NovaServiceStub
-    generative_app_versions: app_version_pb2_grpc.AppVersionServiceStub
     drive_files: files_pb2_grpc.FilesServiceStub
     drives: drives_pb2_grpc.DrivesServiceStub
     ingest_v2: ingest_service_pb2_grpc.IngestServiceStub
     integrations: integrations_pb2_grpc.IntegrationsServiceStub
     markings: markings_pb2_grpc.MarkingServiceStub
+    nova: app_pb2_grpc.NovaServiceStub
     registry: registry_pb2_grpc.RegistryServiceStub
     roles: roles_pb2_grpc.RoleServiceStub
     run: run_service_pb2_grpc.RunServiceStub
@@ -353,6 +353,7 @@ class ClientsBunch:
             # GRPC Service Stubs
             api_keys=grpc_factory(api_keys_pb2_grpc.ApiKeyServiceStub),
             upload=grpc_factory(uploads_pb2_grpc.UploadServiceStub),
+            app_version=grpc_factory(app_version_pb2_grpc.AppVersionServiceStub),
             assets=grpc_factory(asset_pb2_grpc.AssetServiceStub),
             attachment=grpc_factory(attachments_pb2_grpc.AttachmentServiceStub),
             channel_metadata=grpc_factory(channel_metadata_pb2_grpc.ChannelMetadataServiceStub),
@@ -361,13 +362,12 @@ class ClientsBunch:
             datareview=grpc_factory(data_review_pb2_grpc.DataReviewServiceStub),
             dataset_retention=grpc_factory(dataset_retention_pb2_grpc.DatasetRetentionServiceStub),
             event=grpc_factory(event_pb2_grpc.EventServiceStub),
-            generative_apps=grpc_factory(app_pb2_grpc.NovaServiceStub),
-            generative_app_versions=grpc_factory(app_version_pb2_grpc.AppVersionServiceStub),
             drive_files=grpc_factory(files_pb2_grpc.FilesServiceStub),
             drives=grpc_factory(drives_pb2_grpc.DrivesServiceStub),
             ingest_v2=grpc_factory(ingest_service_pb2_grpc.IngestServiceStub),
             integrations=grpc_factory(integrations_pb2_grpc.IntegrationsServiceStub),
             markings=grpc_factory(markings_pb2_grpc.MarkingServiceStub),
+            nova=grpc_factory(app_pb2_grpc.NovaServiceStub),
             registry=grpc_factory(registry_pb2_grpc.RegistryServiceStub),
             roles=grpc_factory(roles_pb2_grpc.RoleServiceStub),
             run=grpc_factory(run_service_pb2_grpc.RunServiceStub),
