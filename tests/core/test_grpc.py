@@ -209,10 +209,7 @@ def test_create_grpc_channel_wires_credentials_options_and_interceptors(monkeypa
     assert "retryPolicy" in options["grpc.service_config"]
     assert options["grpc.max_send_message_length"] == 2**31 - 1
     assert options["grpc.max_receive_message_length"] == 2**31 - 1
-    assert options["grpc.keepalive_time_ms"] == 15_000
-    assert options["grpc.keepalive_timeout_ms"] == options["grpc.http2.ping_timeout_ms"] == 10_000
-    # Pings on a connection with no call outstanding are off by default, and servers may reject them.
-    assert "grpc.keepalive_permit_without_calls" not in options
+    assert options["grpc.client_idle_timeout_ms"] == 60_000
     assert intercept_channel.call_args.args[0] == "raw-channel"
     assert len(intercept_channel.call_args.args[1:]) == 2
 
@@ -260,11 +257,10 @@ def relayed_server() -> Iterator[tuple[str, list[threading.Event]]]:
             server.stop(0).wait()
 
 
-def test_call_on_a_connection_that_stopped_answering_is_retried_on_a_new_one(monkeypatch, relayed_server) -> None:
-    """Keepalive closes a connection that died without notice, so the waiting call is retried, not timed out."""
+def test_idle_channel_reconnects_instead_of_reusing_a_connection_that_died(monkeypatch, relayed_server) -> None:
+    """A channel that sat idle drops its connection, so the next call does not go out on one that died meanwhile."""
     base_url, silenced = relayed_server
-    monkeypatch.setattr(grpc_tools, "_KEEPALIVE_TIME_MS", 200)
-    monkeypatch.setattr(grpc_tools, "_KEEPALIVE_TIMEOUT_MS", 200)
+    monkeypatch.setattr(grpc_tools, "_CLIENT_IDLE_TIMEOUT_MS", 1000)  # the shortest timeout gRPC accepts
     channel = create_grpc_channel(
         api_base_url=base_url,
         service_config=_config(),
@@ -273,8 +269,11 @@ def test_call_on_a_connection_that_stopped_answering_is_retried_on_a_new_one(mon
         header_provider=None,
     )
     call = channel.unary_unary("/test.Service/Method")
+    went_idle = threading.Event()
     with channel:
         assert call(b"") == b"ok"
+        channel.subscribe(lambda state: went_idle.set() if state is grpc.ChannelConnectivity.IDLE else None)
+        assert went_idle.wait(timeout=10)
         silenced[0].set()
         assert call(b"", timeout=10) == b"ok"
     assert len(silenced) == 2
