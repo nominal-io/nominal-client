@@ -164,23 +164,28 @@ If there are metrics provided by upstream users of this library - such as the Py
 be excluded from the metrics above (where possible - e.g for metric-only requests and when fetching newest/oldest data timestamps). All metrics - including the
 ones added by this library - are appended into the existing requests the library makes, so overhead is minimal.
 
-### Uploading the fallback file on close
+### Uploading the fallback file
 
-With `upload_on_close`, requests that failed or timed out still reach the dataset: when the stream is dropped, the
-fallback file is uploaded to Nominal and ingested into the stream's dataset. If the upload fails or exceeds its
-timeout, the file stays on disk and the failure is logged.
+With `with_file_fallback`, requests that fail or time out are written to a local avro file instead
+of being dropped. That data is not in Nominal until the file is uploaded. Close the stream explicitly
+to find out whether there is anything to upload, then upload it with `FallbackUploader`:
 
 ```rust,ignore
-use nominal_streaming::close::UploadOnCloseOpts;
+use nominal_streaming::upload::{FallbackUploader, UploaderOpts};
 
-let stream = NominalDatasetStreamBuilder::new()
-    .stream_to_core(token, dataset_rid, handle)
-    .with_file_fallback("fallback.avro")
-    .upload_on_close(UploadOnCloseOpts::default().with_delete_after_ingest(true))
-    .build();
+let report = stream.close();
+if let (Some(path), Some(dataset_rid)) = (&report.fallback_file, &report.dataset_rid) {
+    let uploader = FallbackUploader::new(clients, handle.clone(), token, UploaderOpts::default());
+    match handle.block_on(uploader.upload(path, dataset_rid)) {
+        Ok(_) => std::fs::remove_file(path)?,
+        Err(e) => eprintln!("{} was not uploaded: {e}", path.display()),
+    }
+}
 ```
 
-To handle those files some other way, implement [`CloseHandler`](close::CloseHandler) and pass it to `on_close`.
+`close` only delivers buffered points; it never uploads on its own. Dropping a stream without calling
+`close` logs a warning when the fallback file holds data. `FallbackUploader` also works on files left
+by an earlier run that exited without closing its stream.
 
 ### Logging errors
 
@@ -198,7 +203,6 @@ let stream = NominalDatasetStreamBuilder::new()
 
 pub mod ai_agent;
 pub mod client;
-pub mod close;
 pub mod consumer;
 pub mod listener;
 pub mod log;
