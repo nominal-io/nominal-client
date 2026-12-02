@@ -9,7 +9,7 @@ import pytest
 from nominal.core._checklist_types import Priority
 from nominal.core._event_types import EventType, SearchEventOriginType, SearchEventOriginTypes
 from nominal.core.client import NominalClient
-from nominal.core.event import Event, EventDisposition
+from nominal.core.event import DispositionState, Event, EventDisposition
 from nominal.exceptions import NominalNotFoundError
 from nominal.protos.event.v2 import event_pb2
 from nominal.protos.types import common_pb2, types_pb2
@@ -117,21 +117,24 @@ def test_from_proto_reads_unset_or_unknown_priority_as_none(wire_priority: event
 @pytest.mark.parametrize(
     ("state", "expected"),
     [
-        (event_pb2.DispositionState(pending_review=event_pb2.PendingReviewDispositionState()), "pending_review"),
+        (
+            event_pb2.DispositionState(pending_review=event_pb2.PendingReviewDispositionState()),
+            DispositionState.PENDING_REVIEW,
+        ),
         (
             event_pb2.DispositionState(closed_with_further_action=event_pb2.ClosedWithFurtherActionDispositionState()),
-            "closed_with_further_action",
+            DispositionState.CLOSED_WITH_FURTHER_ACTION,
         ),
         (
             event_pb2.DispositionState(closed_with_ignore=event_pb2.ClosedWithIgnoreDispositionState()),
-            "closed_with_ignore",
+            DispositionState.CLOSED_WITH_IGNORE,
         ),
         (event_pb2.DispositionState(), None),
     ],
     ids=["pending_review", "closed_with_further_action", "closed_with_ignore", "unset"],
 )
 def test_from_proto_reads_disposition_state_and_assignees(
-    state: event_pb2.DispositionState, expected: str | None
+    state: event_pb2.DispositionState, expected: DispositionState | None
 ) -> None:
     """The state is read from the ``disposition_state`` oneof, and an unset state reads as None."""
     proto = _proto_event()

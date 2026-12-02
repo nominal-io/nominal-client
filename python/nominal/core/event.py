@@ -3,12 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Iterable, Literal, Protocol, Self, Sequence
+from typing import Iterable, Protocol, Self, Sequence
 
 from nominal.core import _display
 from nominal.core import asset as core_asset
 from nominal.core._checklist_types import Priority
 from nominal.core._clientsbunch import HasScoutParams
+from nominal.core._event_types import DispositionState as DispositionState
 from nominal.core._event_types import EventType as EventType
 from nominal.core._event_types import SearchEventOriginType as SearchEventOriginType
 from nominal.core._utils.api_tools import (
@@ -40,7 +41,7 @@ class EventDisposition:
     """The disposition opened on an event: its priority, review state, and assignees."""
 
     priority: Priority | None
-    state: Literal["pending_review", "closed_with_further_action", "closed_with_ignore"] | None = None
+    state: DispositionState | None = None
     """Where review of the event stands, or None if the server reports no state this client recognizes."""
     assignee_rids: Sequence[str] = ()
     """RIDs of the users assigned to review the event."""
@@ -49,8 +50,7 @@ class EventDisposition:
     def _from_proto(cls, disposition: event_pb2.EventDisposition) -> Self:
         return cls(
             priority=Priority._from_proto(disposition.priority),
-            # An arm added to the oneof after this client was built is an unknown field, so it reads as None.
-            state=disposition.state.WhichOneof("disposition_state"),
+            state=DispositionState._from_proto(disposition.state),
             assignee_rids=tuple(disposition.assignees),
         )
 
