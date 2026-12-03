@@ -1,5 +1,6 @@
 from unittest.mock import MagicMock
 
+import pytest
 from google.protobuf.timestamp_pb2 import Timestamp
 
 from nominal.core._utils.query_tools import ArchiveStatusFilter
@@ -97,19 +98,21 @@ def test_uuid_create_preserves_workspace_markings_and_optional_description():
     assert not request.dataset.HasField("description")
 
 
-def test_batch_get_deduplicates_and_splits_at_service_limit():
+@pytest.mark.parametrize("unique_count", [1000, 1001])
+def test_batch_get_deduplicates_and_splits_at_service_limit(unique_count, caplog):
     """Repeated dataset scopes are fetched once, and large requests respect the service's batch limit."""
     clients = MagicMock()
     clients.datasets.BatchGetDatasets.side_effect = lambda request: datasets_pb2.BatchGetDatasetsResponse(
         datasets=[datasets_pb2.Dataset(rid=rid) for rid in request.dataset_rids]
     )
-    rids = [str(index) for index in range(1001)]
+    rids = [str(index) for index in range(unique_count)]
     result = NominalClient(_clients=clients).get_datasets([*rids, "0"])
     assert [dataset.rid for dataset in result] == rids
-    assert [len(call.args[0].dataset_rids) for call in clients.datasets.BatchGetDatasets.call_args_list] == [
-        1000,
-        1,
-    ]
+    batch_sizes = [len(call.args[0].dataset_rids) for call in clients.datasets.BatchGetDatasets.call_args_list]
+    assert batch_sizes == ([1000] if unique_count == 1000 else [1000, 1])
+    assert caplog.messages == (
+        [] if unique_count == 1000 else ["Fetching 1001 unique dataset RIDs in batches of up to 1000."]
+    )
 
 
 def test_empty_update_refreshes_without_invalid_empty_mask():
@@ -135,7 +138,7 @@ def test_update_collapses_duplicate_labels():
     assert clients.datasets.UpdateDataset.call_args.args[0].dataset.labels == ["a", "b"]
 
 
-def test_dataset_search_preserves_large_filter_conjunctions():
+def test_dataset_search_preserves_large_filter_conjunctions(caplog):
     """Large filter sets retain every condition while each protobuf conjunction stays within its limit."""
     clients = MagicMock()
     clients.datasets.SearchDatasets.return_value = datasets_pb2.SearchDatasetsResponse()
@@ -144,6 +147,8 @@ def test_dataset_search_preserves_large_filter_conjunctions():
     properties = {f"property-{index}": str(index) for index in range(105)}
 
     assert client.search_datasets(labels=labels, properties=properties, workspace=WorkspaceSearchType.ALL) == []
+
+    assert caplog.messages == ["Splitting 311 dataset search clauses into groups of up to 100."]
 
     def leaves(query):
         if query.WhichOneof("query") == "and":
@@ -157,3 +162,20 @@ def test_dataset_search_preserves_large_filter_conjunctions():
     assert not clauses[0].is_archived
     assert [clause.label for clause in clauses[1:206]] == labels
     assert {clause.property.name: clause.property.value for clause in clauses[206:]} == properties
+
+
+def test_update_bounds_preserves_absolute_nanoseconds_and_refreshes_from_response():
+    """A one-nanosecond range ending at the epoch survives the request and refreshes the original snapshot."""
+    clients = MagicMock()
+    before = datasets_pb2.Dataset(rid="dataset")
+    dataset = Dataset._from_proto(clients, before)
+    bounds = dataset_files_pb2.DataBounds(
+        start=Timestamp(seconds=-1, nanos=999999999), end=Timestamp(), time_base=dataset_files_pb2.TIME_BASE_ABSOLUTE
+    )
+    clients.datasets.UpdateDatasetBounds.return_value = datasets_pb2.UpdateDatasetBoundsResponse(
+        dataset=datasets_pb2.Dataset(rid="dataset", bounds=bounds)
+    )
+    assert dataset.update_bounds(start=-1, end=0) is dataset
+    assert clients.datasets.UpdateDatasetBounds.call_args.args[0].bounds == bounds
+    assert (dataset.bounds.start, dataset.bounds.end) == (-1, 0)
+    clients.datasets.BatchGetDatasets.assert_not_called()

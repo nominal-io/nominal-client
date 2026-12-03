@@ -13,7 +13,6 @@ from nominal_api import (
     api,
     datasource_api,
     ingest_api,
-    scout_catalog,
     scout_video_api,
     storage_writer_api,
 )
@@ -22,6 +21,7 @@ from nominal._utils import batched
 from nominal._utils.deprecation_tools import warn_on_deprecated_argument
 from nominal.core import _display
 from nominal.core._clientsbunch import ProtoWriteService
+from nominal.core._dataset_api import _archive_dataset, _get_dataset
 from nominal.core._stream.batch_processor import process_log_batch
 from nominal.core._stream.factory import create_dataset_stream
 from nominal.core._stream.write_stream import DataStream, LogStream, WriteStream
@@ -58,7 +58,7 @@ from nominal.exceptions import NominalIngestError, NominalVideoTimestampModeErro
 from nominal.protos.authentication.users.v1 import users_pb2_grpc
 from nominal.protos.authorization.roles.v1 import roles_pb2_grpc
 from nominal.protos.channelmetadata.v1 import channel_metadata_pb2
-from nominal.protos.datasets.v1 import dataset_files_pb2, datasets_pb2, datasets_pb2_grpc
+from nominal.protos.datasets.v1 import dataset_files_pb2, datasets_pb2
 from nominal.protos.seriesmetadata.v1 import series_metadata_pb2, series_metadata_pb2_grpc
 from nominal.protos.storage.v1 import dataset_retention_pb2, dataset_retention_pb2_grpc
 from nominal.protos.units.v1 import units_pb2_grpc
@@ -108,8 +108,6 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
     ):
         @property
         def dataset_retention(self) -> dataset_retention_pb2_grpc.DatasetRetentionServiceStub: ...
-        @property
-        def catalog(self) -> scout_catalog.CatalogService: ...
         @property
         def units(self) -> units_pb2_grpc.UnitsServiceStub: ...
         @property
@@ -286,13 +284,14 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         Raises:
             NominalError: The request fails.
         """
-        bounds = Bounds(
-            start=_SecondsNanos.from_flexible(start).to_nanoseconds(),
-            end=_SecondsNanos.from_flexible(end).to_nanoseconds(),
+        bounds = dataset_files_pb2.DataBounds(
+            start=_SecondsNanos.from_flexible(start).to_google_timestamp(),
+            end=_SecondsNanos.from_flexible(end).to_google_timestamp(),
+            time_base=dataset_files_pb2.TIME_BASE_ABSOLUTE,
         )
         with translate_grpc_errors():
             response = self._clients.datasets.UpdateDatasetBounds(
-                datasets_pb2.UpdateDatasetBoundsRequest(dataset_rid=self.rid, bounds=bounds._to_proto())
+                datasets_pb2.UpdateDatasetBoundsRequest(dataset_rid=self.rid, bounds=bounds)
             )
         return self._refresh_from_api(response.dataset)
 
@@ -1324,8 +1323,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         Note:
             This does not update the instance in place; call `refresh()` to see the change reflected.
         """
-        with translate_grpc_errors():
-            self._clients.datasets.ArchiveDataset(datasets_pb2.ArchiveDatasetRequest(dataset_rid=self.rid))
+        _archive_dataset(self._clients.datasets, self.rid)
 
     def unarchive(self) -> None:
         """Unarchives this dataset, allowing it to show up in the 'All Datasets' pane in the UI.
@@ -2038,27 +2036,8 @@ def _search_dataset_files(
     return list(_iter_search_dataset_files(clients, dataset_rid, query))
 
 
-def _get_datasets(
-    client: datasets_pb2_grpc.DatasetServiceStub, dataset_rids: Iterable[str]
-) -> Iterable[datasets_pb2.Dataset]:
-    """Fetch unique datasets in bounded batches, omitting missing or unreadable RIDs."""
-    for rids in batched(dict.fromkeys(dataset_rids), 1000):
-        with translate_grpc_errors():
-            response = client.BatchGetDatasets(datasets_pb2.BatchGetDatasetsRequest(dataset_rids=rids))
-        yield from response.datasets
-
-
-def _get_dataset(client: datasets_pb2_grpc.DatasetServiceStub, dataset_rid: str) -> datasets_pb2.Dataset:
-    datasets = list(_get_datasets(client, [dataset_rid]))
-    if not datasets:
-        raise ValueError(f"dataset {dataset_rid!r} not found")
-    if len(datasets) > 1:
-        raise ValueError(f"expected exactly one dataset, got {len(datasets)}")
-    return datasets[0]
-
-
 def _create_dataset(
-    client: datasets_pb2_grpc.DatasetServiceStub,
+    clients: Dataset._Clients,
     name: str,
     *,
     description: str | None = None,
@@ -2067,7 +2046,7 @@ def _create_dataset(
     workspace_rid: str | None = None,
     marking_rids: Sequence[str] | None = None,
     dataset_uuid: str | None = None,
-) -> datasets_pb2.Dataset:
+) -> Dataset:
     request = datasets_pb2.CreateDatasetRequest(
         dataset=datasets_pb2.Dataset(
             name=name,
@@ -2080,7 +2059,8 @@ def _create_dataset(
         marking_rids=None if marking_rids is None else list(dict.fromkeys(marking_rids)),
     )
     with translate_grpc_errors():
-        return client.CreateDataset(request).dataset
+        created = clients.datasets.CreateDataset(request).dataset
+    return Dataset._from_proto(clients, created)
 
 
 def _validate_journal_timestamps(

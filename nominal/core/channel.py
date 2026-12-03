@@ -20,6 +20,7 @@ from nominal_api import (
 from nominal._utils.iterator_tools import batched
 from nominal.core import _display
 from nominal.core._clientsbunch import HasScoutParams
+from nominal.core._dataset_api import _get_datasets
 from nominal.core._utils.api_tools import (
     RefreshableGrpcMixin,
     build_compute_tag_filter,
@@ -43,7 +44,7 @@ from nominal.protos.compute.v1 import (
     expressions_pb2,
     source_selection_pb2,
 )
-from nominal.protos.datasets.v1 import datasets_pb2, datasets_pb2_grpc
+from nominal.protos.datasets.v1 import datasets_pb2_grpc
 from nominal.protos.seriesmetadata.v1 import series_metadata_pb2
 from nominal.protos.types.series import series_pb2
 from nominal.protos.types.time import time_pb2
@@ -207,13 +208,10 @@ class Channel(RefreshableGrpcMixin[channel_metadata_pb2.ChannelMetadata]):
 
     def _data_section(self) -> _display.Section:
         """Summary statistics and a chart of the channel's values over its dataset's time span."""
-        with translate_grpc_errors():
-            datasets = self._clients.datasets.BatchGetDatasets(
-                datasets_pb2.BatchGetDatasetsRequest(dataset_rids=[self.data_source])
-            ).datasets
-        if not datasets or not datasets[0].HasField("bounds"):
+        dataset = next(_get_datasets(self._clients.datasets, [self.data_source]), None)
+        if dataset is None or not dataset.HasField("bounds"):
             return _display.Section("Data", note="The dataset has no data yet.")
-        bounds = Bounds._from_proto(datasets[0].bounds)
+        bounds = Bounds._from_proto(dataset.bounds)
         # One request returns 60 buckets: enough for the chart, and they combine into whole-channel statistics.
         # A channel with few points comes back as the points themselves, which are their own buckets.
         response = self._decimate_request(bounds.start, bounds.end + 1, buckets=60)

@@ -5,7 +5,6 @@ from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Sequence, TypeVar
 
-from google.protobuf.timestamp_pb2 import Timestamp
 from nominal_api import (
     api,
     ingest_api,
@@ -96,20 +95,14 @@ def _numeric_equality(name: str, value: float) -> types_pb2.NumericPropertyPredi
 def _backfill_dataset_archive_query_clause(archive_status: ArchiveStatusFilter) -> datasets_pb2.DatasetQuery:
     match archive_status:
         case ArchiveStatusFilter.NOT_ARCHIVED:
-            archive_query = datasets_pb2.DatasetQuery(is_archived=False)
+            return datasets_pb2.DatasetQuery(is_archived=False)
         case ArchiveStatusFilter.ARCHIVED:
-            archive_query = datasets_pb2.DatasetQuery(is_archived=True)
+            return datasets_pb2.DatasetQuery(is_archived=True)
         case ArchiveStatusFilter.ANY:
             # An explicit OR avoids relying on server defaults for an absent archive filter.
-            archive_query = datasets_pb2.DatasetQuery()
-            getattr(archive_query, "or").CopyFrom(
-                datasets_pb2.DatasetQueryList(
-                    queries=[datasets_pb2.DatasetQuery(is_archived=True), datasets_pb2.DatasetQuery(is_archived=False)]
-                )
-            )
-        case _:
-            raise ValueError(f"Unexpected archive status for dataset search: {archive_status}")
-    return archive_query
+            states = [datasets_pb2.DatasetQuery(is_archived=True), datasets_pb2.DatasetQuery(is_archived=False)]
+            return datasets_pb2.DatasetQuery(**{"or": datasets_pb2.DatasetQueryList(queries=states)})  # type: ignore[arg-type]
+    raise ValueError(f"Unexpected archive status for dataset search: {archive_status}")
 
 
 def _backfill_workbook_draft_query_clause(include_drafts: bool) -> scout_notebook_api.SearchNotebooksQuery:
@@ -435,23 +428,19 @@ def create_search_datasets_query(
                 case str() as text:
                     queries.append(datasets_pb2.DatasetQuery(property=types_pb2.Property(name=name, value=text)))
                 case float() as number:
-                    queries.append(
-                        datasets_pb2.DatasetQuery(
-                            numeric_property=types_pb2.NumericPropertyPredicate(
-                                name=name, operator=types_pb2.EQ, value=number
-                            )
-                        )
-                    )
+                    queries.append(datasets_pb2.DatasetQuery(numeric_property=_numeric_equality(name, number)))
     if ingested_before_inclusive is not None:
-        timestamp = Timestamp()
-        timestamp.FromNanoseconds(_SecondsNanos.from_flexible(ingested_before_inclusive).to_nanoseconds())
+        timestamp = _SecondsNanos.from_flexible(ingested_before_inclusive).to_google_timestamp()
         queries.append(datasets_pb2.DatasetQuery(created_at_or_before=timestamp))
     if ingested_after_inclusive is not None:
-        timestamp = Timestamp()
-        timestamp.FromNanoseconds(_SecondsNanos.from_flexible(ingested_after_inclusive).to_nanoseconds())
+        timestamp = _SecondsNanos.from_flexible(ingested_after_inclusive).to_google_timestamp()
         queries.append(datasets_pb2.DatasetQuery(created_at_or_after=timestamp))
     if workspace_rid is not None:
         queries.append(datasets_pb2.DatasetQuery(workspace_rid=workspace_rid))
+    if len(queries) > _MAX_DATASET_QUERY_CHILDREN:
+        logger.warning(
+            "Splitting %d dataset search clauses into groups of up to %d.", len(queries), _MAX_DATASET_QUERY_CHILDREN
+        )
     return _bounded_conjunction(
         queries,
         lambda children: datasets_pb2.DatasetQuery(

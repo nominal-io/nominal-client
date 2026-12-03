@@ -23,6 +23,7 @@ from nominal.core import _display
 from nominal.core._checklist_types import Priority
 from nominal.core._clientsbunch import ClientsBunch
 from nominal.core._constants import DEFAULT_API_BASE_URL
+from nominal.core._dataset_api import _get_dataset, _get_datasets
 from nominal.core._event_types import EventType
 from nominal.core._types import PathLike
 from nominal.core._utils.api_tools import (
@@ -91,8 +92,6 @@ from nominal.core.data_review import DataReview, DataReviewBuilder, _get_data_re
 from nominal.core.dataset import (
     Dataset,
     _create_dataset,
-    _get_dataset,
-    _get_datasets,
     _search_dataset_files,
 )
 from nominal.core.dataset_file import DatasetFile
@@ -142,7 +141,6 @@ from nominal.exceptions import (
 from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.attachments.v2 import attachments_pb2
 from nominal.protos.authentication.users.v1 import users_pb2
-from nominal.protos.datasets.v1 import datasets_pb2
 from nominal.protos.secrets.v1 import secrets_pb2
 from nominal.protos.units.v1 import units_pb2
 from nominal.protos.workspaces.v1 import workspaces_pb2
@@ -435,16 +433,6 @@ class NominalClient:
         query = create_search_users_query(exact_match=exact_match, search_text=search_text)
         return list(self._iter_search_users(query))
 
-    def _iter_search_datasets(
-        self,
-        query: datasets_pb2.DatasetQuery,
-    ) -> Iterable[Dataset]:
-        for raw_dataset in search_datasets_paginated(
-            self._clients.datasets,
-            query,
-        ):
-            yield Dataset._from_proto(self._clients, raw_dataset)
-
     def search_datasets(
         self,
         *,
@@ -462,10 +450,12 @@ class NominalClient:
 
         Args:
             exact_match: Case-insensitive substring of the dataset's name, description, labels, or properties.
+                Up to 1,024 characters.
             search_text: Fuzzy match: tokenized across name, description, labels, and properties, with additional
                 substring and similarity matching on name and description, so results need not contain the given
-                text verbatim.
+                text verbatim. Up to 1,024 characters.
             labels: A sequence of labels that must ALL be present on a dataset to be included.
+                Each label can contain up to 1,024 characters.
             properties: Property equalities that must ALL match. String values match string properties;
                 numeric values match numeric properties, without coercing strings to numbers.
                 Integer values are converted to floats.
@@ -498,7 +488,9 @@ class NominalClient:
             workspace_rid=self._workspace_rid_for_search(workspace),
             archive_status=archive_status,
         )
-        return list(self._iter_search_datasets(query))
+        return [
+            Dataset._from_proto(self._clients, row) for row in search_datasets_paginated(self._clients.datasets, query)
+        ]
 
     def search_dataset_files(
         self,
@@ -949,8 +941,8 @@ class NominalClient:
             TypeError: If a property value is a boolean or is not a string, integer, or float.
             NominalError: The request fails.
         """
-        response = _create_dataset(
-            self._clients.datasets,
+        dataset = _create_dataset(
+            self._clients,
             name,
             description=description,
             labels=labels,
@@ -958,7 +950,6 @@ class NominalClient:
             workspace_rid=self._clients.resolve_default_workspace_rid(),
             marking_rids=_marking_rids(markings),
         )
-        dataset = Dataset._from_proto(self._clients, response)
 
         if prefix_tree_delimiter:
             dataset.set_channel_prefix_tree(prefix_tree_delimiter)
@@ -1046,17 +1037,13 @@ class NominalClient:
         response = _get_dataset(self._clients.datasets, rid)
         return Dataset._from_proto(self._clients, response)
 
-    def _iter_get_datasets(self, rids: Iterable[str]) -> Iterable[Dataset]:
-        for ds in _get_datasets(self._clients.datasets, rids):
-            yield Dataset._from_proto(self._clients, ds)
-
     def get_datasets(self, rids: Iterable[str]) -> Sequence[Dataset]:
         """Retrieve datasets by their RIDs, omitting missing or inaccessible datasets.
 
         Raises:
             NominalError: The request fails.
         """
-        return list(self._iter_get_datasets(rids))
+        return [Dataset._from_proto(self._clients, row) for row in _get_datasets(self._clients.datasets, rids)]
 
     def get_checklist(self, rid: str) -> Checklist:
         response = self._clients.checklist.get(self._clients.auth_header, rid)

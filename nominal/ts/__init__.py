@@ -658,6 +658,11 @@ class _SecondsNanos(NamedTuple):
             )
         return self.seconds
 
+    def to_google_timestamp(self) -> timestamp_pb2.Timestamp:
+        timestamp = timestamp_pb2.Timestamp()
+        timestamp.FromNanoseconds(self.to_nanoseconds())
+        return timestamp
+
     def to_run_proto(self) -> run_pb2.UtcTimestamp:
         return run_pb2.UtcTimestamp(seconds_since_epoch=self.seconds, offset_nanoseconds=self.nanos)
 

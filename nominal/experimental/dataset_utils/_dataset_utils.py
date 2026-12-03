@@ -40,8 +40,8 @@ def create_dataset_with_uuid(
     Returns:
         Reference to the created dataset in Nominal.
     """
-    response = _create_dataset(
-        client._clients.datasets,
+    return _create_dataset(
+        client._clients,
         name,
         description=description,
         labels=labels,
@@ -50,7 +50,6 @@ def create_dataset_with_uuid(
         marking_rids=_marking_rids(markings),
         dataset_uuid=dataset_uuid,
     )
-    return Dataset._from_proto(client._clients, response)
 
 
 def get_dataset_owner_rid(dataset: Dataset) -> str:

@@ -125,8 +125,7 @@ def test_get_or_create_dataset_creates_when_the_name_is_free(mock_asset, mock_da
     mock_clients.resolve_default_workspace_rid.return_value = "workspace-rid"
 
     with (
-        patch("nominal.core.asset._create_dataset", return_value=MagicMock()) as mock_create,
-        patch.object(Dataset, "_from_proto", return_value=mock_dataset),
+        patch("nominal.core.asset._create_dataset", return_value=mock_dataset) as mock_create,
         patch.object(Asset, "add_dataset") as mock_add,
     ):
         result = mock_asset.get_or_create_dataset(SCOPE_NAME, series_tags=series_tags)

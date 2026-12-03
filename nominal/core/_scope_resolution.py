@@ -10,7 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
-from nominal.core.dataset import Dataset, _get_datasets
+from nominal.core._dataset_api import _get_datasets
+from nominal.core.dataset import Dataset
 from nominal.core.video import Video, _get_videos
 from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.run.v1 import run_service_pb2
@@ -85,7 +86,7 @@ class DataScopes:
 
 
 def resolve_datasets(clients: Dataset._Clients, scopes: Mapping[str, DataScopeRef]) -> Mapping[str, Dataset]:
-    """The readable datasets behind these scopes by scope name, fetched in one request."""
+    """The readable datasets behind these scopes by scope name, fetched in batches."""
     rids = [scope.rid for scope in scopes.values()]
     by_rid = {dataset.rid: dataset for dataset in _get_datasets(clients.datasets, rids)}
     return {
