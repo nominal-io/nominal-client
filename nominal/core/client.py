@@ -23,7 +23,6 @@ from nominal.core import _display
 from nominal.core._checklist_types import Priority
 from nominal.core._clientsbunch import ClientsBunch
 from nominal.core._constants import DEFAULT_API_BASE_URL
-from nominal.core._dataset_api import _get_dataset, _get_datasets
 from nominal.core._event_types import EventType
 from nominal.core._types import PathLike
 from nominal.core._utils.api_tools import (
@@ -92,6 +91,8 @@ from nominal.core.data_review import DataReview, DataReviewBuilder, _get_data_re
 from nominal.core.dataset import (
     Dataset,
     _create_dataset,
+    _get_dataset,
+    _get_datasets,
     _search_dataset_files,
 )
 from nominal.core.dataset_file import DatasetFile

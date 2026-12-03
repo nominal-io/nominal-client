@@ -10,8 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
-from nominal.core._dataset_api import _get_datasets
-from nominal.core.dataset import Dataset
+from nominal.core.dataset import Dataset, _get_datasets
 from nominal.core.video import Video, _get_videos
 from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.run.v1 import run_service_pb2

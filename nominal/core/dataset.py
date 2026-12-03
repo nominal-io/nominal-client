@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from io import TextIOBase
 from pathlib import Path
-from typing import BinaryIO, Iterable, Literal, Mapping, Protocol, Self, Sequence, TypeAlias, overload
+from typing import BinaryIO, Iterable, Iterator, Literal, Mapping, Protocol, Self, Sequence, TypeAlias, overload
 
 from google.protobuf.field_mask_pb2 import FieldMask
 from nominal_api import (
@@ -21,7 +21,6 @@ from nominal._utils import batched
 from nominal._utils.deprecation_tools import warn_on_deprecated_argument
 from nominal.core import _display
 from nominal.core._clientsbunch import ProtoWriteService
-from nominal.core._dataset_api import _archive_dataset, _get_dataset
 from nominal.core._stream.batch_processor import process_log_batch
 from nominal.core._stream.factory import create_dataset_stream
 from nominal.core._stream.write_stream import DataStream, LogStream, WriteStream
@@ -58,7 +57,7 @@ from nominal.exceptions import NominalIngestError, NominalVideoTimestampModeErro
 from nominal.protos.authentication.users.v1 import users_pb2_grpc
 from nominal.protos.authorization.roles.v1 import roles_pb2_grpc
 from nominal.protos.channelmetadata.v1 import channel_metadata_pb2
-from nominal.protos.datasets.v1 import dataset_files_pb2, datasets_pb2
+from nominal.protos.datasets.v1 import dataset_files_pb2, datasets_pb2, datasets_pb2_grpc
 from nominal.protos.seriesmetadata.v1 import series_metadata_pb2, series_metadata_pb2_grpc
 from nominal.protos.storage.v1 import dataset_retention_pb2, dataset_retention_pb2_grpc
 from nominal.protos.units.v1 import units_pb2_grpc
@@ -77,6 +76,7 @@ from nominal.ts import (
 
 logger = logging.getLogger(__name__)
 
+_MAX_BATCH_RIDS = 1000
 _DEFAULT_CHANNEL_BATCH_SIZE = 500
 _MAX_CHANNEL_UPDATE_BATCH_SIZE = 10_000
 
@@ -2034,6 +2034,33 @@ def _search_dataset_files(
 ) -> Sequence[DatasetFile]:
     query = create_search_dataset_files_query(start=start, end=end, file_tags=file_tags)
     return list(_iter_search_dataset_files(clients, dataset_rid, query))
+
+
+def _get_datasets(
+    client: datasets_pb2_grpc.DatasetServiceStub, dataset_rids: Iterable[str]
+) -> Iterator[datasets_pb2.Dataset]:
+    """Fetch unique datasets in bounded batches, omitting missing or unreadable RIDs."""
+    unique_rids = dict.fromkeys(dataset_rids)
+    if len(unique_rids) > _MAX_BATCH_RIDS:
+        logger.warning("Fetching %d unique dataset RIDs in batches of up to %d.", len(unique_rids), _MAX_BATCH_RIDS)
+    for rids in batched(unique_rids, _MAX_BATCH_RIDS):
+        with translate_grpc_errors():
+            response = client.BatchGetDatasets(datasets_pb2.BatchGetDatasetsRequest(dataset_rids=rids))
+        yield from response.datasets
+
+
+def _get_dataset(client: datasets_pb2_grpc.DatasetServiceStub, dataset_rid: str) -> datasets_pb2.Dataset:
+    datasets = list(_get_datasets(client, [dataset_rid]))
+    if not datasets:
+        raise ValueError(f"dataset {dataset_rid!r} not found")
+    if len(datasets) > 1:
+        raise ValueError(f"expected exactly one dataset, got {len(datasets)}")
+    return datasets[0]
+
+
+def _archive_dataset(client: datasets_pb2_grpc.DatasetServiceStub, dataset_rid: str) -> None:
+    with translate_grpc_errors():
+        client.ArchiveDataset(datasets_pb2.ArchiveDatasetRequest(dataset_rid=dataset_rid))
 
 
 def _create_dataset(

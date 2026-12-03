@@ -8,12 +8,11 @@ from typing import Any, Callable, Protocol, Self, Sequence
 from nominal_api import scout_catalog, scout_compute_api
 
 from nominal.core._clientsbunch import HasScoutParams
-from nominal.core._dataset_api import _archive_dataset
 from nominal.core._utils.api_tools import rid_from_instance_or_string
 from nominal.core._utils.api_types import NominalProperties
 from nominal.core._utils.properties import properties_from_conjure, typed_properties_to_conjure
 from nominal.core.client import NominalClient
-from nominal.core.dataset import Dataset
+from nominal.core.dataset import Dataset, _archive_dataset
 from nominal.core.marking import Marking, _marking_rids
 from nominal.protos.datasets.v1 import datasets_pb2_grpc
 from nominal.ts import IntegralNanosecondsDuration, _to_seconds_nanos_duration
