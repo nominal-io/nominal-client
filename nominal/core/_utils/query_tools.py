@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Sequence, TypeVar
 
 from nominal_api import (
     api,
@@ -41,6 +41,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_QueryT = TypeVar("_QueryT")
+_MAX_DATASET_QUERY_CHILDREN = 100
 _MAX_TAGS_PER_FILE_FILTER = 100
 
 
@@ -367,6 +369,13 @@ def create_search_checklists_query(
     return scout_checks_api.ChecklistSearchQuery(and_=queries)
 
 
+def _bounded_conjunction(clauses: Sequence[_QueryT], make_and: Callable[[Sequence[_QueryT]], _QueryT]) -> _QueryT:
+    """Join nonempty clauses within the 100-child limit shared by DatasetQueryList and DatasetFileQueryList."""
+    while len(clauses) > _MAX_DATASET_QUERY_CHILDREN:
+        clauses = [make_and(group) for group in batched(clauses, _MAX_DATASET_QUERY_CHILDREN)]
+    return make_and(clauses)
+
+
 def create_search_dataset_files_query(
     start: str | datetime | IntegralNanosecondsUTC | None = None,
     end: str | datetime | IntegralNanosecondsUTC | None = None,
@@ -394,15 +403,14 @@ def create_search_dataset_files_query(
             dataset_files_pb2.DatasetFileQuery(additional_file_tags=dataset_files_pb2.FileTagFilter(tags=dict(group)))
         )
 
-    # Each conjunction accepts up to 100 children. Its proto field is a Python keyword.
-    while len(clauses) > 1:
-        clauses = [
-            dataset_files_pb2.DatasetFileQuery(
-                **{"and": dataset_files_pb2.DatasetFileQueryList(queries=group)}  # type: ignore[arg-type]
-            )
-            for group in batched(clauses, 100)
-        ]
-    return clauses[0]
+    if len(clauses) == 1:
+        return clauses[0]
+    return _bounded_conjunction(
+        clauses,
+        lambda children: dataset_files_pb2.DatasetFileQuery(
+            **{"and": dataset_files_pb2.DatasetFileQueryList(queries=children)}  # type: ignore[arg-type]
+        ),
+    )
 
 
 def create_search_datasets_query(
