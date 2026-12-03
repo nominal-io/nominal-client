@@ -33,6 +33,7 @@ from nominal.exceptions import (
 from nominal.experimental.drives._pagination import list_files_paginated
 from nominal.experimental.drives.changes import _move_directory_change
 from nominal.experimental.drives.errors import FileStoreErrorCode
+from nominal.experimental.drives.file import _download_url_request
 from nominal.protos.file_store.v1 import file_store_pb2, files_pb2, files_pb2_grpc
 from nominal.protos.skills.v1 import skills_pb2, skills_pb2_grpc
 from nominal.protos.uploads.v1 import uploads_pb2, uploads_pb2_grpc
@@ -723,9 +724,8 @@ def _is_empty(clients: Skill._Clients, folder: _SkillFolder) -> bool:
 
 
 def _read_text(clients: Skill._Clients, file: file_store_pb2.LogicalFile) -> str:
-    request = files_pb2.GetDownloadUrlRequest(source_ref=file.current_revision)
     with translate_grpc_errors():
-        url = clients.drive_files.GetDownloadUrl(request).url
+        url = clients.drive_files.GetDownloadUrl(_download_url_request(file.current_revision)).url
     session = create_multipart_request_session(pool_size=1, header_provider=clients.header_provider)
     try:
         response = session.get(url, timeout=_DOWNLOAD_TIMEOUT)
