@@ -131,18 +131,19 @@ This isn't atomic, so coordinate with anyone else changing the asset's settings.
 To stop, use {py:meth}`~nominal.core.Checklist.stop_streaming_for_assets`, or {py:meth}`~nominal.core.Checklist.stop_streaming` for every asset.
 {py:meth}`~nominal.core.NominalClient.list_streaming_checklists` lists the checklists streaming on an asset.
 
-## Settings in the Nominal app
+## Streaming settings
 
-Each setting for a checklist on an asset in the Nominal app matches an argument of {py:meth}`~nominal.core.Checklist.execute_streaming` or a field of {py:class}`~nominal.core.StreamingNotificationConfig`:
+{py:meth}`~nominal.core.Checklist.execute_streaming` takes these settings, the per-destination ones through {py:class}`~nominal.core.StreamingNotificationConfig`.
+Each matches a setting in the Nominal app:
 
-| Nominal app | Python client | Notes |
+| Python client | Nominal app | Notes |
 | --- | --- | --- |
-| Notification channels | `notifications` | Integrations or RIDs, or `StreamingNotificationConfig` for per-channel options. |
-| Evaluation delay | `evaluation_delay` | Defaults to 0. |
-| Recovery delay | `recovery_delay` | Defaults to 15 seconds, the minimum. |
-| Create events when streaming data | `auto_create_events` | Defaults to `False`, unlike the Nominal app. |
-| Linked workbook | `StreamingNotificationConfig.workbook` | |
-| Tags | `StreamingNotificationConfig.tags` | |
-| Mute execution errors | `StreamingNotificationConfig.mute_execution_errors` | |
-| Mute notification | `StreamingNotificationConfig.mute_until` | Takes a timezone-aware deadline. |
-| Remove checklist | {py:meth}`~nominal.core.Checklist.stop_streaming_for_assets` | |
+| `notifications` | Notification channels | Integrations or RIDs, or `StreamingNotificationConfig` for per-channel options. |
+| `evaluation_delay` | Evaluation delay | Defaults to 0. |
+| `recovery_delay` | Recovery delay | Defaults to 15 seconds, the minimum. |
+| `auto_create_events` | Create events when streaming data | Defaults to `False`, unlike the Nominal app. |
+| `StreamingNotificationConfig.workbook` | Linked workbook | |
+| `StreamingNotificationConfig.tags` | Tags | |
+| `StreamingNotificationConfig.mute_execution_errors` | Mute execution errors | |
+| `StreamingNotificationConfig.mute_until` | Mute notification | Takes a timezone-aware deadline. |
+| {py:meth}`~nominal.core.Checklist.stop_streaming_for_assets` | Remove checklist | |
