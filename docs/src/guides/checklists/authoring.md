@@ -72,7 +72,7 @@ for event in review.get_events():
 
 No events can also mean missing data, so check the review's status and the channels' coverage.
 For several runs at once, see [Data review](/guides/checklists/data-review.md).
-For live data, see [Trigger alerts](/guides/streaming/streaming-checklists.md).
+For live data, see [Trigger alerts](/guides/checklists/streaming-checklists.md).
 
 ## Check definitions
 

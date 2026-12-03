@@ -76,3 +76,6 @@ examples/fsae_asset_upload.py.md guides/longstart.md
 
 # The TLS and plaintext connection options are documented on NominalClient.
 networking-tls.md ref/generated/nominal.core.NominalClient.rst
+
+# Streaming checklists moved from Stream to the checklist guides.
+guides/streaming/streaming-checklists.md guides/checklists/streaming-checklists.md
