@@ -166,11 +166,23 @@ def test_dataset_file_search_preserves_truncation_and_pages(caplog, dataset, moc
         assert request.dataset_rid == "dataset"
         assert request.sort.descending
         assert request.sort.field == files_pb.DATASET_FILE_SORT_FIELD_UPLOADED_AT
-        clauses = getattr(request.query, "and").queries
-        assert clauses[0].data_time_range.start == Timestamp(seconds=-1)
-        assert not clauses[0].data_time_range.HasField("end")
-        assert len(clauses) == 1
+        assert request.query.data_time_range.start == Timestamp(seconds=-1)
+        assert not request.query.data_time_range.HasField("end")
     assert "Truncating sub-second precision" in caplog.text
+
+
+def test_dataset_file_search_combines_tags_with_epoch_end(dataset, mock_clients):
+    """An end bound at the epoch is present in the conjunction and leaves the start open."""
+    mock_clients.dataset_files.SearchDatasetFiles.return_value = files_pb.SearchDatasetFilesResponse()
+    dataset.search_files(end=0, file_tags={"source": "alpha"})
+    query = mock_clients.dataset_files.SearchDatasetFiles.call_args.args[0].query
+    expected_filters = files_pb.DatasetFileQueryList(
+        queries=[
+            files_pb.DatasetFileQuery(data_time_range=files_pb.TimeRangeFilter(end=Timestamp(seconds=0))),
+            files_pb.DatasetFileQuery(additional_file_tags=files_pb.FileTagFilter(tags={"source": "alpha"})),
+        ]
+    )
+    assert query == files_pb.DatasetFileQuery(**{"and": expected_filters})
 
 
 def test_list_files_filters_success_across_pages_and_retains_video_subtype(dataset, mock_clients):

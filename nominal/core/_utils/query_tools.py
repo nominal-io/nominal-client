@@ -4,7 +4,6 @@ from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Iterable, Mapping, Sequence
 
-from google.protobuf.timestamp_pb2 import Timestamp
 from nominal_api import (
     api,
     ingest_api,
@@ -366,32 +365,26 @@ def create_search_dataset_files_query(
     end: str | datetime | IntegralNanosecondsUTC | None = None,
     file_tags: Mapping[str, str] | None = None,
 ) -> dataset_files_pb2.DatasetFileQuery:
-    queries = []
-    if start is not None or end is not None:
-        # Preserve the public search contract: truncate sub-second precision and warn.
-        range_start = None if start is None else _SecondsNanos.from_flexible(start)
-        range_end = None if end is None else _SecondsNanos.from_flexible(end)
-        for bound in (range_start, range_end):
-            if bound is not None:
-                bound._warn_if_nanos_truncated()
-        queries.append(
-            dataset_files_pb2.DatasetFileQuery(
-                data_time_range=dataset_files_pb2.TimeRangeFilter(
-                    start=None if range_start is None else Timestamp(seconds=range_start.seconds),
-                    end=None if range_end is None else Timestamp(seconds=range_end.seconds),
-                )
-            )
-        )
-    if file_tags:
-        queries.append(
-            dataset_files_pb2.DatasetFileQuery(additional_file_tags=dataset_files_pb2.FileTagFilter(tags=file_tags))
-        )
-    if not queries:
-        # An unbounded range also matches files without bounds. Empty conjunctions are invalid.
-        return dataset_files_pb2.DatasetFileQuery(data_time_range=dataset_files_pb2.TimeRangeFilter())
-    query = dataset_files_pb2.DatasetFileQuery()
-    getattr(query, "and").CopyFrom(dataset_files_pb2.DatasetFileQueryList(queries=queries))
-    return query
+    time_range = dataset_files_pb2.TimeRangeFilter()
+    if start is not None:
+        time_range.start.seconds = _SecondsNanos.from_flexible(start).to_whole_seconds()
+    if end is not None:
+        time_range.end.seconds = _SecondsNanos.from_flexible(end).to_whole_seconds()
+
+    # With no filters, an unbounded range matches all files, including those without bounds.
+    range_query = dataset_files_pb2.DatasetFileQuery(data_time_range=time_range)
+    if not file_tags:
+        return range_query
+    tags_query = dataset_files_pb2.DatasetFileQuery(
+        additional_file_tags=dataset_files_pb2.FileTagFilter(tags=file_tags)
+    )
+    if start is None and end is None:
+        return tags_query
+
+    # The proto field is a Python keyword.
+    return dataset_files_pb2.DatasetFileQuery(
+        **{"and": dataset_files_pb2.DatasetFileQueryList(queries=[range_query, tags_query])}  # type: ignore[arg-type]
+    )
 
 
 def create_search_datasets_query(
