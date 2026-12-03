@@ -32,25 +32,25 @@ class PresignedURLProvider:
     skew_secs: float
     """Buffer around TTL to ensure that URLs are still fresh by the time they are used"""
 
-    # Pair of url + deadline, where the deadline is the latest monotonic clock time we consider the URL valid for
-    _stamped_url: tuple[str, float] | None = dataclasses.field(default=None, repr=False)
+    cached_url: str | None = dataclasses.field(default=None, repr=False)
+    """A URL already fetched when constructing this provider, or the most recently refreshed URL."""
+    _fetched_at: float = dataclasses.field(default_factory=time.monotonic, init=False, repr=False)
     _lock: threading.Lock = dataclasses.field(default_factory=threading.Lock, repr=False)
 
     def get_url(self, *, force: bool = False) -> str:
-        now = time.monotonic()
         with self._lock:
-            if force or self._stamped_url is None or now >= self._stamped_url[1]:
-                url = self.fetch_fn()
-                deadline = now + max(0.0, self.ttl_secs - self.skew_secs)
-                self._stamped_url = (url, deadline)
-                logger.debug("Refreshed presigned url with deadline of %f ('%s')", deadline, url)
+            now = time.monotonic()
+            if force or self.cached_url is None or now - self._fetched_at >= self.ttl_secs - self.skew_secs:
+                self.cached_url = self.fetch_fn()
+                self._fetched_at = now
+                logger.debug("Refreshed presigned URL")
 
-            return self._stamped_url[0]
+            return self.cached_url
 
     def invalidate(self) -> None:
         with self._lock:
             logger.info("Invalidating presigned URL")
-            self._stamped_url = None
+            self.cached_url = None
 
 
 @dataclass(frozen=True)
