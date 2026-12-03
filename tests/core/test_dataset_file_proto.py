@@ -1,9 +1,9 @@
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from google.protobuf.timestamp_pb2 import Timestamp
 
-from nominal.core import Dataset
+from nominal.core import Dataset, wait_for_files_to_ingest
 from nominal.core.bounds import Bounds
 from nominal.core.dataset_file import DatasetFile, IngestStatus, _dataset_file_from_proto
 from nominal.core.retention import KeepForever
@@ -117,25 +117,53 @@ def test_video_refresh_preserves_identity_and_zero_summary():
     ) == (0, 0, 0, 0, 0)
 
 
-def test_origin_uri_lookup_follows_pages_and_matches_path():
-    """Renewing an origin URL finds its path on later pages rather than selecting by position."""
+def test_batch_poll_refreshes_duplicate_snapshots_in_input_order():
+    """Overlapping inputs share one wire ID and both original snapshots receive the final status."""
     clients = MagicMock()
-    clients.dataset_files.ListDatasetFileOriginUris.side_effect = [
-        files_pb.ListDatasetFileOriginUrisResponse(
-            origin_file_uris=[files_pb.OriginFileUri(path="other", uri="other-url")], next_page_token="next"
-        ),
-        files_pb.ListDatasetFileOriginUrisResponse(
-            origin_file_uris=[files_pb.OriginFileUri(path="target", uri="target-url")]
-        ),
+    row = files_pb.DatasetFile(
+        id="file", dataset_rid="dataset", ingest_status=files_pb.IngestStatus(in_progress=files_pb.IngestInProgress())
+    )
+    first = DatasetFile._from_proto(clients, row)
+    second = DatasetFile._from_proto(clients, row)
+    row.ingest_status.succeeded.SetInParent()
+    clients.dataset_files.BatchGetDatasetFiles.return_value = files_pb.BatchGetDatasetFilesResponse(dataset_files=[row])
+
+    done, pending = wait_for_files_to_ingest([first, second])
+
+    request = clients.dataset_files.BatchGetDatasetFiles.call_args.args[0]
+    assert list(request.file_ids) == ["file"]
+    assert not pending and len(done) == 2
+    assert done[0] is first and done[1] is second
+    assert first.ingest_status is second.ingest_status is IngestStatus.SUCCESS
+
+
+def test_origin_download_reuses_listed_urls_and_renews_by_path(tmp_path):
+    """Fresh URLs from each page are usable immediately and invalidated URLs renew by origin path."""
+    clients = MagicMock()
+
+    def page(path, url, next_token=""):
+        return files_pb.ListDatasetFileOriginUrisResponse(
+            origin_file_uris=[files_pb.OriginFileUri(path=path, uri=url)], next_page_token=next_token
+        )
+
+    rpc = clients.dataset_files.ListDatasetFileOriginUris
+    rpc.side_effect = [
+        page("first", "https://example.com/a", "next"),
+        page("second", "https://example.com/b"),
+        page("first", "https://example.com/a2", "next"),
+        page("second", "https://example.com/b2"),
     ]
     file = DatasetFile._from_proto(clients, files_pb.DatasetFile(id="file", dataset_rid="dataset"))
-    provider = file._origin_presigned_url_provider("target")
-    assert provider.get_url() == "target-url"
-    requests = [call.args[0] for call in clients.dataset_files.ListDatasetFileOriginUris.call_args_list]
-    assert [(request.dataset_rid, request.file_id, request.page_token) for request in requests] == [
-        ("dataset", "file", ""),
-        ("dataset", "file", "next"),
-    ]
+    with patch("nominal.core.dataset_file.MultipartFileDownloader.create") as create:
+        download = create.return_value.__enter__.return_value.download_files
+        file.download_original_files(tmp_path)
+        first, second = download.call_args.args[0]
+
+    assert [first.provider.get_url(), second.provider.get_url()] == ["https://example.com/a", "https://example.com/b"]
+    assert rpc.call_count == 2
+    second.provider.invalidate()
+    assert second.provider.get_url() == "https://example.com/b2"
+    assert [call.args[0].page_token for call in rpc.call_args_list] == ["", "next", "", "next"]
 
 
 @pytest.fixture
@@ -183,6 +211,21 @@ def test_dataset_file_search_combines_tags_with_epoch_end(dataset, mock_clients)
         ]
     )
     assert query == files_pb.DatasetFileQuery(**{"and": expected_filters})
+
+
+def test_dataset_file_search_keeps_every_tag_across_the_filter_limit(dataset, mock_clients):
+    """All 101 tag pairs are required in the same search."""
+    tags = {str(i): "value" for i in range(100)}
+    extra = {"last": "value"}
+    rpc = mock_clients.dataset_files.SearchDatasetFiles
+    rpc.return_value = files_pb.SearchDatasetFilesResponse()
+    dataset.search_files(file_tags=tags | extra)
+    filters = [
+        files_pb.DatasetFileQuery(additional_file_tags=files_pb.FileTagFilter(tags=group)) for group in (tags, extra)
+    ]
+    assert rpc.call_args.args[0].query == files_pb.DatasetFileQuery(
+        **{"and": files_pb.DatasetFileQueryList(queries=filters)}
+    )
 
 
 def test_list_files_filters_success_across_pages_and_retains_video_subtype(dataset, mock_clients):

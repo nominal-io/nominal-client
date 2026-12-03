@@ -180,16 +180,16 @@ class DatasetFile(RefreshableGrpcMixin[dataset_files_pb2.DatasetFile]):
         return PresignedURLProvider(fetch_fn=self._get_download_uri, ttl_secs=ttl_secs, skew_secs=skew_secs)
 
     def _origin_presigned_url_provider(
-        self, origin_path: str, ttl_secs: float = 60.0, skew_secs: float = 15.0
+        self, origin: dataset_files_pb2.OriginFileUri, ttl_secs: float = 60.0, skew_secs: float = 15.0
     ) -> PresignedURLProvider:
         def fetch() -> str:
             for uri in self._iter_origin_uris():
-                if uri.path == origin_path:
+                if uri.path == origin.path:
                     return uri.uri
 
-            raise ValueError(f"No such origin path: {origin_path}")
+            raise ValueError(f"No such origin path: {origin.path}")
 
-        return PresignedURLProvider(fetch_fn=fetch, ttl_secs=ttl_secs, skew_secs=skew_secs)
+        return PresignedURLProvider(fetch_fn=fetch, ttl_secs=ttl_secs, skew_secs=skew_secs, cached_url=origin.uri)
 
     def download(
         self,
@@ -263,7 +263,7 @@ class DatasetFile(RefreshableGrpcMixin[dataset_files_pb2.DatasetFile]):
             dest = output_directory / filename_from_uri(uri.uri)
             items.append(
                 DownloadItem(
-                    provider=self._origin_presigned_url_provider(uri.path),
+                    provider=self._origin_presigned_url_provider(uri),
                     destination=dest,
                     part_size=part_size,
                 )
@@ -413,7 +413,7 @@ def _batch_refresh_files(files: Sequence[DatasetFile], *, batch_size: int = 100)
         for chunk in batched(dataset_files, batch_size):
             request = dataset_files_pb2.BatchGetDatasetFilesRequest(
                 dataset_rid=dataset_rid,
-                file_ids=[f.id for f in chunk],
+                file_ids=dict.fromkeys(file.id for file in chunk),
             )
             with translate_grpc_errors():
                 response = clients.dataset_files.BatchGetDatasetFiles(request)

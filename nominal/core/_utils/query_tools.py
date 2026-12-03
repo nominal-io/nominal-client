@@ -14,6 +14,7 @@ from nominal_api import (
     scout_video_api,
 )
 
+from nominal._utils.iterator_tools import batched
 from nominal.core._checklist_types import Priority
 from nominal.core._event_types import EventType, SearchEventOriginType
 from nominal.core._utils.api_tools import rid_from_instance_or_string
@@ -375,16 +376,22 @@ def create_search_dataset_files_query(
     range_query = dataset_files_pb2.DatasetFileQuery(data_time_range=time_range)
     if not file_tags:
         return range_query
-    tags_query = dataset_files_pb2.DatasetFileQuery(
-        additional_file_tags=dataset_files_pb2.FileTagFilter(tags=file_tags)
-    )
-    if start is None and end is None:
-        return tags_query
+    # The API accepts up to 100 tag pairs per filter and up to 100 children per conjunction.
+    clauses = [range_query] if start is not None or end is not None else []
+    for group in batched(file_tags.items(), 100):
+        clauses.append(
+            dataset_files_pb2.DatasetFileQuery(additional_file_tags=dataset_files_pb2.FileTagFilter(tags=dict(group)))
+        )
 
     # The proto field is a Python keyword.
-    return dataset_files_pb2.DatasetFileQuery(
-        **{"and": dataset_files_pb2.DatasetFileQueryList(queries=[range_query, tags_query])}  # type: ignore[arg-type]
-    )
+    while len(clauses) > 1:
+        clauses = [
+            dataset_files_pb2.DatasetFileQuery(
+                **{"and": dataset_files_pb2.DatasetFileQueryList(queries=group)}  # type: ignore[arg-type]
+            )
+            for group in batched(clauses, 100)
+        ]
+    return clauses[0]
 
 
 def create_search_datasets_query(
