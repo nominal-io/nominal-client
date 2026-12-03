@@ -228,6 +228,20 @@ def test_dataset_file_search_keeps_every_tag_across_the_filter_limit(dataset, mo
     )
 
 
+@pytest.mark.parametrize("tag_count", [100, 201])
+def test_dataset_file_search_warns_once_only_when_splitting_tags(tag_count, dataset, mock_clients, caplog):
+    """A paginated search warns once when its tags exceed one filter's capacity."""
+    mock_clients.dataset_files.SearchDatasetFiles.side_effect = [
+        files_pb.SearchDatasetFilesResponse(next_page_token="next"),
+        files_pb.SearchDatasetFilesResponse(),
+    ]
+    dataset.search_files(file_tags={str(i): "value" for i in range(tag_count)})
+    expected = (
+        [] if tag_count == 100 else ["Splitting 201 dataset-file search tags into filters of up to 100 tags each."]
+    )
+    assert [record.getMessage() for record in caplog.records if record.levelname == "WARNING"] == expected
+
+
 def test_list_files_filters_success_across_pages_and_retains_video_subtype(dataset, mock_clients):
     """Lazy listing advances empty-success pages and returns only successful files, including videos."""
     mock_clients.dataset_files.ListDatasetFiles.side_effect = [

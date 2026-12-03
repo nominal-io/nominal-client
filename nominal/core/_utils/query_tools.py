@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Iterable, Mapping, Sequence
@@ -36,6 +37,11 @@ if TYPE_CHECKING:
     from nominal.core.dataset import Dataset
     from nominal.core.ingestion_job import IngestionJobStatus
     from nominal.core.user import User
+
+
+logger = logging.getLogger(__name__)
+
+_MAX_TAGS_PER_FILE_FILTER = 100
 
 
 class AssetMatch(Enum):
@@ -376,14 +382,19 @@ def create_search_dataset_files_query(
     range_query = dataset_files_pb2.DatasetFileQuery(data_time_range=time_range)
     if not file_tags:
         return range_query
-    # The API accepts up to 100 tag pairs per filter and up to 100 children per conjunction.
+    if len(file_tags) > _MAX_TAGS_PER_FILE_FILTER:
+        logger.warning(
+            "Splitting %d dataset-file search tags into filters of up to %d tags each.",
+            len(file_tags),
+            _MAX_TAGS_PER_FILE_FILTER,
+        )
     clauses = [range_query] if start is not None or end is not None else []
-    for group in batched(file_tags.items(), 100):
+    for group in batched(file_tags.items(), _MAX_TAGS_PER_FILE_FILTER):
         clauses.append(
             dataset_files_pb2.DatasetFileQuery(additional_file_tags=dataset_files_pb2.FileTagFilter(tags=dict(group)))
         )
 
-    # The proto field is a Python keyword.
+    # Each conjunction accepts up to 100 children. Its proto field is a Python keyword.
     while len(clauses) > 1:
         clauses = [
             dataset_files_pb2.DatasetFileQuery(
