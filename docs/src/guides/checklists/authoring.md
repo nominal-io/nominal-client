@@ -72,23 +72,7 @@ for event in review.get_events():
 
 No events can also mean missing data, so check the review's status and the channels' coverage.
 For several runs at once, see [Data review](/guides/checklists/data-review.md).
-For live data, see [Trigger alerts](/guides/streaming/streaming-checklists.md).
-
-To run a checklist on an asset's live data, call {py:meth}`~nominal.core.Checklist.execute_streaming`.
-Each call replaces the configuration on the assets it names.
-Its arguments match the settings in the Nominal app:
-
-| Nominal app | Python client | Notes |
-| --- | --- | --- |
-| Notification channels | `notifications` | Integrations or RIDs, or `StreamingNotificationConfig` for per-channel options. |
-| Evaluation delay | `evaluation_delay` | Defaults to 0. |
-| Recovery delay | `recovery_delay` | Defaults to 15 seconds; minimum 15 seconds. |
-| Create events when streaming data | `auto_create_events` | Defaults to `False`, unlike the Nominal app. |
-| Linked workbook | `StreamingNotificationConfig.workbook` | |
-| Tags | `StreamingNotificationConfig.tags` | |
-| Mute execution errors | `StreamingNotificationConfig.mute_execution_errors` | |
-| Mute notification | `StreamingNotificationConfig.mute_until` | Takes a timezone-aware deadline. |
-| Remove checklist | `checklist.stop_streaming_for_assets()` | |
+For live data, see [Trigger alerts](/guides/checklists/streaming-checklists.md).
 
 ## Check definitions
 
