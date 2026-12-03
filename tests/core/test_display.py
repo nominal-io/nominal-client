@@ -262,6 +262,20 @@ def _channel_with_response(response: execution_results_pb2.ComputationResult) ->
     return Channel("rotor_speed", "ri.catalog.dataset.1", ChannelDataType.DOUBLE, "rad/s", None, clients)
 
 
+@pytest.mark.parametrize("datasets", [[], [datasets_pb2.Dataset()]], ids=["missing-dataset", "missing-bounds"])
+def test_channel_preview_without_dataset_bounds(datasets):
+    """Missing dataset bounds produce the empty preview without requesting channel statistics."""
+    clients = MagicMock()
+    clients.datasets.BatchGetDatasets.return_value = datasets_pb2.BatchGetDatasetsResponse(datasets=datasets)
+    channel = Channel("rotor_speed", "ri.catalog.dataset.1", ChannelDataType.DOUBLE, "rad/s", None, clients)
+
+    assert channel._data_section().note == "The dataset has no data yet."
+    clients.datasets.BatchGetDatasets.assert_called_once_with(
+        datasets_pb2.BatchGetDatasetsRequest(dataset_rids=[channel.data_source])
+    )
+    clients.compute.Compute.assert_not_called()
+
+
 def test_channel_statistics_combine_buckets():
     """A numeric channel's card combines its buckets into whole-channel statistics and a chart."""
     second = time_pb2.Timestamp(seconds=START // 1_000_000_000)
