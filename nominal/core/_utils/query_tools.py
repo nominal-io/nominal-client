@@ -9,7 +9,6 @@ from google.protobuf.timestamp_pb2 import Timestamp
 from nominal_api import (
     api,
     ingest_api,
-    scout_catalog,
     scout_checks_api,
     scout_notebook_api,
     scout_template_api,
@@ -453,17 +452,12 @@ def create_search_datasets_query(
         queries.append(datasets_pb2.DatasetQuery(created_at_or_after=timestamp))
     if workspace_rid is not None:
         queries.append(datasets_pb2.DatasetQuery(workspace_rid=workspace_rid))
-    # DatasetQueryList accepts at most 100 children; nested conjunctions preserve all filters.
-    while len(queries) > 100:
-        groups = []
-        for batch in batched(queries, 100):
-            group = datasets_pb2.DatasetQuery()
-            getattr(group, "and").CopyFrom(datasets_pb2.DatasetQueryList(queries=batch))
-            groups.append(group)
-        queries = groups
-    query = datasets_pb2.DatasetQuery()
-    getattr(query, "and").CopyFrom(datasets_pb2.DatasetQueryList(queries=queries))
-    return query
+    return _bounded_conjunction(
+        queries,
+        lambda children: datasets_pb2.DatasetQuery(
+            **{"and": datasets_pb2.DatasetQueryList(queries=children)}  # type: ignore[arg-type]
+        ),
+    )
 
 
 def create_search_runs_query(  # noqa: PLR0912

@@ -5,7 +5,6 @@ from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence, TypeVar
 from nominal_api import (
     ingest_api,
     scout,
-    scout_catalog,
     scout_checklistexecution_api,
     scout_checks_api,
     scout_notebook_api,
