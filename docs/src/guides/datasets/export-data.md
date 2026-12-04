@@ -56,12 +56,121 @@ for i, df in enumerate(
 `start` and `end` are integer epoch nanoseconds.
 For data on the run's asset, get the dataset with {py:meth}`~nominal.core.Asset.get_dataset` instead, as in [Runs](/guides/runs.md#create-a-run-from-datasets).
 
-Some behavior to check before you rely on an export:
+The handler is experimental. Before you rely on an export, check that:
 
-- The handler is experimental. It exports `DOUBLE`, `INT` and `STRING` channels, and skips other types with a warning.
-- A batch that fails to download is logged and skipped, so check the logs and the row coverage.
-- Output timestamps are `Float64`, which can't tell apart every nanosecond at current epoch values.
-- Batches outer-join channels on timestamp by default, so missing values are nulls. Pass `join_batches=False` for one frame per channel group.
+- Your deployment has export storage configured. Each window runs as asynchronous export jobs in the client's selected workspace.
+- Your channels are `DOUBLE`, `INT` or `STRING`. The handler skips other types with a warning.
+- Your code handles a failure part-way through. Iteration raises if a job doesn't complete or its result can't be downloaded. Batches yielded before the failure are still valid.
+
+### How an export runs
+
+The handler splits the time range into windows and yields them in order.
+Each window runs one or more export jobs. A job covers up to 256 channels of one dataset by default, and reads them in one of two ways:
+
+| Path | Used for | Result |
+| --- | --- | --- |
+| Raw SQL | Full-resolution channels of a stored dataset that match one series in the window | Each channel's own timestamps and stored value type |
+| Compute | Decimated exports, derived or external datasets, datasets with a default aggregation, and channels that match several series | Values in the channel's reported type, with one column per series when a channel matches several |
+
+A channel split across ingest files often matches one series per window. When the export has more than one window, the handler checks such a channel for each window and uses raw SQL wherever exactly one series matches.
+
+Nothing is requested until you read the first DataFrame. If you stop iterating early, the handler stops waiting for jobs that are still running.
+
+### Choose the window size
+
+`batch_duration` sets the time each window covers. If you leave it out, the handler chooses:
+
+| Export | Window |
+| --- | --- |
+| `join_batches=False` at full resolution, with every channel readable by raw SQL | Two minutes. A sparse numeric export can run as a single window instead: up to 200 channels that each match one series, at most one million samples in total, over a range longer than about half an hour with the default workers. |
+| Any other export | Sized from sampled channel rates to hold about 25 million samples. |
+
+Set `points_per_dataframe` to change the sample target. Setting it also switches the first kind of export to rate-based sizing.
+
+Set `points_per_request` to give each job its own sample budget. The handler then estimates how many samples each channel contributes, packs channels into jobs within the budget, and splits a channel that exceeds the budget on its own into shorter jobs. This applies with or without `batch_duration`, and raises `RuntimeError` before any job starts if a channel can't be sized. Without a budget, rate-based sizing raises only when no channel can be sized. A short burst within a sampled interval can still exceed the budget.
+
+Joined exports work on two adjacent windows at once. With `join_batches=False`, spare workers start later windows when a window has only a few jobs. Use `num_workers` to tune concurrency for your deployment and available memory.
+
+### Timestamps and value types
+
+- The default epoch timestamps are `Float64`. Use `timestamp_type="iso_8601"` for UTC datetimes with nanosecond precision.
+- Batches outer-join channels on timestamp by default, so missing values are nulls.
+- Raw SQL returns the stored value type. A channel reported as `DOUBLE` can hold signed integers, and its frames then keep `Int64` values, including counters above `2**53`.
+- A stored type with no exact Polars equivalent, such as `UINT64`, raises `ValueError` before any job starts.
+- If a channel changes between signed integers and floats, a window that contains both uses `Float64` when every integer converts exactly. Otherwise iteration raises `ValueError`. Select a tag or a window that isolates one storage type to export those samples separately.
+- A joined export raises `ValueError` if a raw channel has several samples at the same timestamp. Use `join_batches=False` for that data.
+
+### Identify the source dataset
+
+Frames carry channel names without a source dataset RID. If the requested names are unique, keep a lookup alongside the export:
+
+```python
+source_by_channel = {channel.name: channel.data_source for channel in channels}
+```
+
+Suppose two datasets both have an `rpm` channel. With the default `join_batches=True`, requesting both raises `ValueError` on the first iteration, before any export job starts. With `join_batches=False`, both datasets can yield a frame with an `rpm` column. Time windows arrive in order, but jobs within each window can finish in any order. To retain the source for same-named channels, export each dataset separately and label its output:
+
+```python
+handler = PolarsExportHandler(client)
+for dataset in (engine_dataset, pump_dataset):
+    folder = out / dataset.rid
+    folder.mkdir(parents=True, exist_ok=True)
+    for i, frame in enumerate(handler.export([dataset.get_channel("rpm")], start=run.start, end=end)):
+        frame.write_parquet(folder / f"batch_{i:04d}.parquet")
+```
+
+### Export channels with different sample rates
+
+For hundreds of slow channels alongside a few high-rate channels, pass all the channels in one call with `join_batches=False`. Within each raw SQL job and time window, channels with identical timestamps share a frame. A dropped sample or a clock offset can put two channels of the same nominal rate into separate frames. Each frame contains only channels with samples in that window. Compute jobs yield one frame per job.
+
+Four 10 kHz channels contribute 4.8 million samples per two-minute window. Shorten the window or lower `num_workers` to reduce peak memory. For long, sparse recordings, a longer `batch_duration` can put hours of data in a single job.
+
+```python
+frames = PolarsExportHandler(client).export(
+    channels,
+    start=run.start,
+    end=end,
+    join_batches=False,
+    timestamp_type="iso_8601",
+)
+for i, frame in enumerate(frames):
+    frame.write_parquet(out / f"native_{i:04d}.parquet")
+```
+
+### Tune an export
+
+Enable the Polars export logger to see the planned window duration, channel groups and worker count. Each completed download reports its SQL or compute source, seconds from submission until the result was observed ready, transferred bytes and download seconds. The handler also logs the estimated frame bytes returned by each channel group before joining. Peak process memory includes concurrent groups and temporary allocations.
+
+```python
+import logging
+
+logging.basicConfig()
+logging.getLogger("nominal.thirdparty.polars").setLevel(logging.DEBUG)
+```
+
+| What you observe | What to try |
+| --- | --- |
+| Many small files and most time spent waiting for jobs | Increase `batch_duration` to put more samples in each job. |
+| Large files or high peak memory | Shorten `batch_duration`, or reduce `num_workers` to hold fewer downloads and frames at once. |
+| Wide joined frames with many nulls | Use `join_batches=False` if the consumer can process native clocks independently. |
+| Window sizes should follow an estimated number of samples | Set `points_per_dataframe` and omit `batch_duration`. Use `points_per_request` if each job also needs its own target. |
+
+Compare the same channels and time range on the same connection. This example streams each result and reports both time to first frame and total elapsed time:
+
+```python
+from datetime import timedelta
+from time import perf_counter
+
+for duration in (None, timedelta(minutes=5)):
+    started = perf_counter()
+    first = None
+    for frame in PolarsExportHandler(client).export(
+        channels, run.start, end, batch_duration=duration, join_batches=False
+    ):
+        if first is None:
+            first = perf_counter() - started
+    print(duration, "first frame (s)", first, "total (s)", perf_counter() - started)
+```
 
 ## Filter by tags
 
