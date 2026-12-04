@@ -690,51 +690,40 @@ def test_large_diagrams_start_collapsed(asset_loads):
     assert card is not None and re.search(r'<details id="[^"]+-relationships" open><summary>Relationships', card)
 
 
+def _workbook(workbook_type):
+    from nominal.core import Workbook
+
+    return Workbook(
+        rid="ri.scout.notebook.1",
+        title="Results",
+        description="",
+        properties={},
+        labels=[],
+        workbook_type=workbook_type,
+        run_rids=["ri.scout.run.1", "ri.scout.run.2"],
+        asset_rids=None,
+        _clients=_offline_clients(),
+    )
+
+
 def test_workbook_pointing_at_one_run_at_a_time_has_dashed_edges():
     """A workbook's runs join it with dashed edges, as it points at one at a time; a comparison's are solid."""
-    from nominal.core import Workbook
     from nominal.core.workbook import WorkbookType
 
-    def workbook(workbook_type: WorkbookType) -> Workbook:
-        return Workbook(
-            rid="ri.scout.notebook.1",
-            title="Results",
-            description="",
-            properties={},
-            labels=[],
-            workbook_type=workbook_type,
-            run_rids=["ri.scout.run.1", "ri.scout.run.2"],
-            asset_rids=None,
-            _clients=_offline_clients(),
-        )
-
     with set_display_options(show_link=False):
-        single = workbook(WorkbookType.WORKBOOK)._repr_html_()
-        comparison = workbook(WorkbookType.COMPARISON_WORKBOOK)._repr_html_()
+        single = _workbook(WorkbookType.WORKBOOK)._repr_html_()
+        comparison = _workbook(WorkbookType.COMPARISON_WORKBOOK)._repr_html_()
     assert single is not None and _diagram(single).count('stroke-dasharray="5 4"') == 2
     assert comparison is not None and 'stroke-dasharray="5 4"' not in _diagram(comparison)
 
 
 def test_report_card_and_graph_node_are_labelled_report():
     """A report's card and its diagram node say "Report", not "Workbook"."""
-    from nominal.core import Workbook
     from nominal.core.workbook import WorkbookType
 
-    report = Workbook(
-        rid="ri.scout.notebook.1",
-        title="Results",
-        description="",
-        properties={},
-        labels=[],
-        workbook_type=WorkbookType.REPORT,
-        run_rids=["ri.scout.run.1"],
-        asset_rids=None,
-        _clients=_offline_clients(),
-    )
     with set_display_options(show_link=False):
-        card = report._repr_html_()
-    assert card is not None
-    assert '<span class="nominal-repr-kind">Report</span>' in card
+        card = _workbook(WorkbookType.REPORT)._repr_html_()
+    assert card is not None and '<span class="nominal-repr-kind">Report</span>' in card
     assert "Report: Results" in _diagram(card)
 
 

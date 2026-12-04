@@ -2127,8 +2127,6 @@ class NominalClient:
         """Search for workbooks meeting the specified filters.
         Filters are ANDed together, e.g. `(workbook.label == label) AND (workbook.created_by == "rid")`
 
-        Results include reports; use `Workbook.workbook_type` to tell them apart from other workbooks.
-
         Args:
             exact_match: Case-insensitive substring of the workbook's title.
             search_text: Case-insensitive substring of the workbook's title or description.
