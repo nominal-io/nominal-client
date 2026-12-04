@@ -9,17 +9,19 @@ from concurrent.futures import Future
 from contextlib import contextmanager
 from unittest.mock import MagicMock
 
+import grpc
 import polars as pl
 import pytest
 import requests
 
 from nominal.core.bounds import Bounds
 from nominal.core.channel import ChannelDataType
+from nominal.exceptions import NominalError, NominalPermissionDeniedError
 from nominal.protos.compute.v1 import (
     execution_results_pb2,
 )
 from nominal.protos.exportjobs.v1 import export_jobs_pb2 as jobs
-from nominal.thirdparty.polars._export_jobs import download_export
+from nominal.thirdparty.polars._export_jobs import _POLL_FAILURES_TOLERATED, download_export
 from nominal.thirdparty.polars._frames import read_raw_frames
 from nominal.thirdparty.polars._point_counts import PointEstimate, _estimate_response
 from nominal.thirdparty.polars.polars_export_handler import (
@@ -845,6 +847,39 @@ def test_stop_abandons_a_job_that_has_not_finished(mock_client):
         with download_export(mock_client, jobs.CreateExportJobRequest(), stop):
             pass
     service.GetExportJob.assert_called_once()
+
+
+def test_poll_outlasts_a_transient_service_failure(mock_client, monkeypatch, fake_rpc_error):
+    """A status poll that fails with a retryable code is repeated, so a brief outage does not end the export."""
+    _completed_job(mock_client)
+    service = mock_client._clients.export_jobs
+    completed = service.GetExportJob.return_value
+    unavailable = fake_rpc_error(grpc.StatusCode.UNAVAILABLE, "Received http2 header with status: 502")
+    service.GetExportJob.side_effect = [unavailable, unavailable, completed]
+    monkeypatch.setattr("requests.get", MagicMock(return_value=_download_response(b"complete")))
+    no_stop = MagicMock(wait=MagicMock(return_value=False))
+    with download_export(mock_client, jobs.CreateExportJobRequest(), no_stop) as file:
+        assert file.read() == b"complete"
+    service.CreateExportJob.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("code", "error_type", "polls"),
+    [
+        (grpc.StatusCode.UNAVAILABLE, NominalError, _POLL_FAILURES_TOLERATED + 1),
+        (grpc.StatusCode.PERMISSION_DENIED, NominalPermissionDeniedError, 1),
+    ],
+)
+def test_poll_gives_up_on_a_lasting_or_permanent_failure(mock_client, fake_rpc_error, code, error_type, polls):
+    """A retryable poll failure ends the export once it has repeated too often; any other ends it at once."""
+    service = mock_client._clients.export_jobs
+    service.CreateExportJob.return_value.export_job.export_id = "job"
+    service.GetExportJob.side_effect = fake_rpc_error(code)
+    no_stop = MagicMock(wait=MagicMock(return_value=False))
+    with pytest.raises(error_type):
+        with download_export(mock_client, jobs.CreateExportJobRequest(), no_stop):
+            pass
+    assert service.GetExportJob.call_count == polls
 
 
 def test_failed_job_does_not_wait_for_running_jobs(mock_client, mock_clients, make_channel, make_series_count_response):

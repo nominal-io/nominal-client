@@ -23,11 +23,12 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import BinaryIO, Literal
 
+import grpc
 import requests
 from google.protobuf.timestamp_pb2 import Timestamp
 from urllib3.exceptions import HTTPError
 
-from nominal.core._utils.grpc_tools import translate_grpc_errors
+from nominal.core._utils.grpc_tools import _RETRYABLE_STATUS, translate_grpc_errors
 from nominal.core.bounds import Bounds
 from nominal.core.channel import Channel
 from nominal.core.client import NominalClient
@@ -50,6 +51,9 @@ MAX_SQL_QUERY_LENGTH = 100_000
 
 _POLL_INITIAL_SECONDS = 0.25
 _POLL_MAX_SECONDS = 2.0
+# Consecutive status polls that may fail with a retryable code, each after the channel's own
+# retries. A gateway restart can outlast those retries while the job keeps running.
+_POLL_FAILURES_TOLERATED = 10
 _DOWNLOAD_ATTEMPTS = 3
 _TRANSIENT_STATUSES = (408, 429)
 _DOWNLOAD_TIMEOUT_SECONDS = (10, 120)  # connect, then each read
@@ -255,9 +259,9 @@ def download_export(
 ) -> Iterator[BinaryIO]:
     """Run an export job and yield its result as a temporary file positioned at the start.
 
-    Blocks while the job runs, polling with a short backoff. A download that fails for a transient
-    reason is retried because the file is immutable. Job creation is not retried, since a replay
-    could start a second job.
+    Blocks while the job runs, polling with a short backoff. A status poll or download that fails
+    for a transient reason is repeated, because the poll only reads and the file is immutable. Job
+    creation is not retried, since a replay could start a second job.
 
     Args:
         client: Client whose export service runs the job.
@@ -266,6 +270,7 @@ def download_export(
 
     Raises:
         RuntimeError: If the job does not complete, the wait is stopped, or the download keeps failing.
+        NominalError: If the job cannot be created, or its status cannot be read.
     """
     started = time.monotonic()
     service = client._clients.export_jobs
@@ -273,12 +278,22 @@ def download_export(
         export_id = service.CreateExportJob(request).export_job.export_id
         lookup = jobs.GetExportJobRequest(export_id=export_id)
         interval = _POLL_INITIAL_SECONDS
+        failures = 0
         while True:
-            job = service.GetExportJob(lookup).export_job
-            if job.status == jobs.EXPORT_JOB_STATUS_COMPLETED:
-                break
-            if job.status not in (jobs.EXPORT_JOB_STATUS_SUBMITTED, jobs.EXPORT_JOB_STATUS_IN_PROGRESS):
-                raise RuntimeError(f"Export job {export_id} ended with status {jobs.ExportJobStatus.Name(job.status)}")
+            try:
+                job = service.GetExportJob(lookup).export_job
+            except grpc.RpcError as error:
+                failures += 1
+                if error.code().name not in _RETRYABLE_STATUS or failures > _POLL_FAILURES_TOLERATED:
+                    raise
+                logger.debug("Polling export job %s again after %s", export_id, error.code().name)
+            else:
+                failures = 0
+                if job.status == jobs.EXPORT_JOB_STATUS_COMPLETED:
+                    break
+                if job.status not in (jobs.EXPORT_JOB_STATUS_SUBMITTED, jobs.EXPORT_JOB_STATUS_IN_PROGRESS):
+                    status = jobs.ExportJobStatus.Name(job.status)
+                    raise RuntimeError(f"Export job {export_id} ended with status {status}")
             if stop.wait(interval):
                 raise RuntimeError(f"Stopped waiting for export job {export_id} because the export ended")
             interval = min(interval * 2, _POLL_MAX_SECONDS)
