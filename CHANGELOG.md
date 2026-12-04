@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.189.0](https://github.com/nominal-io/nominal-client/compare/v1.188.0...v1.189.0) (2026-12-04)
+
+
+### Features
+
+* **core:** report the AI agent on Rust write streams via nominal-streaming 0.12.0 ([#1354](https://github.com/nominal-io/nominal-client/issues/1354)) ([a4f4c86](https://github.com/nominal-io/nominal-client/commit/a4f4c86abc90e4b4fa35ee171af0958157bca523))
+* migrate dataset file reads and download links to gRPC ([#1244](https://github.com/nominal-io/nominal-client/issues/1244)) ([9ab304b](https://github.com/nominal-io/nominal-client/commit/9ab304bb37fdad68e691b6e4fca259af83640983))
+
+
+### Bug Fixes
+
+* read VARIANT catalog columns as strings in Ibis ([#1310](https://github.com/nominal-io/nominal-client/issues/1310)) ([3a6bf9a](https://github.com/nominal-io/nominal-client/commit/3a6bf9a052bcf4061841991764f3dc98e7661500))
+
 ## [1.188.0](https://github.com/nominal-io/nominal-client/compare/v1.187.0...v1.188.0) (2026-12-02)
 
 
