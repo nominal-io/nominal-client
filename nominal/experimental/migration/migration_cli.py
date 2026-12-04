@@ -577,12 +577,9 @@ def _update_demo_workbooks(target_client: NominalClient, runner: MigrationRunner
         if _is_report(notebook.metadata.notebook_type.value, notebook.metadata.properties)
     }
     new_workbook_rids = [rid for rid in migrated_rids if rid not in report_rids]
-    if not new_workbook_rids:
-        logger.info("All new notebooks are reports; skipping demo workbook update.")
-        return
 
     workspace_rid = target_client.get_workspace().rid
-    sandbox_service = target_client._clients.sandbox_workspace
+    sandbox_service = clients.sandbox_workspace
 
     # TODO: collapse the get-merge-set below into the atomic AddDemoWorkbooks RPC (the server already implements it)
     with translate_grpc_errors():

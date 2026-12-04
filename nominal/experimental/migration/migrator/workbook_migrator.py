@@ -128,7 +128,8 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
         """
         content_v2 = raw_notebook.content_v2
         report_content = content_v2.report_workbook if content_v2 is not None else None
-        content = report_content or (content_v2.workbook if content_v2 is not None else None) or raw_notebook.content
+        workbook_content = content_v2.workbook if content_v2 is not None else None
+        content = report_content or workbook_content or raw_notebook.content
         if content is None:
             raise ValueError(f"Missing content for workbook {source.rid}")
 
