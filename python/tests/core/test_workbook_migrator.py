@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
 from nominal_api import api as nominal_api
+from nominal_api import scout_notebook_api, scout_workbookcommon_api
 
 from nominal.experimental.migration.migration_state import MigrationState
 from nominal.experimental.migration.migrator.context import MigrationContext
@@ -13,6 +15,7 @@ from nominal.experimental.migration.migrator.workbook_migrator import (
     ATTACHMENT_RID_PATTERN,
     WorkbookMigrator,
 )
+from tests.core._workbook_fixtures import empty_workbook_layout
 
 # ---------------------------------------------------------------------------
 # ATTACHMENT_RID_PATTERN tests
@@ -230,3 +233,61 @@ class TestMigratePreviewImage:
         preview_arg = meta_call[0][1].preview_image
         assert preview_arg.light == new_rid
         assert preview_arg.dark == new_rid
+
+
+# ---------------------------------------------------------------------------
+# _copy_workbook tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("notebook_type", "variant"),
+    [
+        (scout_notebook_api.NotebookType.WORKBOOK, "workbook"),
+        (scout_notebook_api.NotebookType.REPORT, "report_workbook"),
+        (scout_notebook_api.NotebookType.REPORT, "workbook"),
+    ],
+)
+@patch.object(WorkbookMigrator, "_migrate_preview_image")
+@patch("nominal.experimental.migration.migrator.workbook_migrator.Workbook._from_conjure")
+def test_copy_workbook_preserves_notebook_type_and_content_variant(
+    mock_from_conjure: MagicMock,
+    mock_preview: MagicMock,
+    notebook_type: scout_notebook_api.NotebookType,
+    variant: str,
+) -> None:
+    """The create request carries the source's notebook type and puts content in the variant it came from."""
+    ctx = _make_context()
+    source = _stub_source_workbook()
+    source.is_draft.return_value = False
+    content = scout_workbookcommon_api.WorkbookContent(channel_variables={}, charts={})
+    raw_notebook = scout_notebook_api.Notebook(
+        content_v2=scout_workbookcommon_api.UnifiedWorkbookContent(**{variant: content}),
+        event_refs=[],
+        layout=empty_workbook_layout(),
+        metadata=scout_notebook_api.NotebookMetadata(
+            created_at="2026-10-07T00:00:00Z",
+            created_by_rid="creator-rid",
+            data_scope=scout_notebook_api.NotebookDataScope(run_rids=[]),
+            description="",
+            is_archived=False,
+            is_draft=False,
+            labels=[],
+            lock=scout_notebook_api.Lock(is_locked=False),
+            notebook_type=notebook_type,
+            properties={},
+            title="Source",
+        ),
+        rid=source.rid,
+        snapshot_author_rid="creator-rid",
+        snapshot_created_at="2026-10-07T00:00:00Z",
+        snapshot_rid="snapshot-rid",
+        state_as_json="{}",
+    )
+
+    WorkbookMigrator(ctx)._copy_workbook(source, raw_notebook, {}, raw_notebook.metadata.data_scope)
+
+    request = ctx.destination_client._clients.notebook.create.call_args[0][1]
+    assert request.notebook_type == notebook_type
+    assert request.content_v2.report_workbook == (content if variant == "report_workbook" else None)
+    assert request.content_v2.workbook == (content if variant == "workbook" else None)
