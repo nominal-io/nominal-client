@@ -10,7 +10,7 @@ myst:
 A data review runs a published [checklist](/guides/checklists/authoring.md) against a [run](/guides/runs.md).
 Each place a check fails becomes an [event](/guides/events.md) for an engineer to review.
 
-For checking live data as it arrives, see [Trigger alerts](/guides/streaming/streaming-checklists.md).
+For checking live data as it arrives, see [Trigger alerts](/guides/checklists/streaming-checklists.md).
 
 ```{include} /guides/_snippets/connect-the-client.md
 ```

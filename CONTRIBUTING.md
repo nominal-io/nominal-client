@@ -45,6 +45,13 @@ normal review process, including their rationale and adoption cost. AI use is op
 
 ## Preparing a pull request
 
+Push your branch to `nominal-io/nominal-client` and open the PR from there. Do not open PRs
+from a fork. CI fails a fork PR at its first job, the fork check, and runs nothing else on
+it: fork PRs cannot read the repository secrets that the e2e tests and automated review
+need, so they could not be validated anyway. Writing to this
+repository requires membership in the `nominal-io/public` GitHub team. If a push is rejected,
+ask to join that team rather than forking.
+
 Use the [PR template](https://github.com/nominal-io/nominal-client/blob/main/.github/pull_request_template.md)
 as a guide: explain the problem and resulting behavior, then give actual validation evidence
 and material gaps. Small changes need only a few sentences. Add compatibility or review notes

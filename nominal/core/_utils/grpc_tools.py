@@ -29,6 +29,7 @@ from urllib.parse import urlparse
 import grpc
 from conjure_python_client import ServiceConfiguration
 
+from nominal.core._utils.ai_agent import AI_AGENT_HEADER, ai_agent_header_value
 from nominal.core._utils.networking import HeaderProvider, raise_header_conflict, validate_api_base_url
 from nominal.exceptions import (
     NominalAlreadyExistsError,
@@ -56,11 +57,18 @@ class GRPCStub(Protocol[TStub_co]):
 
 # gRPC channel-arg ints are int32; 2**31 - 1 (~2 GiB) lifts the 4 MB default receive cap without overflowing.
 _MAX_MESSAGE_LENGTH = 2**31 - 1
+_AI_AGENT_METADATA_KEY = AI_AGENT_HEADER.lower()
 # gRPC status codes we retry, mapped from conjure's retryable HTTP statuses (503 -> UNAVAILABLE,
 # 429 -> RESOURCE_EXHAUSTED; 308 has no gRPC analogue). Connection/read failures also surface as UNAVAILABLE.
 _RETRYABLE_STATUS = ("UNAVAILABLE", "RESOURCE_EXHAUSTED")
 # Backoff ceiling; matches urllib3 Retry.DEFAULT_BACKOFF_MAX, the cap conjure's RetryWithJitter uses.
 _MAX_BACKOFF_S = 120
+# A channel with no call for this long closes its connection and opens a new one on the next call. A
+# connection left idle for several minutes can die without notice, and a call sent on it then gets no answer
+# until its deadline. gRPC's default of 30 minutes keeps idle connections far past that point.
+# Keepalive pings are deliberately not used. They fail a waiting call as UNAVAILABLE, which the retry policy
+# replays even when the server already ran it, and their ping timeout breaks large transfers on slow links.
+_CLIENT_IDLE_TIMEOUT_MS = 60_000
 
 
 def api_base_url_to_grpc_target(api_base_url: str) -> str:
@@ -205,16 +213,18 @@ class _ClientCallDetailsInterceptor(
 
 
 class _AuthMetadataInterceptor(_ClientCallDetailsInterceptor):
-    """Adds the bearer auth header (and any HeaderProvider headers) to every call's metadata.
+    """Adds the bearer auth header, any HeaderProvider headers, and the AI agent header to every call's metadata.
 
     The gRPC equivalent of conjure's `HeaderProviderSession`: the token and extra headers are injected here
     so call sites never pass `metadata=`. A HeaderProvider header that collides with an already-set header
-    (including ``authorization``) raises `HeaderConflictError`, matching the HTTP path.
+    (including ``authorization``) raises `HeaderConflictError`, matching the HTTP path. A HeaderProvider value for
+    the AI agent header wins, as it does over the HTTP session default.
     """
 
     def __init__(self, auth_header: str, header_provider: HeaderProvider | None) -> None:
         self._auth_header = auth_header
         self._header_provider = header_provider
+        self._ai_agent = ai_agent_header_value()
 
     def _amend(self, details: grpc.ClientCallDetails) -> _ClientCallDetails:
         # gRPC metadata keys must be lowercase ASCII, so keys are lowercased before comparison and use.
@@ -231,6 +241,8 @@ class _AuthMetadataInterceptor(_ClientCallDetailsInterceptor):
                     raise_header_conflict(key)
                 metadata.append((lowered, value))
                 existing.add(lowered)
+        if _AI_AGENT_METADATA_KEY not in existing:
+            metadata.append((_AI_AGENT_METADATA_KEY, self._ai_agent))
         return _replace_call_details(details, metadata=tuple(metadata))
 
 
@@ -262,9 +274,9 @@ def create_grpc_channel(
 ) -> grpc.Channel:
     """Build the shared gRPC channel, allowing plaintext only for loopback HTTP URLs.
 
-    Configures gzip compression, native retry, lifted message-size limits, the SDK user-agent, and the
-    auth-metadata + default-deadline interceptors. TLS channels use the union trust bundle; plaintext
-    channels do not load TLS credentials. All of a client's gRPC stubs share this one channel.
+    Configures gzip compression, native retry, lifted message-size limits, a one-minute idle timeout, the SDK
+    user-agent, and the auth-metadata + default-deadline interceptors. TLS channels use the union trust
+    bundle; plaintext channels do not load TLS credentials. All of a client's gRPC stubs share this one channel.
     ``no_retry_methods`` disables application retries for the given (service, method) pairs.
 
     Raises:
@@ -293,6 +305,7 @@ def _build_grpc_channel(
         ("grpc.service_config", _service_config_json(service_config, no_retry_methods)),
         ("grpc.max_send_message_length", _MAX_MESSAGE_LENGTH),
         ("grpc.max_receive_message_length", _MAX_MESSAGE_LENGTH),
+        ("grpc.client_idle_timeout_ms", _CLIENT_IDLE_TIMEOUT_MS),
     ]
     target = parsed.netloc
     if parsed.scheme == "http":

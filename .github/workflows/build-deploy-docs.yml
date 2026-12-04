@@ -19,9 +19,13 @@ permissions:
   statuses: write
 
 jobs:
+  fork-check:
+    uses: ./.github/workflows/fork-check.yml
+
   # Build job
   build:
     name: Build github pages
+    needs: fork-check
     runs-on: depot-ubuntu-24.04
     steps:
       - name: Checkout repository

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Sequence, TypeVar
 
 from nominal_api import (
     api,
@@ -14,6 +15,7 @@ from nominal_api import (
     scout_video_api,
 )
 
+from nominal._utils.iterator_tools import batched
 from nominal.core._checklist_types import Priority
 from nominal.core._event_types import EventType, SearchEventOriginType
 from nominal.core._utils.api_tools import rid_from_instance_or_string
@@ -22,6 +24,7 @@ from nominal.core._utils.properties import check_property_value
 from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.authentication.users.v1 import users_pb2
 from nominal.protos.authorization.markings.v1 import markings_pb2
+from nominal.protos.datasets.v1 import dataset_files_pb2
 from nominal.protos.event.v2 import event_pb2
 from nominal.protos.registry.v2 import registry_pb2
 from nominal.protos.run.v1 import run_service_pb2
@@ -34,6 +37,13 @@ if TYPE_CHECKING:
     from nominal.core.dataset import Dataset
     from nominal.core.ingestion_job import IngestionJobStatus
     from nominal.core.user import User
+
+
+logger = logging.getLogger(__name__)
+
+_QueryT = TypeVar("_QueryT")
+_MAX_DATASET_QUERY_CHILDREN = 100
+_MAX_TAGS_PER_FILE_FILTER = 100
 
 
 class AssetMatch(Enum):
@@ -337,8 +347,11 @@ def create_search_checklists_query(
     author: str | None = None,
     assignee: str | None = None,
     workspace_rid: str | None = None,
+    asset_type_rids: Sequence[str] | None = None,
 ) -> scout_checks_api.ChecklistSearchQuery:
     queries = [scout_checks_api.ChecklistSearchQuery(is_published=True)]
+    if asset_type_rids:
+        queries.append(scout_checks_api.ChecklistSearchQuery(asset_types=list(asset_type_rids)))
     if search_text is not None:
         queries.append(scout_checks_api.ChecklistSearchQuery(search_text=search_text))
     if labels is not None:
@@ -356,23 +369,48 @@ def create_search_checklists_query(
     return scout_checks_api.ChecklistSearchQuery(and_=queries)
 
 
+def _bounded_conjunction(clauses: Sequence[_QueryT], make_and: Callable[[Sequence[_QueryT]], _QueryT]) -> _QueryT:
+    """Join nonempty clauses within the 100-child limit shared by DatasetQueryList and DatasetFileQueryList."""
+    while len(clauses) > _MAX_DATASET_QUERY_CHILDREN:
+        clauses = [make_and(group) for group in batched(clauses, _MAX_DATASET_QUERY_CHILDREN)]
+    return make_and(clauses)
+
+
 def create_search_dataset_files_query(
     start: str | datetime | IntegralNanosecondsUTC | None = None,
     end: str | datetime | IntegralNanosecondsUTC | None = None,
     file_tags: Mapping[str, str] | None = None,
-) -> scout_catalog.SearchDatasetFilesQuery:
-    queries = []
-    if start is not None or end is not None:
-        range_start = None if start is None else _SecondsNanos.from_flexible(start).to_scout_catalog()
-        range_end = None if end is None else _SecondsNanos.from_flexible(end).to_scout_catalog()
-        queries.append(
-            scout_catalog.SearchDatasetFilesQuery(
-                time_range=scout_catalog.TimeRangeFilter(start=range_start, end=range_end)
-            )
+) -> dataset_files_pb2.DatasetFileQuery:
+    time_range = dataset_files_pb2.TimeRangeFilter()
+    if start is not None:
+        time_range.start.seconds = _SecondsNanos.from_flexible(start).to_whole_seconds()
+    if end is not None:
+        time_range.end.seconds = _SecondsNanos.from_flexible(end).to_whole_seconds()
+
+    # With no filters, an unbounded range matches all files, including those without bounds.
+    range_query = dataset_files_pb2.DatasetFileQuery(data_time_range=time_range)
+    if not file_tags:
+        return range_query
+    if len(file_tags) > _MAX_TAGS_PER_FILE_FILTER:
+        logger.warning(
+            "Splitting %d dataset-file search tags into filters of up to %d tags each.",
+            len(file_tags),
+            _MAX_TAGS_PER_FILE_FILTER,
         )
-    if file_tags is not None:
-        queries.append(scout_catalog.SearchDatasetFilesQuery(file_tags=dict(file_tags)))
-    return scout_catalog.SearchDatasetFilesQuery(and_=queries)
+    clauses = [range_query] if start is not None or end is not None else []
+    for group in batched(file_tags.items(), _MAX_TAGS_PER_FILE_FILTER):
+        clauses.append(
+            dataset_files_pb2.DatasetFileQuery(additional_file_tags=dataset_files_pb2.FileTagFilter(tags=dict(group)))
+        )
+
+    if len(clauses) == 1:
+        return clauses[0]
+    return _bounded_conjunction(
+        clauses,
+        lambda children: dataset_files_pb2.DatasetFileQuery(
+            **{"and": dataset_files_pb2.DatasetFileQueryList(queries=children)}  # type: ignore[arg-type]
+        ),
+    )
 
 
 def create_search_datasets_query(
@@ -440,8 +478,13 @@ def create_search_runs_query(  # noqa: PLR0912
     asset_rid: str | None = None,
     run_prefix: str | None = None,
     workspace_rid: str | None = None,
+    asset_type_rids: Sequence[str] | None = None,
 ) -> run_service_pb2.SearchQuery:
     queries = []
+    if asset_type_rids:
+        queries.append(
+            run_service_pb2.SearchQuery(asset_types=run_service_pb2.AssetTypesFilter(asset_types=asset_type_rids))
+        )
     if asset_rid is not None:
         queries.append(run_service_pb2.SearchQuery(assets=run_service_pb2.AssetsFilter(assets=[asset_rid])))
     if run_prefix is not None:

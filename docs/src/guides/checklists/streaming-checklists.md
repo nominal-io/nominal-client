@@ -15,7 +15,7 @@ When a check fails, it can create an event and notify an integration such as Sla
 
 ## Stream sample data to an asset
 
-The checklist runs against an [asset](/guides/assets.md), so stream to a dataset on one.
+The checklist runs against an [asset](/guides/assets.md), so [stream](/guides/streaming/overview.md) to a dataset on one.
 This example sends a value that's `1` for 4 seconds of every 28:
 
 ```python
@@ -130,3 +130,20 @@ This isn't atomic, so coordinate with anyone else changing the asset's settings.
 
 To stop, use {py:meth}`~nominal.core.Checklist.stop_streaming_for_assets`, or {py:meth}`~nominal.core.Checklist.stop_streaming` for every asset.
 {py:meth}`~nominal.core.NominalClient.list_streaming_checklists` lists the checklists streaming on an asset.
+
+## Streaming settings
+
+{py:meth}`~nominal.core.Checklist.execute_streaming` takes these settings, the per-destination ones through {py:class}`~nominal.core.StreamingNotificationConfig`.
+Each matches a setting in the Nominal app:
+
+| Python client | Nominal app | Notes |
+| --- | --- | --- |
+| `notifications` | Notification channels | Integrations or RIDs, or `StreamingNotificationConfig` for per-channel options. |
+| `evaluation_delay` | Evaluation delay | Defaults to 0. |
+| `recovery_delay` | Recovery delay | Defaults to 15 seconds, the minimum. |
+| `auto_create_events` | Create events when streaming data | Defaults to `False`, unlike the Nominal app. |
+| `StreamingNotificationConfig.workbook` | Linked workbook | |
+| `StreamingNotificationConfig.tags` | Tags | |
+| `StreamingNotificationConfig.mute_execution_errors` | Mute execution errors | |
+| `StreamingNotificationConfig.mute_until` | Mute notification | Takes a timezone-aware deadline. |
+| {py:meth}`~nominal.core.Checklist.stop_streaming_for_assets` | Remove checklist | |

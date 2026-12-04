@@ -19,11 +19,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  fork-check:
+    uses: ./.github/workflows/fork-check.yml
+
   review:
-    # Skip drafts, forks, and release-please PRs.
+    # Skip drafts and release-please PRs; the fork check rejects forks.
+    needs: fork-check
     if: |
       github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
       !startsWith(github.event.pull_request.head.ref, 'release-please--')
     runs-on: depot-ubuntu-24.04-small
     permissions:

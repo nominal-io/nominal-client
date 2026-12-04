@@ -11,7 +11,11 @@ on:
     branches: ["main"]
 
 jobs:
+  fork-check:
+    uses: ./.github/workflows/fork-check.yml
+
   check-and-test:
+    needs: fork-check
     runs-on: depot-ubuntu-24.04
     strategy:
       fail-fast: false
@@ -53,6 +57,7 @@ jobs:
           just test
 
   build-packages:
+    needs: fork-check
     runs-on: depot-ubuntu-24.04-small
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -66,6 +71,7 @@ jobs:
         run: uv build --all-packages
 
   validate-release-config:
+    needs: fork-check
     runs-on: depot-ubuntu-24.04-small
     steps:
       # fetch-depth: 0 required — release-please walks the full commit history to compute version bumps
