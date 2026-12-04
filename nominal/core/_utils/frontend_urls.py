@@ -55,6 +55,10 @@ def run_url(clients: HasScoutParams, run_rid: str) -> str:
     return _resource_url(clients, f"/runs/{run_rid}")
 
 
+def report_url(clients: HasScoutParams, report_rid: str) -> str:
+    return _resource_url(clients, f"/reports/{report_rid}")
+
+
 def workbook_url(clients: HasScoutParams, workbook_rid: str) -> str:
     return _resource_url(clients, f"/workbooks/{workbook_rid}")
 

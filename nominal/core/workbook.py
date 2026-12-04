@@ -19,7 +19,7 @@ from nominal_api import (
 from nominal.core import _display
 from nominal.core._clientsbunch import HasScoutParams
 from nominal.core._utils.api_tools import HasRid, RefreshableConjureMixin, rid_from_instance_or_string
-from nominal.core._utils.frontend_urls import asset_url, run_url, workbook_url
+from nominal.core._utils.frontend_urls import asset_url, report_url, run_url, workbook_url
 from nominal.core._utils.pagination_tools import search_workbooks_paginated
 from nominal.core._utils.query_tools import ArchiveStatusFilter, create_search_workbooks_query
 from nominal.protos.run.v1 import run_service_pb2_grpc
@@ -80,10 +80,11 @@ def _strip_video_datasources(
 
 
 class WorkbookType(Enum):
-    """Workbook layouts for standard and comparison views."""
+    """The kind of a workbook: standard, comparison, or report."""
 
     WORKBOOK = "WORKBOOK"
     COMPARISON_WORKBOOK = "COMPARISON_WORKBOOK"
+    REPORT = "REPORT"
 
     @classmethod
     def _from_conjure(cls, workbook_type: scout_notebook_api.NotebookType) -> WorkbookType:
@@ -91,6 +92,8 @@ class WorkbookType(Enum):
             return cls.WORKBOOK
         elif workbook_type.value == "COMPARISON_WORKBOOK":
             return cls.COMPARISON_WORKBOOK
+        elif workbook_type.value == "REPORT":
+            return cls.REPORT
         else:
             raise ValueError(f"Unknown workbook type: {workbook_type}")
 
@@ -98,6 +101,7 @@ class WorkbookType(Enum):
         return {
             "WORKBOOK": scout_notebook_api.NotebookType.WORKBOOK,
             "COMPARISON_WORKBOOK": scout_notebook_api.NotebookType.COMPARISON_WORKBOOK,
+            "REPORT": scout_notebook_api.NotebookType.REPORT,
         }[self.value]
 
 
@@ -140,13 +144,20 @@ class Workbook(
     @property
     def nominal_url(self) -> str:
         """Returns a link to the page for this Workbook in the Nominal app"""
+        if self.workbook_type == WorkbookType.REPORT:
+            return report_url(self._clients, self.rid)
         return workbook_url(self._clients, self.rid)
+
+    @property
+    def _kind(self) -> str:
+        return {WorkbookType.COMPARISON_WORKBOOK: "Comparison workbook", WorkbookType.REPORT: "Report"}.get(
+            self.workbook_type, "Workbook"
+        )
 
     @_display.card
     def _repr_html_(self) -> str | None:
-        kind = "Comparison workbook" if self.workbook_type == WorkbookType.COMPARISON_WORKBOOK else "Workbook"
         return _display.render(
-            kind=kind,
+            kind=self._kind,
             title=self.title,
             fallback=repr(self),
             fields=[
@@ -178,7 +189,8 @@ class Workbook(
         A comparison workbook compares its runs. Any other workbook points at one run at a time, so its run edges
         are dashed, as in the Nominal docs.
         """
-        node = _display.Node("Workbook", self.title, self.rid, lambda: self.nominal_url)
+        kind = "Report" if self.workbook_type == WorkbookType.REPORT else "Workbook"
+        node = _display.Node(kind, self.title, self.rid, lambda: self.nominal_url)
         runs = [_display.Node("Run", rid, rid, partial(run_url, self._clients, rid)) for rid in self.run_rids or ()]
         assets = [
             _display.Node("Asset", rid, rid, partial(asset_url, self._clients, rid)) for rid in self.asset_rids or ()

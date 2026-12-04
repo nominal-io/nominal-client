@@ -5,7 +5,7 @@ import threading
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Literal, Sequence
+from typing import Any, Literal, Mapping, Sequence
 
 import click
 import yaml
@@ -525,6 +525,10 @@ def _load_migration_config(
     )
 
 
+def _is_report(notebook_type: str, properties: Mapping[str, str]) -> bool:
+    return notebook_type == "REPORT" or properties.get("nominalResourceKind") == "report"
+
+
 def _validate_demo_workbook_metadata(source_client: NominalClient, migration_resources: MigrationResources) -> bool:
     """Validate that all source workbooks have non-empty title, description, and labels.
 
@@ -535,6 +539,8 @@ def _validate_demo_workbook_metadata(source_client: NominalClient, migration_res
         source_asset = asset_resources.asset
         workbooks = source_asset.search_workbooks(include_drafts=True)
         for workbook in workbooks:
+            if _is_report(workbook.workbook_type.value, workbook.properties):
+                continue
             raw_notebook = workbook._get_latest_api()
             metadata = raw_notebook.metadata
             problems = []
