@@ -10,7 +10,7 @@ from nominal.core._utils.api_types import NominalProperties
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core.asset import Asset
 from nominal.core.run import Run
-from nominal.core.workbook import Workbook, WorkbookType
+from nominal.core.workbook import Workbook
 from nominal.exceptions import NominalChecklistNotPublishedError
 from nominal.experimental.migration.config.migration_data_config import MigrationDatasetConfig
 from nominal.experimental.migration.dry_run import DRY_RUN_PREFIX, would_create_message
@@ -333,11 +333,6 @@ class AssetMigrator(Migrator[Asset, AssetCopyOptions]):
     ) -> None:
         workbook_migrator = WorkbookMigrator(self.ctx)
         for workbook in source_asset.search_workbooks(include_drafts=True):
-            if workbook.workbook_type == WorkbookType.REPORT:
-                logger.warning(
-                    "Skipping report %s (rid: %s): reports are not migrated yet", workbook.title, workbook.rid
-                )
-                continue
             if workbook_rids_allowlist is not None and workbook.rid not in workbook_rids_allowlist:
                 logger.debug("Skipping workbook %s (rid: %s): not in allowlist", workbook.title, workbook.rid)
                 continue
@@ -374,11 +369,6 @@ class AssetMigrator(Migrator[Asset, AssetCopyOptions]):
         workbook_rids_allowlist: frozenset[str] | None,
     ) -> None:
         for workbook in source_run.search_workbooks(include_drafts=True):
-            if workbook.workbook_type == WorkbookType.REPORT:
-                logger.warning(
-                    "Skipping report %s (rid: %s): reports are not migrated yet", workbook.title, workbook.rid
-                )
-                continue
             if workbook_rids_allowlist is not None and workbook.rid not in workbook_rids_allowlist:
                 logger.debug("Skipping workbook %s (rid: %s): not in allowlist", workbook.title, workbook.rid)
                 continue

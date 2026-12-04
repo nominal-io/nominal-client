@@ -7,7 +7,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from nominal.core._scope_resolution import DataScopes
-from nominal.core.workbook import WorkbookType
 from nominal.experimental.migration.config.migration_data_config import MigrationDatasetConfig
 from nominal.experimental.migration.dry_run import would_create_message
 from nominal.experimental.migration.migration_state import MigrationState
@@ -333,14 +332,8 @@ class TestAssetMigratorRuns:
 # ---------------------------------------------------------------------------
 
 
-def _stub_workbook(
-    rid: str,
-    asset_rids: list[str] | None = None,
-    run_rids: list[str] | None = None,
-    workbook_type: WorkbookType = WorkbookType.WORKBOOK,
-) -> MagicMock:
+def _stub_workbook(rid: str, asset_rids: list[str] | None = None, run_rids: list[str] | None = None) -> MagicMock:
     wb = MagicMock()
-    wb.workbook_type = workbook_type
     wb.rid = rid
     wb.asset_rids = asset_rids
     wb.run_rids = run_rids
@@ -414,39 +407,6 @@ class TestAssetMigratorWorkbookRouting:
         assert wb_multi_missing not in state.pending_multi_asset_workbooks
         assert len(state.skipped_resources) == 1
         assert a_out in state.skipped_resources[0].reason
-
-    @patch("nominal.experimental.migration.migrator.asset_migrator.WorkbookMigrator")
-    def test_typed_reports_are_skipped_but_legacy_reports_are_copied(self, mock_wm_cls: MagicMock) -> None:
-        """A REPORT-typed notebook on an asset or run is neither copied nor queued; a legacy report is copied."""
-        a1, r1, new_r1 = _asset_rid(1), _run_rid(1), _run_rid(101)
-        ctx = _make_context(source_asset_rids=frozenset([a1]))
-        ctx.migration_state.record_mapping(ResourceType.RUN, r1, new_r1)
-
-        legacy = _stub_workbook(_wb_rid(1), asset_rids=[a1])
-        legacy.properties = {"nominalResourceKind": "report"}
-        source_asset = _make_source_asset(rid=a1)
-        source_asset.search_workbooks.return_value = [
-            _stub_workbook(_wb_rid(2), asset_rids=[a1], workbook_type=WorkbookType.REPORT),
-            _stub_workbook(_wb_rid(3), asset_rids=[a1, _asset_rid(2)], workbook_type=WorkbookType.REPORT),
-            legacy,
-        ]
-        run = MagicMock()
-        run.rid = r1
-        run.is_archived = False
-        run.assets = [a1]
-        run.search_workbooks.return_value = [
-            _stub_workbook(_wb_rid(4), run_rids=[r1], workbook_type=WorkbookType.REPORT),
-            _stub_workbook(_wb_rid(5), run_rids=[r1, _run_rid(2)], workbook_type=WorkbookType.REPORT),
-        ]
-        source_asset.list_runs.return_value = [run]
-
-        AssetMigrator(ctx)._copy_asset_and_run_workbooks(source_asset, _make_dest_asset(), include_runs=True)
-
-        mock_wm_cls.return_value.copy_from.assert_called_once()
-        assert mock_wm_cls.return_value.copy_from.call_args[0][0] is legacy
-        assert not ctx.migration_state.pending_multi_asset_workbooks
-        assert not ctx.migration_state.pending_multi_run_workbooks
-        assert not ctx.migration_state.skipped_resources
 
     # ---------------------------------------------------------------------------
     # Workbook allowlist
