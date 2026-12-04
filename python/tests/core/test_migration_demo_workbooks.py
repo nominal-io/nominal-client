@@ -1,6 +1,9 @@
 from unittest.mock import MagicMock
 
-from nominal.experimental.migration.migration_cli import _update_demo_workbooks
+import pytest
+
+from nominal.core.workbook import WorkbookType
+from nominal.experimental.migration.migration_cli import _update_demo_workbooks, _validate_demo_workbook_metadata
 from nominal.experimental.migration.resource_type import ResourceType
 from nominal.protos.sandbox.v1 import sandbox_workspace_pb2
 
@@ -48,3 +51,32 @@ def test_update_demo_workbooks_skips_sandbox_calls_when_no_workbooks_migrated() 
 
     client._clients.sandbox_workspace.GetDemoWorkbooks.assert_not_called()
     client._clients.sandbox_workspace.SetDemoWorkbooks.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("workbook_type", "properties"),
+    [(WorkbookType.REPORT, {}), (WorkbookType.WORKBOOK, {"nominalResourceKind": "report"})],
+    ids=["typed", "legacy"],
+)
+def test_demo_validation_ignores_reports_without_description_or_labels(
+    workbook_type: WorkbookType, properties: dict[str, str]
+) -> None:
+    """Reports are not demo workbooks, so a missing description or labels does not fail validation."""
+    report = MagicMock(title="Report", description="", workbook_type=workbook_type, properties=properties)
+    asset_resources = MagicMock()
+    asset_resources.asset.search_workbooks.return_value = [report]
+    resources = MagicMock(source_assets={"asset": asset_resources})
+
+    assert _validate_demo_workbook_metadata(MagicMock(), resources)
+    report._get_latest_api.assert_not_called()
+
+
+def test_demo_validation_still_flags_workbooks_without_description_or_labels() -> None:
+    """A plain workbook with no description or labels still fails validation."""
+    workbook = MagicMock(title="WB", description="", workbook_type=WorkbookType.WORKBOOK, properties={})
+    workbook._get_latest_api.return_value.metadata.labels = []
+    asset_resources = MagicMock()
+    asset_resources.asset.search_workbooks.return_value = [workbook]
+    resources = MagicMock(source_assets={"asset": asset_resources})
+
+    assert not _validate_demo_workbook_metadata(MagicMock(), resources)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 from unittest.mock import MagicMock
 
 import pytest
@@ -14,6 +15,7 @@ def _metadata(
     data_scope: scout_notebook_api.NotebookDataScope,
     *,
     title: str = "Server title",
+    notebook_type: scout_notebook_api.NotebookType = scout_notebook_api.NotebookType.WORKBOOK,
 ) -> scout_notebook_api.NotebookMetadata:
     return scout_notebook_api.NotebookMetadata(
         created_at="2026-10-07T00:00:00Z",
@@ -24,7 +26,7 @@ def _metadata(
         is_draft=False,
         labels=["flight"],
         lock=scout_notebook_api.Lock(is_locked=False),
-        notebook_type=scout_notebook_api.NotebookType.WORKBOOK,
+        notebook_type=notebook_type,
         properties={"campaign": "October"},
         title=title,
     )
@@ -157,3 +159,40 @@ def test_update_applies_server_metadata_in_place(workbook: Workbook, mock_client
 
     assert workbook.labels == ()
     assert workbook.properties == {}
+
+
+@pytest.mark.parametrize(
+    ("notebook_type", "expected"),
+    [
+        (scout_notebook_api.NotebookType.WORKBOOK, WorkbookType.WORKBOOK),
+        (scout_notebook_api.NotebookType.COMPARISON_WORKBOOK, WorkbookType.COMPARISON_WORKBOOK),
+        (scout_notebook_api.NotebookType.REPORT, WorkbookType.REPORT),
+    ],
+)
+def test_from_conjure_maps_notebook_type(
+    mock_clients: MagicMock, notebook_type: scout_notebook_api.NotebookType, expected: WorkbookType
+) -> None:
+    """Each supported notebook type becomes its workbook type."""
+    metadata = _metadata(scout_notebook_api.NotebookDataScope(run_rids=[]), notebook_type=notebook_type)
+
+    assert Workbook._from_conjure(mock_clients, _notebook(metadata)).workbook_type == expected
+
+
+def test_from_conjure_rejects_analyst_ephemeral_workbook(mock_clients: MagicMock) -> None:
+    """Notebook types the SDK does not model still raise rather than being mislabelled."""
+    metadata = _metadata(
+        scout_notebook_api.NotebookDataScope(run_rids=[]),
+        notebook_type=scout_notebook_api.NotebookType.ANALYST_EPHEMERAL_WORKBOOK,
+    )
+
+    with pytest.raises(ValueError, match="Unknown workbook type"):
+        Workbook._from_conjure(mock_clients, _notebook(metadata))
+
+
+def test_report_nominal_url_points_at_reports_page(workbook: Workbook, mock_clients: MagicMock) -> None:
+    """A report links to /reports/{rid}, which the app serves in place of /workbooks/{rid}."""
+    mock_clients.app_base_url = "https://app.example.com"
+    report = dataclasses.replace(workbook, workbook_type=WorkbookType.REPORT)
+
+    assert report.nominal_url.endswith(f"/reports/{report.rid}")
+    assert workbook.nominal_url.endswith(f"/workbooks/{workbook.rid}")
