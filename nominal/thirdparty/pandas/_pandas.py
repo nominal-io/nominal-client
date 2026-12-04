@@ -173,9 +173,10 @@ def channel_to_series(
         enable_gzip=enable_gzip,
         tags=tags,
     )
-    df = pd.read_csv(
-        body, parse_dates=["timestamp"], index_col="timestamp", compression="gzip" if enable_gzip else "infer"
-    )
+    df = pd.read_csv(body, index_col="timestamp", compression="gzip" if enable_gzip else "infer")
+    if relative_to is None:
+        # Exported ISO timestamps vary in fractional-second precision, so a single inferred format can't parse them.
+        df.index = pd.to_datetime(df.index, format="ISO8601")
     return df[channel.name]
 
 
