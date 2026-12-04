@@ -5,7 +5,7 @@ import threading
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Literal, Sequence
+from typing import Any, Literal, Mapping, Sequence
 
 import click
 import yaml
@@ -525,6 +525,10 @@ def _load_migration_config(
     )
 
 
+def _is_report(notebook_type: str, properties: Mapping[str, str]) -> bool:
+    return notebook_type == "REPORT" or properties.get("nominalResourceKind") == "report"
+
+
 def _validate_demo_workbook_metadata(source_client: NominalClient, migration_resources: MigrationResources) -> bool:
     """Validate that all source workbooks have non-empty title, description, and labels.
 
@@ -535,6 +539,8 @@ def _validate_demo_workbook_metadata(source_client: NominalClient, migration_res
         source_asset = asset_resources.asset
         workbooks = source_asset.search_workbooks(include_drafts=True)
         for workbook in workbooks:
+            if _is_report(workbook.workbook_type.value, workbook.properties):
+                continue
             raw_notebook = workbook._get_latest_api()
             metadata = raw_notebook.metadata
             problems = []
@@ -559,13 +565,21 @@ def _validate_demo_workbook_metadata(source_client: NominalClient, migration_res
 
 def _update_demo_workbooks(target_client: NominalClient, runner: MigrationRunner) -> None:
     """After migration, append newly created workbook RIDs to the sandbox demo workbooks list."""
-    new_workbook_rids = list(runner.migration_state.rid_mapping.get(ResourceType.WORKBOOK.value, {}).values())
-    if not new_workbook_rids:
+    migrated_rids = list(runner.migration_state.rid_mapping.get(ResourceType.WORKBOOK.value, {}).values())
+    if not migrated_rids:
         logger.info("No new workbooks were created; skipping demo workbook update.")
         return
 
+    clients = target_client._clients
+    report_rids = {
+        notebook.rid
+        for notebook in clients.notebook.batch_get_metadata(clients.auth_header, migrated_rids)
+        if _is_report(notebook.metadata.notebook_type.value, notebook.metadata.properties)
+    }
+    new_workbook_rids = [rid for rid in migrated_rids if rid not in report_rids]
+
     workspace_rid = target_client.get_workspace().rid
-    sandbox_service = target_client._clients.sandbox_workspace
+    sandbox_service = clients.sandbox_workspace
 
     # TODO: collapse the get-merge-set below into the atomic AddDemoWorkbooks RPC (the server already implements it)
     with translate_grpc_errors():
@@ -732,6 +746,11 @@ def _categorize_workbooks(workbooks: Sequence[Workbook]) -> tuple[set[str], set[
     return single, multi
 
 
+def _log_workbook_counts(workbooks: Sequence[Workbook], single_scope_rids: set[str]) -> None:
+    logger.info("  Workbooks with single asset/run: %d", len(single_scope_rids))
+    logger.info("  Reports: %d", sum(_is_report(w.workbook_type.value, w.properties) for w in workbooks))
+
+
 def _log_dataset_file_counts(datasets: Sequence[Dataset]) -> None:
     file_counts = [sum(1 for _ in dataset.list_files()) for dataset in datasets]
     logger.info("  Dataset files: %d", sum(file_counts))
@@ -792,8 +811,7 @@ def prep(
 
     workbooks = client.search_workbooks(include_drafts=True)
     workbooks_with_single_asset_run, workbooks_with_multi_asset_run = _categorize_workbooks(workbooks)
-
-    logger.info("  Workbooks with single asset/run: %d", len(workbooks_with_single_asset_run))
+    _log_workbook_counts(workbooks, workbooks_with_single_asset_run)
 
     manually_created_assets: Sequence[Asset] = client.search_assets()
     logger.info("  Manually-created assets: %d", len(manually_created_assets))

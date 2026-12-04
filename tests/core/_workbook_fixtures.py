@@ -20,10 +20,36 @@ def empty_workbook_layout() -> scout_layout_api.WorkbookLayout:
     )
 
 
-def notebook_response(metadata: scout_notebook_api.NotebookMetadata, *, rid: str) -> scout_notebook_api.Notebook:
+def notebook_metadata(
+    notebook_type: scout_notebook_api.NotebookType = scout_notebook_api.NotebookType.WORKBOOK,
+    properties: dict[str, str] | None = None,
+) -> scout_notebook_api.NotebookMetadata:
+    """Build notebook metadata of the given type."""
+    return scout_notebook_api.NotebookMetadata(
+        created_at="2026-10-07T00:00:00Z",
+        created_by_rid="creator-rid",
+        data_scope=scout_notebook_api.NotebookDataScope(run_rids=[]),
+        description="",
+        is_archived=False,
+        is_draft=False,
+        labels=[],
+        lock=scout_notebook_api.Lock(is_locked=False),
+        notebook_type=notebook_type,
+        properties=properties or {},
+        title="Notebook",
+    )
+
+
+def notebook_response(
+    metadata: scout_notebook_api.NotebookMetadata,
+    *,
+    rid: str,
+    content_v2: scout_workbookcommon_api.UnifiedWorkbookContent | None = None,
+) -> scout_notebook_api.Notebook:
     """Build a complete notebook response around a scenario's metadata."""
     return scout_notebook_api.Notebook(
-        content_v2=scout_workbookcommon_api.UnifiedWorkbookContent(
+        content_v2=content_v2
+        or scout_workbookcommon_api.UnifiedWorkbookContent(
             workbook=scout_workbookcommon_api.WorkbookContent(channel_variables={}, charts={})
         ),
         event_refs=[],
