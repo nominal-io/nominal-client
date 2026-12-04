@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Mapping, Sequence
 from unittest.mock import MagicMock
 
@@ -8,7 +9,7 @@ import pytest
 from nominal.core._checklist_types import Priority
 from nominal.core._event_types import EventType, SearchEventOriginType, SearchEventOriginTypes
 from nominal.core.client import NominalClient
-from nominal.core.event import Event, EventDisposition
+from nominal.core.event import DispositionState, Event, EventDisposition
 from nominal.exceptions import NominalNotFoundError
 from nominal.protos.event.v2 import event_pb2
 from nominal.protos.types import common_pb2, types_pb2
@@ -111,6 +112,50 @@ def test_from_proto_reads_unset_or_unknown_priority_as_none(wire_priority: event
     event = Event._from_proto(MagicMock(), _proto_event(priority=wire_priority))
 
     assert event.disposition == EventDisposition(priority=None)
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        (
+            event_pb2.DispositionState(pending_review=event_pb2.PendingReviewDispositionState()),
+            DispositionState.PENDING_REVIEW,
+        ),
+        (
+            event_pb2.DispositionState(closed_with_further_action=event_pb2.ClosedWithFurtherActionDispositionState()),
+            DispositionState.CLOSED_WITH_FURTHER_ACTION,
+        ),
+        (
+            event_pb2.DispositionState(closed_with_ignore=event_pb2.ClosedWithIgnoreDispositionState()),
+            DispositionState.CLOSED_WITH_IGNORE,
+        ),
+        (event_pb2.DispositionState(), None),
+    ],
+    ids=["pending_review", "closed_with_further_action", "closed_with_ignore", "unset"],
+)
+def test_from_proto_reads_disposition_state_and_assignees(
+    state: event_pb2.DispositionState, expected: DispositionState | None
+) -> None:
+    """The state is read from the ``disposition_state`` oneof, and an unset state reads as None."""
+    proto = _proto_event()
+    proto.disposition.CopyFrom(
+        event_pb2.EventDisposition(priority=event_pb2.P1, state=state, assignees=["ri.user.a", "ri.user.b"])
+    )
+
+    disposition = Event._from_proto(MagicMock(), proto).disposition
+
+    assert disposition == EventDisposition(
+        priority=Priority.P1, state=expected, assignee_rids=("ri.user.a", "ri.user.b")
+    )
+
+
+def test_datetime_accessors_truncate_to_microseconds() -> None:
+    """The datetime views floor sub-microsecond nanos rather than rounding past the true instant."""
+    event = Event._from_proto(MagicMock(), _proto_event(seconds=1_700_000_000, nanos=999_999_999))
+
+    assert event.start_datetime == datetime(2023, 11, 14, 22, 13, 20, 999_999, tzinfo=UTC)
+    # The fixture's duration is 1 s + 500 ns, which carries the end over into the next second.
+    assert event.end_datetime == datetime(2023, 11, 14, 22, 13, 22, 0, tzinfo=UTC)
 
 
 def test_from_proto_degrades_unknown_event_types() -> None:

@@ -56,6 +56,30 @@ class EventType(Enum):
         return result
 
 
+class DispositionState(Enum):
+    """Where review of an event's disposition stands."""
+
+    PENDING_REVIEW = "PENDING_REVIEW"
+    """The event is waiting for review."""
+    CLOSED_WITH_FURTHER_ACTION = "CLOSED_WITH_FURTHER_ACTION"
+    """Review closed the event and further action is needed."""
+    CLOSED_WITH_IGNORE = "CLOSED_WITH_IGNORE"
+    """Review closed the event without further action."""
+
+    @classmethod
+    def _from_proto(cls, state: event_pb2.DispositionState) -> DispositionState | None:
+        # An arm added to the oneof after this client was built is an unknown field, so it reads as None.
+        match state.WhichOneof("disposition_state"):
+            case "pending_review":
+                return cls.PENDING_REVIEW
+            case "closed_with_further_action":
+                return cls.CLOSED_WITH_FURTHER_ACTION
+            case "closed_with_ignore":
+                return cls.CLOSED_WITH_IGNORE
+            case _:
+                return None
+
+
 class EventCreationType(Enum):
     MANUAL = "MANUAL"
     BY_EXTERNAL_RESOURCE = "BY_EXTERNAL_RESOURCE"

@@ -9,6 +9,7 @@ from nominal.core import _display
 from nominal.core import asset as core_asset
 from nominal.core._checklist_types import Priority
 from nominal.core._clientsbunch import HasScoutParams
+from nominal.core._event_types import DispositionState as DispositionState
 from nominal.core._event_types import EventType as EventType
 from nominal.core._event_types import SearchEventOriginType as SearchEventOriginType
 from nominal.core._utils.api_tools import (
@@ -37,13 +38,21 @@ from nominal.ts import (
 
 @dataclass(frozen=True)
 class EventDisposition:
-    """The disposition opened on an event. On the wire it also carries state and assignees, not yet exposed here."""
+    """The disposition opened on an event: its priority, review state, and assignees."""
 
     priority: Priority | None
+    state: DispositionState | None = None
+    """Where review of the event stands, or None if the server reports no state this client recognizes."""
+    assignee_rids: Sequence[str] = ()
+    """RIDs of the users assigned to review the event."""
 
     @classmethod
     def _from_proto(cls, disposition: event_pb2.EventDisposition) -> Self:
-        return cls(priority=Priority._from_proto(disposition.priority))
+        return cls(
+            priority=Priority._from_proto(disposition.priority),
+            state=DispositionState._from_proto(disposition.state),
+            assignee_rids=tuple(disposition.assignees),
+        )
 
 
 @dataclass(frozen=True)
@@ -55,7 +64,9 @@ class Event(HasRid, RefreshableGrpcMixin[event_pb2.Event]):
     name: str
     description: str
     start: IntegralNanosecondsUTC
+    """Start of the event, in integer nanoseconds since the Unix epoch (UTC). See `start_datetime` for a datetime."""
     duration: IntegralNanosecondsDuration
+    """Length of the event, in integer nanoseconds."""
     properties: NominalProperties
     labels: Sequence[str]
     type: EventType
@@ -76,6 +87,16 @@ class Event(HasRid, RefreshableGrpcMixin[event_pb2.Event]):
     class _Clients(HasScoutParams, Protocol):
         @property
         def event(self) -> event_pb2_grpc.EventServiceStub: ...
+
+    @property
+    def start_datetime(self) -> datetime:
+        """`start` as a UTC datetime, truncated to microseconds. Use `start` where nanoseconds matter."""
+        return _SecondsNanos.from_nanoseconds(self.start).to_datetime()
+
+    @property
+    def end_datetime(self) -> datetime:
+        """The end of the event (`start` plus `duration`) as a UTC datetime, truncated to microseconds."""
+        return _SecondsNanos.from_nanoseconds(self.start + self.duration).to_datetime()
 
     @_display.card
     def _repr_html_(self) -> str | None:
