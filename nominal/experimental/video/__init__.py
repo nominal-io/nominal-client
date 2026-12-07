@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 try:
-    from nominal.experimental.video._video_stream import VideoStream  # noqa: F401
-    from nominal.video import (  # noqa: F401
+    from nominal.video import (
         Codec,
         Crop,
         FlipMode,
@@ -22,6 +21,8 @@ except ImportError as e:
         "This can be caused by missing GStreamer 1.20+, incompatible Rust bindings for your architecture, "
         "or other platform issues. See https://gstreamer.freedesktop.org/download/ for GStreamer installation."
     ) from e
+
+from nominal.experimental.video._video_stream import VideoStream
 
 __all__ = [
     "Codec",
