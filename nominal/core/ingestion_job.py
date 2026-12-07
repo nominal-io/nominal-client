@@ -145,20 +145,24 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
     @classmethod
     def _get(cls, clients: _Clients, rid: str) -> Self:
         """Fetch a job with its complete origin list."""
-        return cls._from_proto(clients, _get_ingest_job(clients, rid))
+        job = _get_ingest_job(clients, rid)
+        _populate_complete_origins(clients, job)
+        return cls._from_proto(clients, job)
 
     @classmethod
     def _from_submission(cls, clients: _Clients, rid: str) -> Self:
         """Return the accepted job's metadata, deferring any additional origin pages."""
         try:
-            job = _get_ingest_job(clients, rid, load_all_origins=False)
+            job = _get_ingest_job(clients, rid)
         except NominalError as exc:
             exc.add_note(f"Ingest job {rid} was submitted. Retrieve it with get_ingestion_job({rid!r}).")
             raise
         return cls._from_proto(clients, job, origins_loaded=not job.origins.truncated)
 
     def _get_latest_api(self) -> ingest_jobs_pb2.IngestJob:
-        return _get_ingest_job(self._clients, self.rid)
+        job = _get_ingest_job(self._clients, self.rid)
+        _populate_complete_origins(self._clients, job)
+        return job
 
     def cancel(self) -> Self:
         """Cancel this ingest job and refresh this instance from the response.
@@ -224,7 +228,7 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         the same file twice within that one pass.
         """
         if self.status in _RUNNING_JOB_STATUSES:
-            job = _get_ingest_job(self._clients, self.rid, load_all_origins=False)
+            job = _get_ingest_job(self._clients, self.rid)
             self._refresh_from_api(job, fields=self.__dataclass_fields__.keys() - {"_origin_files"})
         job_running = self.status in _RUNNING_JOB_STATUSES
 
@@ -350,15 +354,10 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         self._report_terminal_state(seen_file_ids)
 
 
-def _get_ingest_job(
-    clients: IngestionJob._Clients, rid: str, *, load_all_origins: bool = True
-) -> ingest_jobs_pb2.IngestJob:
-    """Fetch a job, completing truncated origin paths for explicit lookups and refreshes."""
+def _get_ingest_job(clients: IngestionJob._Clients, rid: str) -> ingest_jobs_pb2.IngestJob:
+    """Fetch the job metadata and inline origin paths in one request."""
     with translate_grpc_errors():
-        response = clients.ingest_jobs.GetIngestJob(ingest_jobs_pb2.GetIngestJobRequest(ingest_job_rid=rid))
-    if load_all_origins:
-        _populate_complete_origins(clients, response.ingest_job)
-    return response.ingest_job
+        return clients.ingest_jobs.GetIngestJob(ingest_jobs_pb2.GetIngestJobRequest(ingest_job_rid=rid)).ingest_job
 
 
 def _populate_complete_origins(clients: IngestionJob._Clients, job: ingest_jobs_pb2.IngestJob) -> None:

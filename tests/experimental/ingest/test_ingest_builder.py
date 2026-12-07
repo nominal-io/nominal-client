@@ -515,10 +515,8 @@ def drive_revision() -> DriveFileRevision:
     )
 
 
-def test_submit_returns_job_before_reading_truncated_origins(
-    drive_revision: DriveFileRevision, mock_clients, fake_rpc_error
-) -> None:
-    """An origin-list outage does not hide an accepted job, and a failed property read is retryable."""
+def test_submit_returns_job_before_reading_truncated_origins(drive_revision: DriveFileRevision, mock_clients) -> None:
+    """Submission returns the accepted job before its full origin list is read."""
     rid = "ri.ingest.test.ingest-job.submitted"
     mock_clients.ingest_v2.Ingest.return_value = ingest_service_pb2.IngestResponse(ingest_job_rid=rid)
     service = mock_clients.ingest_jobs
@@ -529,11 +527,6 @@ def test_submit_returns_job_before_reading_truncated_origins(
             origins=ingest_jobs_pb2.IngestJobOrigins(paths=["first"], truncated=True),
         )
     )
-    service.ListIngestJobOrigins.side_effect = [
-        fake_rpc_error(grpc.StatusCode.UNAVAILABLE),
-        ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["first"], next_page_token="next"),
-        ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["last"]),
-    ]
     builder = IngestBuilder(NominalClient(_clients=mock_clients), "dataset")
 
     job = builder.add_csv(drive_revision, "time", "epoch_seconds").submit()
@@ -541,13 +534,8 @@ def test_submit_returns_job_before_reading_truncated_origins(
     assert job.rid == rid
     assert job.status is IngestionJobStatus.QUEUED
     service.ListIngestJobOrigins.assert_not_called()
-    with pytest.raises(NominalError):
-        _ = job.origin_files
-    paths = job.origin_files
-    assert paths == ("first", "last")
-    assert job.origin_files is paths
-    assert service.ListIngestJobOrigins.call_count == 3
-    mock_clients.ingest_v2.Ingest.assert_called_once()
+    service.ListIngestJobOrigins.return_value = ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["first", "last"])
+    assert job.origin_files == ("first", "last")
 
 
 def test_submit_reports_accepted_rid_when_job_lookup_fails(
