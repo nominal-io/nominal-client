@@ -41,8 +41,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _QueryT = TypeVar("_QueryT")
-_MAX_DATASET_QUERY_CHILDREN = 100
+_MAX_QUERY_CHILDREN = 100
 _MAX_TAGS_PER_FILE_FILTER = 100
+_MAX_RIDS_PER_INGEST_JOB_FILTER = 1000
 
 
 class AssetMatch(Enum):
@@ -287,6 +288,35 @@ def create_search_assets_query(
     )
 
 
+def _bounded_query_group(clauses: Sequence[_QueryT], make_group: Callable[[Sequence[_QueryT]], _QueryT]) -> _QueryT:
+    """Group nonempty clauses within the 100-child limit on dataset, dataset-file, and ingest-job queries."""
+    while len(clauses) > _MAX_QUERY_CHILDREN:
+        clauses = [make_group(group) for group in batched(clauses, _MAX_QUERY_CHILDREN)]
+    return make_group(clauses)
+
+
+def _ingest_job_rid_filter(
+    rids: Iterable[str], make_filter: Callable[[Sequence[str]], ingest_jobs_pb2.IngestJobFilter]
+) -> ingest_jobs_pb2.IngestJobFilter:
+    """Match any of the given RIDs, including when they span multiple filter arms."""
+    unique_rids = dict.fromkeys(rids)
+    if len(unique_rids) <= _MAX_RIDS_PER_INGEST_JOB_FILTER:
+        return make_filter(list(unique_rids))
+
+    logger.warning(
+        "Splitting %d distinct ingest-job search RIDs into groups of up to %d.",
+        len(unique_rids),
+        _MAX_RIDS_PER_INGEST_JOB_FILTER,
+    )
+    filters = [make_filter(group) for group in batched(unique_rids, _MAX_RIDS_PER_INGEST_JOB_FILTER)]
+    return _bounded_query_group(
+        filters,
+        lambda children: ingest_jobs_pb2.IngestJobFilter(
+            **{"or": ingest_jobs_pb2.IngestJobFilterList(filters=children)}  # type: ignore[arg-type]
+        ),
+    )
+
+
 def create_search_ingest_jobs_query(
     *,
     datasets: Sequence[Dataset | str] | None = None,
@@ -299,24 +329,36 @@ def create_search_ingest_jobs_query(
 ) -> ingest_jobs_pb2.IngestJobFilter | None:
     filters: list[ingest_jobs_pb2.IngestJobFilter] = []
     if datasets:
-        dataset_rids = ingest_jobs_pb2.IngestJobDatasetRidsFilter(
-            dataset_rids=map(rid_from_instance_or_string, datasets)
+        filters.append(
+            _ingest_job_rid_filter(
+                map(rid_from_instance_or_string, datasets),
+                lambda rids: ingest_jobs_pb2.IngestJobFilter(
+                    dataset_rids=ingest_jobs_pb2.IngestJobDatasetRidsFilter(dataset_rids=rids)
+                ),
+            )
         )
-        filters.append(ingest_jobs_pb2.IngestJobFilter(dataset_rids=dataset_rids))
     if created_by:
-        creators = ingest_jobs_pb2.IngestJobCreatorRidsFilter(user_rids=map(rid_from_instance_or_string, created_by))
-        filters.append(ingest_jobs_pb2.IngestJobFilter(created_by=creators))
+        filters.append(
+            _ingest_job_rid_filter(
+                map(rid_from_instance_or_string, created_by),
+                lambda rids: ingest_jobs_pb2.IngestJobFilter(
+                    created_by=ingest_jobs_pb2.IngestJobCreatorRidsFilter(user_rids=rids)
+                ),
+            )
+        )
     if statuses:
-        status_filter = ingest_jobs_pb2.IngestJobStatusFilter(statuses=[status._to_proto() for status in statuses])
+        status_filter = ingest_jobs_pb2.IngestJobStatusFilter(
+            statuses=[status._to_proto() for status in dict.fromkeys(statuses)]
+        )
         filters.append(ingest_jobs_pb2.IngestJobFilter(statuses=status_filter))
     if search_text:
         filters.append(ingest_jobs_pb2.IngestJobFilter(origin_path_contains=search_text))
     if start_time_after is not None or start_time_before is not None:
         bounds = ingest_jobs_pb2.IngestJobCreateTimeRange()
         if start_time_after is not None:
-            bounds.at_or_after.FromNanoseconds(_SecondsNanos.from_flexible(start_time_after).to_nanoseconds())
+            bounds.at_or_after.CopyFrom(_SecondsNanos.from_flexible(start_time_after).to_google_timestamp())
         if start_time_before is not None:
-            bounds.before.FromNanoseconds(_SecondsNanos.from_flexible(start_time_before).to_nanoseconds())
+            bounds.before.CopyFrom(_SecondsNanos.from_flexible(start_time_before).to_google_timestamp())
         filters.append(ingest_jobs_pb2.IngestJobFilter(create_time_range=bounds))
     if workspace_rid is not None:
         filters.append(ingest_jobs_pb2.IngestJobFilter(workspace_rid=workspace_rid))
@@ -358,13 +400,6 @@ def create_search_checklists_query(
     return scout_checks_api.ChecklistSearchQuery(and_=queries)
 
 
-def _bounded_conjunction(clauses: Sequence[_QueryT], make_and: Callable[[Sequence[_QueryT]], _QueryT]) -> _QueryT:
-    """Join nonempty clauses within the 100-child limit shared by DatasetQueryList and DatasetFileQueryList."""
-    while len(clauses) > _MAX_DATASET_QUERY_CHILDREN:
-        clauses = [make_and(group) for group in batched(clauses, _MAX_DATASET_QUERY_CHILDREN)]
-    return make_and(clauses)
-
-
 def create_search_dataset_files_query(
     start: str | datetime | IntegralNanosecondsUTC | None = None,
     end: str | datetime | IntegralNanosecondsUTC | None = None,
@@ -394,7 +429,7 @@ def create_search_dataset_files_query(
 
     if len(clauses) == 1:
         return clauses[0]
-    return _bounded_conjunction(
+    return _bounded_query_group(
         clauses,
         lambda children: dataset_files_pb2.DatasetFileQuery(
             **{"and": dataset_files_pb2.DatasetFileQueryList(queries=children)}  # type: ignore[arg-type]
@@ -434,11 +469,11 @@ def create_search_datasets_query(
         queries.append(datasets_pb2.DatasetQuery(created_at_or_after=timestamp))
     if workspace_rid is not None:
         queries.append(datasets_pb2.DatasetQuery(workspace_rid=workspace_rid))
-    if len(queries) > _MAX_DATASET_QUERY_CHILDREN:
+    if len(queries) > _MAX_QUERY_CHILDREN:
         logger.warning(
-            "Splitting %d dataset search clauses into groups of up to %d.", len(queries), _MAX_DATASET_QUERY_CHILDREN
+            "Splitting %d dataset search clauses into groups of up to %d.", len(queries), _MAX_QUERY_CHILDREN
         )
-    return _bounded_conjunction(
+    return _bounded_query_group(
         queries,
         lambda children: datasets_pb2.DatasetQuery(
             **{"and": datasets_pb2.DatasetQueryList(queries=children)}  # type: ignore[arg-type]

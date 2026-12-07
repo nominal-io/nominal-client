@@ -44,16 +44,10 @@ class IngestionJobStatus(Enum):
 
     @classmethod
     def _from_proto(cls, value: ingest_jobs_pb2.IngestJobStatus.ValueType) -> IngestionJobStatus:
-        return {
-            ingest_jobs_pb2.INGEST_JOB_STATUS_SUBMITTED: cls.SUBMITTED,
-            ingest_jobs_pb2.INGEST_JOB_STATUS_QUEUED: cls.QUEUED,
-            ingest_jobs_pb2.INGEST_JOB_STATUS_IN_PROGRESS: cls.IN_PROGRESS,
-            ingest_jobs_pb2.INGEST_JOB_STATUS_COMPLETED: cls.COMPLETED,
-            ingest_jobs_pb2.INGEST_JOB_STATUS_FAILED: cls.FAILED,
-            ingest_jobs_pb2.INGEST_JOB_STATUS_CANCELLED: cls.CANCELLED,
-            ingest_jobs_pb2.INGEST_JOB_STATUS_DELETION_IN_PROGRESS: cls.DELETION_IN_PROGRESS,
-            ingest_jobs_pb2.INGEST_JOB_STATUS_DELETED: cls.DELETED,
-        }.get(value, cls.UNKNOWN)
+        try:
+            return cls(ingest_jobs_pb2.IngestJobStatus.Name(value).removeprefix("INGEST_JOB_STATUS_"))
+        except ValueError:
+            return cls.UNKNOWN
 
     def _to_proto(self) -> ingest_jobs_pb2.IngestJobStatus.ValueType:
         if self is IngestionJobStatus.UNKNOWN:
@@ -88,17 +82,10 @@ class IngestType(Enum):
 
     @classmethod
     def _from_proto(cls, value: ingest_jobs_pb2.IngestJobType.ValueType) -> IngestType:
-        return {
-            ingest_jobs_pb2.INGEST_JOB_TYPE_TABULAR: cls.TABULAR,
-            ingest_jobs_pb2.INGEST_JOB_TYPE_MCAP: cls.MCAP,
-            ingest_jobs_pb2.INGEST_JOB_TYPE_DATAFLASH: cls.DATAFLASH,
-            ingest_jobs_pb2.INGEST_JOB_TYPE_JOURNAL_JSON: cls.JOURNAL_JSON,
-            ingest_jobs_pb2.INGEST_JOB_TYPE_CONTAINERIZED: cls.CONTAINERIZED,
-            ingest_jobs_pb2.INGEST_JOB_TYPE_VIDEO: cls.VIDEO,
-            ingest_jobs_pb2.INGEST_JOB_TYPE_AVRO_STREAM: cls.AVRO_STREAM,
-            ingest_jobs_pb2.INGEST_JOB_TYPE_POINT_CLOUD: cls.POINT_CLOUD,
-            ingest_jobs_pb2.INGEST_JOB_TYPE_MULTI: cls.MULTI,
-        }.get(value, cls.UNKNOWN)
+        try:
+            return cls(ingest_jobs_pb2.IngestJobType.Name(value).removeprefix("INGEST_JOB_TYPE_"))
+        except ValueError:
+            return cls.UNKNOWN
 
 
 @dataclass(frozen=True)
@@ -165,11 +152,12 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
             response = self._clients.ingest_jobs.CancelIngestJob(
                 ingest_jobs_pb2.CancelIngestJobRequest(ingest_job_rid=self.rid)
             )
-        if response.ingest_job.origins.truncated:
-            # Preserve the committed cancellation even if the subsequent origin read fails.
-            self._refresh_from_api(response.ingest_job)
+        try:
             _populate_complete_origins(self._clients, response.ingest_job)
-        return self._refresh_from_api(response.ingest_job)
+        finally:
+            # Cancellation already succeeded even if a later origin page failed.
+            self._refresh_from_api(response.ingest_job)
+        return self
 
     def _iter_dataset_files(self) -> Iterable[DatasetFile]:
         def request(page_token: str | None) -> dataset_files_pb2.ListIngestJobDatasetFilesRequest:

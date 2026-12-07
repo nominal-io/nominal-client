@@ -175,7 +175,7 @@ def test_search_ingestion_jobs_combines_filters_and_resolves_workspace() -> None
         client.search_ingestion_jobs(
             datasets=["ds1", "ds2"],
             created_by=["user"],
-            statuses=[IngestionJobStatus.FAILED],
+            statuses=[IngestionJobStatus.FAILED] * 17,
             search_text="flight",
             start_time_after=0,
             start_time_before=123,
@@ -195,6 +195,25 @@ def test_search_ingestion_jobs_combines_filters_and_resolves_workspace() -> None
     assert bounds.HasField("at_or_after") and bounds.at_or_after.ToNanoseconds() == 0
     assert bounds.before.ToNanoseconds() == 123
     assert filters["workspace_rid"].workspace_rid == "workspace"
+
+
+def test_search_ingestion_jobs_matches_any_dataset_and_any_creator_across_batches() -> None:
+    clients = MagicMock()
+    clients.ingest_jobs.SearchIngestJobs.return_value = ingest_jobs_pb2.SearchIngestJobsResponse()
+    rids = [f"rid-{i}" for i in range(1001)]
+    repeated = [*rids, rids[0]]
+    NominalClient(_clients=clients).search_ingestion_jobs(
+        datasets=repeated, created_by=repeated, workspace=WorkspaceSearchType.ALL
+    )
+
+    clients.ingest_jobs.SearchIngestJobs.assert_called_once()
+    query = clients.ingest_jobs.SearchIngestJobs.call_args.args[0].filter
+    datasets, creators = getattr(query, "and").filters
+    assert [list(child.dataset_rids.dataset_rids) for child in getattr(datasets, "or").filters] == [
+        rids[:1000],
+        rids[1000:],
+    ]
+    assert [list(child.created_by.user_rids) for child in getattr(creators, "or").filters] == [rids[:1000], rids[1000:]]
 
 
 def test_search_ingestion_jobs_omits_empty_filters_and_defers_origins_until_refresh() -> None:

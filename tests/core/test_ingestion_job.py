@@ -422,7 +422,7 @@ def test_zero_produced_count_skips_running_job_listing(mock_clients) -> None:
         ingest_job=_job_proto(produced_file_count=0)
     )
     assert job._poll_for_new_files(set()) == (True, [])
-    mock_clients.catalog.get_dataset_files_for_job.assert_not_called()
+    mock_clients.dataset_files.ListIngestJobDatasetFiles.assert_not_called()
 
 
 def test_get_ingestion_job_translates_not_found(mock_clients, fake_rpc_error) -> None:

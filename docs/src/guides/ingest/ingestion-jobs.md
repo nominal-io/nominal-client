@@ -141,7 +141,7 @@ Files that failed or are still ingesting have no bounds and are left out.
 
 ## Find jobs
 
-{py:meth}`~nominal.core.NominalClient.search_ingestion_jobs` filters by dataset, creator, status, origin path text and creation time. This example finds failed jobs created in the past day.
+{py:meth}`~nominal.core.NominalClient.search_ingestion_jobs` filters by dataset, creator, status, origin path text and creation time. An origin path search accepts up to 1,024 characters. This example finds failed jobs created in the past day.
 
 ```python
 from datetime import datetime, timedelta, timezone
@@ -156,4 +156,4 @@ for job in failed:
     print(job.ingest_type, job.nominal_url)
 ```
 
-Call `job.refresh()` on a search result to update its status and load its origin paths into `job.origin_files`.
+Search results have an empty `origin_files` tuple, including jobs with recorded paths. Call `job.refresh()` on a result to load its paths and update its status.

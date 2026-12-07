@@ -1567,7 +1567,7 @@ class NominalClient:
             datasets: Only jobs targeting any of these datasets (or their RIDs).
             created_by: Only jobs created by any of these users or user RIDs.
             statuses: Only jobs in any of these statuses.
-            search_text: Case-insensitive substring match against origin file paths.
+            search_text: Case-insensitive substring match against origin file paths, up to 1,024 characters.
             start_time_after: Only jobs created at or after this time (inclusive).
             start_time_before: Only jobs created before this time (exclusive).
             workspace: Filters search to given workspace.
@@ -1582,6 +1582,10 @@ class NominalClient:
         Returns:
             All matching jobs, most recent first. Search results have an empty ``origin_files`` tuple.
             Call `IngestionJob.refresh` to load a job's origin paths.
+
+        Raises:
+            NominalInvalidArgumentError: A filter is invalid, including a search string over 1,024 characters.
+            NominalError: The search request fails.
         """
         filter = create_search_ingest_jobs_query(
             datasets=datasets,
