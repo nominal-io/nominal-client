@@ -1504,7 +1504,7 @@ requires-dist = [
     { name = "nominal-ibis", marker = "extra == 'ibis'", editable = "packages/nominal-ibis" },
     { name = "nominal-streaming", marker = "platform_machine == 'arm64' and platform_python_implementation == 'CPython' and (sys_platform == 'darwin' or sys_platform == 'linux') or (platform_machine == 'aarch64' or platform_machine == 'armv7l' or platform_machine == 'x86_64') and platform_python_implementation == 'CPython' and sys_platform == 'linux' or platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32'", specifier = "==0.12.0" },
     { name = "nominal-tdms", marker = "extra == 'tdms'", editable = "packages/nominal-tdms" },
-    { name = "nominal-video", marker = "platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin' and extra == 'video' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'video' or platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32' and extra == 'video'", specifier = "==0.1.11" },
+    { name = "nominal-video", marker = "platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin' and extra == 'video' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'video' or platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32' and extra == 'video'", specifier = "==0.2.1" },
     { name = "openpyxl", marker = "extra == 'mis'", specifier = ">=3.1.0" },
     { name = "pandas", specifier = ">=2.0.0" },
     { name = "polars", specifier = ">=1.0.0" },
@@ -1659,13 +1659,13 @@ requires-dist = [
 
 [[package]]
 name = "nominal-video"
-version = "0.1.11"
+version = "0.2.1"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/48/d4/cad905439370b4c26bde0f47730d6ac40de91b5c2d724d666fb25a93b87d/nominal_video-0.1.11-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:59773aeabf0eebc7651f6c0c219f877c415ebddc690340fbba3d1c47bd9cf012", size = 1398264, upload-time = "2026-11-24T11:37:50.663Z" },
-    { url = "https://files.pythonhosted.org/packages/85/ff/3f8c726e72df0e34a71aeb69181660a123b5aef67606e98dd66f58a1f97d/nominal_video-0.1.11-cp310-abi3-manylinux_2_35_aarch64.whl", hash = "sha256:45f6b7ff26eff29f8f41822cc36a800ce75eac1d2530d49b9349995664521b05", size = 1422022, upload-time = "2026-11-24T11:37:51.803Z" },
-    { url = "https://files.pythonhosted.org/packages/eb/ae/36e3603ddc7ea83ddff2e06ea14b7bfdd5b185b24cfd9cb729b2d26b9538/nominal_video-0.1.11-cp310-abi3-manylinux_2_35_x86_64.whl", hash = "sha256:c7d16980a9a6d28778efcae0d46ea32e45556033d0cb31e9feff2d53af97aa3c", size = 1462082, upload-time = "2026-11-24T11:37:53.042Z" },
-    { url = "https://files.pythonhosted.org/packages/28/d9/4058ddfaa7ded33a728b8d644fdbe9c4fdfb0792f90952e4ac6b6b1eeb60/nominal_video-0.1.11-cp310-abi3-win_amd64.whl", hash = "sha256:d12c69a0c209dacd29845fef0cfe41b5805df81c1fe888a80feb50a80b260d35", size = 1485897, upload-time = "2026-11-24T11:37:54.152Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/e8/a420520c21f4ac1d85f974851af46c6d15486ea35f395a9de01c9ef7e636/nominal_video-0.2.1-cp310-abi3-macosx_15_0_arm64.whl", hash = "sha256:810b1e5f8267afe612ff57c5b48d03dc3580cb5172ad0c127508827ae1f22c32", size = 1370834, upload-time = "2026-12-07T21:44:29.009Z" },
+    { url = "https://files.pythonhosted.org/packages/74/62/c5255f552ff47ceb129f7e79c72ac5e301e4fe0a0b212e2af3bb393fbc96/nominal_video-0.2.1-cp310-abi3-manylinux_2_35_aarch64.whl", hash = "sha256:86bce4a456c0d46799290388e66cf2458e2fa5875bb4963c70d2d60ebc8a0cad", size = 1426354, upload-time = "2026-12-07T21:44:30.432Z" },
+    { url = "https://files.pythonhosted.org/packages/80/dd/65b3d446519720da7402a7e73953c5aed0acd46339073f915d3eee5b6d2d/nominal_video-0.2.1-cp310-abi3-manylinux_2_35_x86_64.whl", hash = "sha256:e3c125ce41c60250ab28a6c50c8d3b87327c51fc48ac7ad05caed31010a39931", size = 1472306, upload-time = "2026-12-07T21:44:31.661Z" },
+    { url = "https://files.pythonhosted.org/packages/55/13/9c61f015843f2451d2441baedbc8e974f24680956fe24850b96283346453/nominal_video-0.2.1-cp310-abi3-win_amd64.whl", hash = "sha256:edfbc8909f451fb48da84f0d4247d2993889fc39bb939e175f306db41f05fb99", size = 1494464, upload-time = "2026-12-07T21:44:32.672Z" },
 ]
 
 [[package]]
