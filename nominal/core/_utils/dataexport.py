@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import io
-from typing import TYPE_CHECKING, BinaryIO, Mapping, Protocol, Sequence, cast
+from typing import TYPE_CHECKING, BinaryIO, Literal, Mapping, Protocol, Sequence, cast
 
-from google.protobuf.timestamp_pb2 import Timestamp
-from nominal_api import scout_compute_api, scout_dataexport_api
 from typing_extensions import Buffer
 
 from nominal.core._utils.grpc_tools import translate_grpc_errors
@@ -18,7 +16,6 @@ from nominal.ts import (
     Relative,
     _AnyExportableTimestampType,
     _SecondsNanos,
-    _to_export_timestamp_format,
     _to_proto_duration,
     _to_typed_timestamp_type,
 )
@@ -29,62 +26,23 @@ if TYPE_CHECKING:
 MAX_EXPORT_COLUMNS = 10_000
 
 
-def _requires_legacy_export(
-    channels: Sequence[Channel], tags: Mapping[str, str] | None, buckets: int | None, resolution: int | None
-) -> bool:
-    # The legacy endpoint bypasses gRPC validation, including for nonpositive decimation inputs.
-    if (buckets is not None and buckets <= 0) or (resolution is not None and resolution <= 0):
-        return True
-    if not 1 <= len(channels) <= MAX_EXPORT_COLUMNS:
-        return True
-    if any(not 1 <= len(channel.name) <= 4096 or not 1 <= len(channel.data_source) <= 1000 for channel in channels):
-        return True
-    if not tags:
-        return False
-    return len(tags) > 256 or any(not 1 <= len(key) <= 1000 or len(value) > 10_000 for key, value in tags.items())
-
-
-def stream_channel_csv(
+def stream_channel_export(
     clients: Channel._Clients,
     channels: Sequence[Channel],
     start: _SecondsNanos,
     end: _SecondsNanos,
     *,
+    file_format: Literal["csv", "matfile"] = "csv",
     timestamp_type: _AnyExportableTimestampType = "iso_8601",
+    forward_fill_lookback: int | None = None,
     tags: Mapping[str, str] | None = None,
     enable_gzip: bool = True,
     buckets: int | None = None,
     resolution: int | None = None,
 ) -> BinaryIO:
-    """Export CSV, retaining the legacy endpoint only for inputs outside proto validation limits."""
+    """Stream channel columns in a shared timestamp domain."""
     if buckets is not None and resolution is not None:
         raise ValueError("Only one of buckets or resolution may be provided")
-    if _requires_legacy_export(channels, tags, buckets, resolution):
-        request = scout_dataexport_api.ExportDataRequest(
-            channels=scout_dataexport_api.ExportChannels(
-                time_domain=scout_dataexport_api.ExportTimeDomainChannels(
-                    channels=[channel._to_time_domain_channel(tags) for channel in channels],
-                    merge_timestamp_strategy=scout_dataexport_api.MergeTimestampStrategy(
-                        none=scout_dataexport_api.NoneStrategy()
-                    ),
-                    output_timestamp_format=_to_export_timestamp_format(timestamp_type),
-                )
-            ),
-            context=scout_compute_api.Context(dataset_references={}, variables={}, function_variables={}),
-            start_time=start.to_api(),
-            end_time=end.to_api(),
-            format=scout_dataexport_api.ExportFormat(csv=scout_dataexport_api.Csv()),
-            compression=scout_dataexport_api.CompressionFormat.GZIP if enable_gzip else None,
-            resolution=scout_dataexport_api.ResolutionOption(
-                buckets=buckets,
-                nanoseconds=resolution,
-                undecimated=scout_dataexport_api.UndecimatedResolution()
-                if buckets is None and resolution is None
-                else None,
-            ),
-        )
-        return cast(BinaryIO, clients.dataexport.export_channel_data(clients.auth_header, request))
-
     if buckets is not None:
         export_resolution = data_exports_pb2.ExportResolution(bucket_count=buckets)
     elif resolution is not None:
@@ -97,14 +55,22 @@ def stream_channel_csv(
                 data_exports_pb2.ExportColumn(name=channel.name, series=channel._to_proto_compute_series(tags=tags))
                 for channel in channels
             ],
-            gap_fill=data_exports_pb2.GapFill(leave_empty=data_exports_pb2.LeaveEmpty()),
+            gap_fill=data_exports_pb2.GapFill(leave_empty=data_exports_pb2.LeaveEmpty())
+            if forward_fill_lookback is None or forward_fill_lookback == 0
+            else data_exports_pb2.GapFill(
+                forward_fill=data_exports_pb2.ForwardFill(
+                    max_fill_duration=_to_proto_duration(forward_fill_lookback, common_pb2.Duration)
+                )
+            ),
             timestamp_format=export_timestamp_format(timestamp_type),
         ),
         context=expressions_pb2.ComputeContext(),
-        start_time=Timestamp(seconds=start.seconds, nanos=start.nanos),
-        end_time=Timestamp(seconds=end.seconds, nanos=end.nanos),
+        start_time=start.to_google_timestamp(),
+        end_time=end.to_google_timestamp(),
         resolution=export_resolution,
-        format=data_exports_pb2.ExportFileFormat(csv=data_exports_pb2.CsvFormat()),
+        format=data_exports_pb2.ExportFileFormat(matfile=data_exports_pb2.MatfileFormat())
+        if file_format == "matfile"
+        else data_exports_pb2.ExportFileFormat(csv=data_exports_pb2.CsvFormat()),
         compression=data_exports_pb2.EXPORT_COMPRESSION_GZIP
         if enable_gzip
         else data_exports_pb2.EXPORT_COMPRESSION_UNSPECIFIED,
@@ -171,7 +137,7 @@ def export_timestamp_format(timestamp_type: _AnyExportableTimestampType) -> data
         )
         return data_exports_pb2.ExportTimestampFormat(
             relative=data_exports_pb2.RelativeTimestamps(
-                relative_to=Timestamp(seconds=offset.seconds, nanos=offset.nanos),
+                relative_to=offset.to_google_timestamp(),
                 unit=time_pb2.TimeUnit.Value(timestamp.unit.upper()),
             )
         )

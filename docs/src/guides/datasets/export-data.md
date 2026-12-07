@@ -26,9 +26,14 @@ df = datasource_to_dataframe(dataset, channel_exact_match=["temperature"], start
 ```
 
 Leave out the filters to read every channel. `start` and `end` also take datetimes and epoch nanoseconds.
-The SDK splits pandas and Polars export requests at 10,000 channels. An ordinary export gets one hour
-to finish, or the configured read timeout if longer. Some inputs, such as filters with more than 256 tags,
-use legacy HTTP, where the timeout applies between reads. Both batch exporters log and skip failed batches.
+Channel exports accept column names up to 4,096 characters and tag keys and values up to 10,000
+characters each. The SDK splits pandas and Polars DataFrame requests at 10,000 channels. A MATLAB
+file can contain up to 10,000 requested channels. Larger MATLAB exports need separate files.
+Decimated exports require a positive bucket count or time step. A MATLAB forward-fill lookback
+must be nonnegative. Zero leaves gaps empty.
+
+The SDK gives an export at least one hour to complete and honors a longer configured read timeout.
+Both batch exporters log and skip failed batches.
 When a complete export is required, check that the result contains every requested channel and time range.
 For charts of long recordings, read fewer points with [Decimate data](/guides/datasets/decimating-data.md).
 

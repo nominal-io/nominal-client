@@ -10,7 +10,7 @@ import pandas as pd
 from nominal import ts
 from nominal._utils import batched, reader_writer
 from nominal.core._utils.api_types import NominalProperties
-from nominal.core._utils.dataexport import MAX_EXPORT_COLUMNS, stream_channel_csv
+from nominal.core._utils.dataexport import MAX_EXPORT_COLUMNS, stream_channel_export
 from nominal.core.channel import Channel
 from nominal.core.client import NominalClient
 from nominal.core.dataset import Dataset
@@ -163,7 +163,7 @@ def channel_to_series(
     """
     start_time = ts._MIN_TIMESTAMP if start is None else ts._SecondsNanos.from_flexible(start)
     end_time = ts._MAX_TIMESTAMP if end is None else ts._SecondsNanos.from_flexible(end)
-    with stream_channel_csv(
+    with stream_channel_export(
         channel._clients,
         [channel],
         start_time,
@@ -343,7 +343,7 @@ def datasource_to_dataframe(
     renamed_timestamp_col = _get_renamed_timestamp_column(list(channels))
 
     def _export_channel_batch(channel_batch: tuple[Channel, ...]) -> pd.DataFrame:
-        with stream_channel_csv(
+        with stream_channel_export(
             datasource._clients,
             channel_batch,
             start_time,

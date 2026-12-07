@@ -13,7 +13,6 @@ from nominal_api import (
     api,
     datasource_api,
     scout_compute_api,
-    scout_dataexport_api,
     scout_datasource,
 )
 
@@ -169,8 +168,6 @@ class Channel(RefreshableGrpcMixin[channel_metadata_pb2.ChannelMetadata]):
     class _Clients(HasScoutParams, Protocol):
         @property
         def datasource(self) -> scout_datasource.DataSourceService: ...
-        @property
-        def dataexport(self) -> scout_dataexport_api.DataExportService: ...
         @property
         def grpc_dataexport(self) -> data_exports_pb2_grpc.DataExportServiceStub: ...
         @property
@@ -510,15 +507,6 @@ class Channel(RefreshableGrpcMixin[channel_metadata_pb2.ChannelMetadata]):
             )
         )
 
-    def _to_compute_series(self, tags: Mapping[str, str] | None = None) -> scout_compute_api.Series:
-        channel_series = self._to_channel_series(tags=tags)
-        return _create_series_from_channel(channel_series, self.data_type)
-
-    def _to_time_domain_channel(self, tags: Mapping[str, str] | None = None) -> scout_dataexport_api.TimeDomainChannel:
-        return scout_dataexport_api.TimeDomainChannel(
-            column_name=self.name, compute_node=self._to_compute_series(tags=tags)
-        )
-
     def _to_proto_compute_series(self, tags: Mapping[str, str] | None = None) -> expressions_pb2.SeriesExpression:
         channel = source_selection_pb2.ChannelSelection(
             data_source=source_selection_pb2.DataSourceChannelSelection(
@@ -570,31 +558,6 @@ class Channel(RefreshableGrpcMixin[channel_metadata_pb2.ChannelMetadata]):
         )
         with translate_grpc_errors():
             return self._clients.compute.Compute(request).result
-
-
-def _create_series_from_channel(
-    channel_series: scout_compute_api.ChannelSeries, data_type: ChannelDataType | None
-) -> scout_compute_api.Series:
-    """Create a Series object based on the channel's data type.
-
-    Args:
-        channel_series: The channel series to use
-        data_type: The data type of the channel
-
-    Returns:
-        A Series object appropriate for the channel's data type
-
-    Raises:
-        ValueError: If the channel's data type is not supported
-    """
-    if data_type == ChannelDataType.STRING:
-        return scout_compute_api.Series(enum=scout_compute_api.EnumSeries(channel=channel_series))
-    elif data_type in (ChannelDataType.DOUBLE, ChannelDataType.INT):
-        return scout_compute_api.Series(numeric=scout_compute_api.NumericSeries(channel=channel_series))
-    elif data_type == ChannelDataType.LOG:
-        return scout_compute_api.Series(log=scout_compute_api.LogSeries(channel=channel_series))
-    else:
-        raise ValueError(f"Unsupported channel data type: {data_type}")
 
 
 def _batch_check_channels_have_data(

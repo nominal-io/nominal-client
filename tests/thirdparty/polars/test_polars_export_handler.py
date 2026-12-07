@@ -455,7 +455,6 @@ def test_export_excludes_unsupported_channel_types(
     mock_client._clients.compute.BatchComputeWithUnits.return_value = MagicMock(
         results=[make_compute_result(success=make_numeric_response([50, 100]))]
     )
-    mock_client._clients.dataexport.export_channel_data.return_value = MagicMock()
     mock_client.get_dataset.return_value = MagicMock()
 
     handler = PolarsExportHandler(client=mock_client)

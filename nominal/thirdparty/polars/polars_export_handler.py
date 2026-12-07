@@ -8,7 +8,7 @@ from typing import Iterator, Mapping, Self, Sequence
 import polars as pl
 from nominal._utils import LogTiming
 from nominal._utils.iterator_tools import batched
-from nominal.core._utils.dataexport import MAX_EXPORT_COLUMNS, stream_channel_csv
+from nominal.core._utils.dataexport import MAX_EXPORT_COLUMNS, stream_channel_export
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core.channel import Channel, ChannelDataType, filter_channels_with_data
 from nominal.core.client import NominalClient
@@ -469,7 +469,7 @@ def _export_job(job: _ExportJob, client: NominalClient) -> pl.DataFrame:
                 continue
 
     # Read CSV via Polars
-    with stream_channel_csv(
+    with stream_channel_export(
         client._clients,
         channels,
         _SecondsNanos.from_nanoseconds(job.time_slice.start_time),
