@@ -45,11 +45,12 @@ jobs:
           fetch-depth: 0
 
       - name: Review with Claude
-        uses: anthropics/claude-code-action@cab360f6565aa35a51d6ce9e43f1f4287c0a32ea # v1.0.241
+        uses: anthropics/claude-code-action@d70510b174a1244958df0b03166a54912811f3e6 # v1.0.264
         env:
           # Run subagents using cheaper, faster agents while leaving higher level thinking
           # to the higher tier model (Opus 5.5)
-          CLAUDE_CODE_SUBAGENT_MODEL: claude-sonnet-5
+          CLAUDE_CODE_SUBAGENT_MODEL: claude-sonnet-5-5
+          CLAUDE_CODE_EFFORT_LEVEL: high
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           track_progress: true

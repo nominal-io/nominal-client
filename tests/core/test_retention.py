@@ -3,23 +3,22 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 import pytest
-from nominal_api import scout_catalog
 
 from nominal.core.dataset import Dataset
 from nominal.core.retention import KeepForever, KeepUntilExpiry, RetentionExemption, UnknownRetentionPolicy
 from nominal.core.run import Run
+from nominal.protos.datasets.v1 import datasets_pb2
 from nominal.protos.run.v1 import run_service_pb2
 from nominal.protos.storage.v1 import dataset_retention_pb2
 from nominal.protos.types.time import time_pb2
 
-_TYPE = scout_catalog.RetentionPolicyType
 # Nanosecond-precision timestamps: float seconds or datetime conversion would lose the low digits.
 _START_NANOS = 1_700_000_000_123_456_789
 _END_NANOS = 1_700_000_100_987_654_321
 
 
-def _dataset(make_enriched_dataset, clients: MagicMock, **kwargs) -> Dataset:
-    return Dataset._from_conjure(clients, make_enriched_dataset(**kwargs))
+def _dataset(clients: MagicMock, **kwargs) -> Dataset:
+    return Dataset._from_proto(clients, datasets_pb2.Dataset(rid="ri.catalog.ws.dataset.abc", **kwargs))
 
 
 def _proto_exemption(source_id: str = "run-1", **kwargs) -> dataset_retention_pb2.DatasetRetentionExemption:
@@ -37,16 +36,24 @@ def _proto_exemption(source_id: str = "run-1", **kwargs) -> dataset_retention_pb
 @pytest.mark.parametrize(
     ("policy", "expected"),
     [
-        (scout_catalog.RetentionPolicy(type=_TYPE.KEEP_FOREVER), KeepForever()),
-        (scout_catalog.RetentionPolicy(type=_TYPE.KEEP_UNTIL_EXPIRY, expiry_days=30), KeepUntilExpiry(30)),
-        # A policy type from a newer server must not make every dataset read fail, nor be silently read as another.
-        (scout_catalog.RetentionPolicy(type=_TYPE.UNKNOWN), UnknownRetentionPolicy("UNKNOWN")),
-        (scout_catalog.RetentionPolicy(type=_TYPE.KEEP_UNTIL_EXPIRY), UnknownRetentionPolicy("KEEP_UNTIL_EXPIRY")),
+        (None, KeepForever()),
+        (dataset_retention_pb2.RetentionPolicy(keep_forever=dataset_retention_pb2.KeepForever()), KeepForever()),
+        (
+            dataset_retention_pb2.RetentionPolicy(
+                keep_until_expiry=dataset_retention_pb2.KeepUntilExpiry(expiry_days=30)
+            ),
+            KeepUntilExpiry(30),
+        ),
+        (
+            dataset_retention_pb2.RetentionPolicy(keep_until_expiry=dataset_retention_pb2.KeepUntilExpiry()),
+            UnknownRetentionPolicy("KEEP_UNTIL_EXPIRY"),
+        ),
+        (dataset_retention_pb2.RetentionPolicy.FromString(b"\x1a\x00"), UnknownRetentionPolicy("UNKNOWN")),
     ],
 )
-def test_dataset_reads_retention_policy(make_enriched_dataset, policy, expected) -> None:
+def test_dataset_reads_retention_policy(policy, expected) -> None:
     """The catalog policy converts to an SDK policy, or an UnknownRetentionPolicy if this client can't interpret it."""
-    dataset = _dataset(make_enriched_dataset, MagicMock(), retention_policy=policy)
+    dataset = _dataset(MagicMock(), retention_policy=policy)
 
     assert dataset.retention_policy == expected
 
@@ -63,10 +70,10 @@ def test_dataset_reads_retention_policy(make_enriched_dataset, policy, expected)
         ),
     ],
 )
-def test_set_retention_policy_sends_the_chosen_policy(make_enriched_dataset, policy, expected) -> None:
+def test_set_retention_policy_sends_the_chosen_policy(policy, expected) -> None:
     """Each policy maps to its own branch of the request's oneof, carrying the expiry."""
     clients = MagicMock()
-    dataset = _dataset(make_enriched_dataset, clients)
+    dataset = _dataset(clients)
 
     dataset.set_retention_policy(policy)
 
@@ -75,10 +82,10 @@ def test_set_retention_policy_sends_the_chosen_policy(make_enriched_dataset, pol
     assert request.retention_policy == expected
 
 
-def test_set_retention_policy_rejects_an_unrecognized_policy(make_enriched_dataset) -> None:
+def test_set_retention_policy_rejects_an_unrecognized_policy() -> None:
     """A policy this client can't interpret can't be written back, so it fails before any request is sent."""
     clients = MagicMock()
-    dataset = _dataset(make_enriched_dataset, clients)
+    dataset = _dataset(clients)
 
     with pytest.raises(ValueError, match="NEW_TYPE"):
         dataset.set_retention_policy(UnknownRetentionPolicy("NEW_TYPE"))
@@ -86,10 +93,10 @@ def test_set_retention_policy_rejects_an_unrecognized_policy(make_enriched_datas
     clients.dataset_retention.UpdateRetentionPolicy.assert_not_called()
 
 
-def test_set_retention_policy_none_clears_rather_than_sets(make_enriched_dataset) -> None:
+def test_set_retention_policy_none_clears_rather_than_sets() -> None:
     """None leaves the policy absent on the wire, which deletes it, distinct from an explicit KeepForever."""
     clients = MagicMock()
-    dataset = _dataset(make_enriched_dataset, clients)
+    dataset = _dataset(clients)
 
     dataset.set_retention_policy(None)
 
@@ -97,7 +104,7 @@ def test_set_retention_policy_none_clears_rather_than_sets(make_enriched_dataset
     assert not request.HasField("retention_policy")
 
 
-def test_list_retention_exemptions_follows_pages_and_keeps_nanoseconds(make_enriched_dataset) -> None:
+def test_list_retention_exemptions_follows_pages_and_keeps_nanoseconds() -> None:
     """Every page is fetched with the same bounds, and timestamps keep nanosecond precision."""
     clients = MagicMock()
     clients.dataset_retention.ListDatasetRetentionExemptions.side_effect = [
@@ -106,7 +113,7 @@ def test_list_retention_exemptions_follows_pages_and_keeps_nanoseconds(make_enri
         ),
         dataset_retention_pb2.ListDatasetRetentionExemptionsResponse(exemptions=[_proto_exemption("run-2")]),
     ]
-    dataset = _dataset(make_enriched_dataset, clients)
+    dataset = _dataset(clients)
 
     exemptions = dataset.list_retention_exemptions(_START_NANOS, _END_NANOS)
 
@@ -121,13 +128,13 @@ def test_list_retention_exemptions_follows_pages_and_keeps_nanoseconds(make_enri
     assert second.bounds.end.seconds == 1_700_000_100
 
 
-def test_upsert_retention_exemption_omits_unset_description(make_enriched_dataset) -> None:
+def test_upsert_retention_exemption_omits_unset_description() -> None:
     """An omitted description is absent on the wire rather than sent as an empty string."""
     clients = MagicMock()
     clients.dataset_retention.UpsertDatasetRetentionExemption.return_value = (
         dataset_retention_pb2.UpsertDatasetRetentionExemptionResponse(exemption=_proto_exemption("manual"))
     )
-    dataset = _dataset(make_enriched_dataset, clients)
+    dataset = _dataset(clients)
 
     exemption = dataset.upsert_retention_exemption("manual", _START_NANOS, _END_NANOS)
 

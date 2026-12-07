@@ -2,10 +2,10 @@ import random
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from nominal_api import scout_catalog
-
 from nominal.core import NominalClient
-from nominal.core.dataset import Dataset, _create_dataset_request
+from nominal.core._utils.grpc_tools import translate_grpc_errors
+from nominal.core.dataset import Dataset
+from nominal.protos.datasets.v1 import datasets_pb2
 
 POLL_INTERVAL = timedelta(seconds=0.1)
 """Default polling interval for `poll_until_ingestion_completed` calls in e2e tests."""
@@ -19,13 +19,15 @@ def create_legacy_dataset(client: NominalClient, name: str, description: str | N
     fixture instead.
     """
     clients = client._clients
-    request = _create_dataset_request(
-        name,
-        description=description,
+    request = datasets_pb2.CreateDatasetRequest(
+        dataset=datasets_pb2.Dataset(
+            name=name, description=description, backing_type=datasets_pb2.DATASET_BACKING_TYPE_LEGACY
+        ),
         workspace_rid=clients.resolve_default_workspace_rid(),
-        dataset_type=scout_catalog.DatasetBackingType.LEGACY,
     )
-    return Dataset._from_conjure(clients, clients.catalog.create_dataset(clients.auth_header, request))
+    with translate_grpc_errors():
+        response = clients.datasets.CreateDataset(request)
+    return Dataset._from_proto(clients, response.dataset)
 
 
 @dataclass(frozen=True)
