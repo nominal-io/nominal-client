@@ -1580,8 +1580,8 @@ class NominalClient:
             RID is given, that value is used directly.
 
         Returns:
-            All matching jobs, most recent first. Search results have an empty ``origin_files`` tuple.
-            Call `IngestionJob.refresh` to load a job's origin paths.
+            All matching jobs, most recent first. Reading ``job.origin_files`` for the first time
+            fetches and caches that job's paths. Call `IngestionJob.refresh` to update them.
 
         Raises:
             NominalInvalidArgumentError: A filter is invalid, including a search string over 1,024 characters.
@@ -1597,7 +1597,7 @@ class NominalClient:
             workspace_rid=self._workspace_rid_for_search(workspace),
         )
         return [
-            IngestionJob._from_proto(self._clients, job)
+            IngestionJob._from_search_proto(self._clients, job)
             for job in search_ingest_jobs_paginated(self._clients.ingest_jobs, filter)
         ]
 

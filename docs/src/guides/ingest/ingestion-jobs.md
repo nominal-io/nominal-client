@@ -156,4 +156,6 @@ for job in failed:
     print(job.ingest_type, job.nominal_url)
 ```
 
-Search results have an empty `origin_files` tuple, including jobs with recorded paths. Call `job.refresh()` on a result to load its paths and update its status.
+On a search result, `job.origin_files` fetches the paths recorded at the time of its first read. It caches the tuple, including an empty tuple if the job has no paths. If a page fails to load, reading the field again retries the lookup. Call `job.refresh()` to update the paths and status together. A job retrieved with `client.get_ingestion_job()` already has its paths.
+
+Displaying a job or comparing its dataclass fields can also read `origin_files`.

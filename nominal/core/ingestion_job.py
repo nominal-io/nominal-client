@@ -4,8 +4,9 @@ import datetime
 import logging
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import AbstractSet, Collection, Iterable, Protocol, Self, Sequence
+from typing import TYPE_CHECKING, AbstractSet, Collection, Iterable, Protocol, Self, Sequence
 
+from nominal._utils.dataclass_tools import LazyField
 from nominal.core._utils.api_tools import HasRid, RefreshableGrpcMixin
 from nominal.core._utils.frontend_urls import ingestion_job_url
 from nominal.core._utils.grpc_tools import translate_grpc_errors
@@ -87,15 +88,39 @@ class IngestType(Enum):
             return cls.UNKNOWN
 
 
+class _OriginFiles:
+    """Expose the supplied paths or resolve a search snapshot's cache on first access."""
+
+    def __get__(self, job: IngestionJob | None, owner: type[IngestionJob]) -> Sequence[str]:
+        if job is None:
+            # A descriptor that raises on class access is a required dataclass field.
+            raise AttributeError("origin_files")
+        paths: Sequence[str] | LazyField[tuple[str, ...]] = vars(job)["origin_files"]
+        if isinstance(paths, LazyField):
+            return paths.get_or_init(lambda: _list_origin_files(job._clients, job.rid))
+        return paths
+
+    def __set__(self, job: IngestionJob, paths: Sequence[str]) -> None:
+        vars(job)["origin_files"] = paths
+
+
 @dataclass(frozen=True)
 class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
-    """A trackable record of one ingestion request moving through the async pipeline."""
+    """A trackable record of one ingestion request moving through the async pipeline.
+
+    On a search result, reading ``origin_files`` fetches the paths recorded at that time.
+    The first successful read caches the tuple until the job is refreshed. A failed read
+    raises `NominalError` and can be retried by reading the field again.
+    """
 
     rid: str
     status: IngestionJobStatus
     ingest_type: IngestType
     dataset_rid: str | None
     origin_files: Sequence[str]
+    if not TYPE_CHECKING:
+        # Keep the public constructor annotation and positional field order.
+        origin_files = _OriginFiles()
     produced_file_count: int | None
     created_by_rid: str | None
     created_at: IntegralNanosecondsUTC | None
@@ -127,6 +152,13 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
             end_time=job.end_time.ToNanoseconds() if job.HasField("end_time") else None,
             _clients=clients,
         )
+
+    @classmethod
+    def _from_search_proto(cls, clients: _Clients, job: ingest_jobs_pb2.IngestJob) -> Self:
+        result = cls._from_proto(clients, job)
+        # Search omits origins. Get, refresh, and cancel return authoritative snapshots.
+        vars(result)["origin_files"] = LazyField[tuple[str, ...]]()
+        return result
 
     @classmethod
     def _get(cls, clients: _Clients, rid: str) -> Self:
@@ -337,9 +369,15 @@ def _populate_complete_origins(clients: IngestionJob._Clients, job: ingest_jobs_
     if not job.origins.truncated:
         return
 
+    job.origins.paths[:] = _list_origin_files(clients, job.rid)
+    job.origins.truncated = False
+
+
+def _list_origin_files(clients: IngestionJob._Clients, rid: str) -> tuple[str, ...]:
+    """Read all origin pages in recorded order, including duplicate paths."""
+
     def request(page_token: str | None) -> ingest_jobs_pb2.ListIngestJobOriginsRequest:
-        return ingest_jobs_pb2.ListIngestJobOriginsRequest(ingest_job_rid=job.rid, page_token=page_token or "")
+        return ingest_jobs_pb2.ListIngestJobOriginsRequest(ingest_job_rid=rid, page_token=page_token or "")
 
     pages = paginate_grpc(clients.ingest_jobs.ListIngestJobOrigins, request_factory=request)
-    job.origins.paths[:] = [path for page in pages for path in page.paths]
-    job.origins.truncated = False
+    return tuple(path for page in pages for path in page.paths)
