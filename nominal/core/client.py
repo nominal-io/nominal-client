@@ -1597,7 +1597,7 @@ class NominalClient:
             workspace_rid=self._workspace_rid_for_search(workspace),
         )
         return [
-            IngestionJob._from_search_proto(self._clients, job)
+            IngestionJob._from_proto(self._clients, job, origins_loaded=False)
             for job in search_ingest_jobs_paginated(self._clients.ingest_jobs, filter)
         ]
 

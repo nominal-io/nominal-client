@@ -1,4 +1,3 @@
-from dataclasses import FrozenInstanceError, replace
 from unittest.mock import MagicMock, patch
 
 import grpc
@@ -284,15 +283,21 @@ def test_search_job_origin_read_retries_failed_pages_and_caches_empty_results(
     assert [call.args[0].page_token for call in service.ListIngestJobOrigins.call_args_list] == ["", "next", ""]
 
 
-def test_copying_search_job_with_explicit_origins_preserves_read_only_field(
-    searched_job: IngestionJob, mock_clients
-) -> None:
-    """The generated constructor still accepts origin_files when replacing a search snapshot."""
-    copied = replace(searched_job, origin_files=("supplied",))
-    assert copied.origin_files == ("supplied",)
-    with pytest.raises(FrozenInstanceError):
-        setattr(copied, "origin_files", ())
-    mock_clients.ingest_jobs.ListIngestJobOrigins.assert_not_called()
+def test_job_equality_ignores_origin_files(searched_job: IngestionJob, mock_clients) -> None:
+    """Comparing search and get snapshots ignores both unloaded and differing paths."""
+    service = mock_clients.ingest_jobs
+    job = ingest_jobs_pb2.IngestJob(rid="job")
+    job.origins.paths.append("original")
+    service.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(ingest_job=job)
+    fetched_job = NominalClient(_clients=mock_clients).get_ingestion_job("job")
+
+    assert searched_job == fetched_job
+    service.ListIngestJobOrigins.assert_not_called()
+
+    service.ListIngestJobOrigins.return_value = ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["later"])
+    assert searched_job.origin_files != fetched_job.origin_files
+    assert searched_job == fetched_job
+    service.ListIngestJobOrigins.assert_called_once()
 
 
 def test_refresh_replaces_an_in_flight_search_origin_cache(searched_job: IngestionJob, mock_clients) -> None:

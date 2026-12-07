@@ -88,39 +88,15 @@ class IngestType(Enum):
             return cls.UNKNOWN
 
 
-class _IngestionJobOrigins(HasRid):
-    """Read a job's stored origin paths or resolve its search-result cache."""
-
-    _clients: IngestionJob._Clients
-
-    @property
-    def origin_files(self) -> Sequence[str]:
-        paths: Sequence[str] | LazyField[tuple[str, ...]] = self.__dict__["origin_files"]
-        if isinstance(paths, LazyField):
-            return paths.get_or_init(lambda: _list_origin_files(self._clients, self.rid))
-        return paths
-
-    @origin_files.setter
-    def origin_files(self, paths: Sequence[str]) -> None:
-        # The frozen dataclass constructor supplies this value. Refresh replaces the same field.
-        self.__dict__["origin_files"] = paths
-
-
 @dataclass(frozen=True)
-class IngestionJob(_IngestionJobOrigins, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
-    """A trackable record of one ingestion request moving through the async pipeline.
-
-    On a search result, reading ``origin_files`` fetches the paths recorded at that time.
-    The first successful read caches the tuple until the job is refreshed. A failed read
-    raises `NominalError` and can be retried by reading the field again.
-    """
+class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
+    """A trackable record of one ingestion request moving through the async pipeline."""
 
     rid: str
     status: IngestionJobStatus
     ingest_type: IngestType
     dataset_rid: str | None
-    # A field with no default leaves reads to the inherited property.
-    origin_files: Sequence[str] = field(repr=False)
+    _origin_files: tuple[str, ...] | LazyField[tuple[str, ...]] = field(repr=False, compare=False)
     produced_file_count: int | None
     created_by_rid: str | None
     created_at: IntegralNanosecondsUTC | None
@@ -133,18 +109,30 @@ class IngestionJob(_IngestionJobOrigins, RefreshableGrpcMixin[ingest_jobs_pb2.In
         def ingest_jobs(self) -> ingest_jobs_pb2_grpc.IngestJobServiceStub: ...
 
     @property
+    def origin_files(self) -> Sequence[str]:
+        """Return the job's origin paths in recorded order, including duplicates.
+
+        On a search result, the first successful read caches the paths until you call
+        `refresh()`. A failed read raises `NominalError`. Read the property again to retry.
+        """
+        paths = self._origin_files
+        if isinstance(paths, LazyField):
+            return paths.get_or_init(lambda: _list_origin_files(self._clients, self.rid))
+        return paths
+
+    @property
     def nominal_url(self) -> str:
         """Returns a link to the page for this ingest job in the Nominal app."""
         return ingestion_job_url(self._clients, self.rid)
 
     @classmethod
-    def _from_proto(cls, clients: _Clients, job: ingest_jobs_pb2.IngestJob) -> Self:
+    def _from_proto(cls, clients: _Clients, job: ingest_jobs_pb2.IngestJob, *, origins_loaded: bool = True) -> Self:
         return cls(
             rid=job.rid,
             status=IngestionJobStatus._from_proto(job.status),
             ingest_type=IngestType._from_proto(job.type),
             dataset_rid=job.dataset_rid if job.HasField("dataset_rid") else None,
-            origin_files=tuple(job.origins.paths),
+            _origin_files=tuple(job.origins.paths) if origins_loaded else LazyField(),
             produced_file_count=job.produced_file_count,
             created_by_rid=job.created_by or None,
             created_at=job.create_time.ToNanoseconds() if job.HasField("create_time") else None,
@@ -152,13 +140,6 @@ class IngestionJob(_IngestionJobOrigins, RefreshableGrpcMixin[ingest_jobs_pb2.In
             end_time=job.end_time.ToNanoseconds() if job.HasField("end_time") else None,
             _clients=clients,
         )
-
-    @classmethod
-    def _from_search_proto(cls, clients: _Clients, job: ingest_jobs_pb2.IngestJob) -> Self:
-        result = cls._from_proto(clients, job)
-        # Search omits origins. Get, refresh, and cancel return authoritative snapshots.
-        result.__dict__["origin_files"] = LazyField[tuple[str, ...]]()
-        return result
 
     @classmethod
     def _get(cls, clients: _Clients, rid: str) -> Self:
