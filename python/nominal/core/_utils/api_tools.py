@@ -5,6 +5,7 @@ import importlib.metadata
 import logging
 import platform
 import sys
+from collections import deque
 from typing import (
     Any,
     Callable,
@@ -24,7 +25,7 @@ from typing import (
 from nominal_api import scout_compute_api
 
 from nominal._utils.dataclass_tools import update_dataclass
-from nominal.protos.compute.v1 import constants_pb2, source_selection_pb2
+from nominal.protos.compute.v1 import constants_pb2, source_selection_pb2, tag_predicates_pb2
 from nominal.protos.types import types_pb2
 
 logger = logging.getLogger(__name__)
@@ -158,9 +159,27 @@ def create_api_tags(tags: Mapping[str, str] | None = None) -> dict[str, scout_co
 
 
 def create_compute_tag_constraints(tags: Mapping[str, str] | None) -> source_selection_pb2.ChannelTagConstraints | None:
-    """Omit empty tag filters; exact-value constraints require at least one entry."""
+    """Match all tags, using a predicate when the exact-values map cannot represent the keys."""
     if not tags:
         return None
+    if len(tags) > 256 or any(not 1 <= len(key) <= 1000 for key in tags):
+        terms: deque[tag_predicates_pb2.TagPredicateExpression] = deque()
+        for key, value in tags.items():
+            membership = tag_predicates_pb2.TagMembershipExpression(
+                key=constants_pb2.StringConstant(literal=key),
+                values=constants_pb2.ParameterizedStringSet(
+                    literal=constants_pb2.ParameterizedStringSetLiteral(
+                        values=[constants_pb2.StringConstant(literal=value)]
+                    )
+                ),
+            )
+            terms.append(tag_predicates_pb2.TagPredicateExpression(**{"in": membership}))
+
+        # The wire AND is binary. Pair neighboring terms so nesting grows logarithmically.
+        while len(terms) > 1:
+            both = tag_predicates_pb2.TagConjunctionExpression(left=terms.popleft(), right=terms.popleft())
+            terms.append(tag_predicates_pb2.TagPredicateExpression(**{"and": both}))  # type: ignore[arg-type]
+        return source_selection_pb2.ChannelTagConstraints(predicate=terms[0])
     return source_selection_pb2.ChannelTagConstraints(
         exact_values=source_selection_pb2.ExactTagValues(
             values={key: constants_pb2.StringConstant(literal=value) for key, value in tags.items()}

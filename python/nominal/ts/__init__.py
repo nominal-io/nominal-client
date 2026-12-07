@@ -233,7 +233,7 @@ from typing import Callable, Literal, Mapping, NamedTuple, Self, TypeAlias, Type
 
 import dateutil.parser
 from google.protobuf import timestamp_pb2
-from nominal_api import api, ingest_api, scout_catalog, scout_dataexport_api, scout_run_api
+from nominal_api import api, ingest_api, scout_catalog, scout_run_api
 
 from nominal.protos.run.v1 import run_pb2
 from nominal.protos.types import common_pb2
@@ -795,29 +795,6 @@ def _to_proto_duration(
 
 def _from_proto_duration(duration: common_pb2.Duration) -> IntegralNanosecondsDuration:
     return duration.seconds * 1_000_000_000 + duration.nanos
-
-
-def _to_export_timestamp_format(type_: _AnyExportableTimestampType) -> scout_dataexport_api.TimestampFormat:
-    typed_timestamp_format = _to_typed_timestamp_type(type_)
-    if isinstance(typed_timestamp_format, Iso8601):
-        return scout_dataexport_api.TimestampFormat(iso8601=scout_dataexport_api.Iso8601TimestampFormat())
-    elif isinstance(typed_timestamp_format, Epoch):
-        # Returning epoch based timestamps is the same as returning relative timestamps to unix epoch
-        return scout_dataexport_api.TimestampFormat(
-            relative=scout_dataexport_api.RelativeTimestampFormat(
-                relative_to=_SecondsNanos.from_nanoseconds(0).to_api(),
-                time_unit=_time_unit_to_conjure(typed_timestamp_format.unit),
-            )
-        )
-    elif isinstance(typed_timestamp_format, Relative):
-        return scout_dataexport_api.TimestampFormat(
-            relative=scout_dataexport_api.RelativeTimestampFormat(
-                relative_to=_SecondsNanos.from_flexible(typed_timestamp_format.start).to_api(),
-                time_unit=_time_unit_to_conjure(typed_timestamp_format.unit),
-            )
-        )
-    else:
-        raise TypeError(f"Unsupported timestamp type for data export: {type_}")
 
 
 def _to_export_timestamp_type(

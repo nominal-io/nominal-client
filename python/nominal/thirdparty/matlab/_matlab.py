@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import gzip
-import logging
 import pathlib
 import shutil
-from typing import BinaryIO, Mapping, Sequence, cast, overload
+import tempfile
+from typing import Mapping, Sequence, overload
 
-from nominal_api import scout_compute_api, scout_dataexport_api
-
+from nominal.core._utils.dataexport import stream_channel_export
 from nominal.core.channel import Channel
 from nominal.core.client import NominalClient
 from nominal.ts import (
@@ -17,11 +16,7 @@ from nominal.ts import (
     _AnyExportableTimestampType,
     _InferrableTimestampType,
     _SecondsNanos,
-    _to_api_duration,
-    _to_export_timestamp_format,
 )
-
-logger = logging.getLogger(__name__)
 
 DEFAULT_CHUNK_SIZE = 1024 * 1024
 
@@ -91,6 +86,9 @@ def export_channels_to_matlab(
     is returned from the API as a gzip-compressed byte stream, which is decompressed
     on the fly and written to disk without loading the full dataset into memory.
 
+    A file can contain up to 10,000 channels. Column names can contain up to 4,096 characters
+    and tag keys and values up to 10,000 characters each.
+
     Args:
         client: The Nominal client used to issue the data export request
         output_path: Location on disk to write the resulting `.mat` file.
@@ -115,9 +113,8 @@ def export_channels_to_matlab(
 
             **Note:** Mutually exclusive with `resolution`.
         export_timestamp_type: Format of exported timestamps. Defaults to string-based iso8601 timestamps.
-        forward_fill_lookback: If provided, enables forward-filling of values at timestamps
-            where data is missing, up to the given lookback duration. If not provided,
-            missing values are left empty.
+        forward_fill_lookback: A positive lookback enables forward-filling of values at timestamps
+            where data is missing, up to the given duration in nanoseconds. Zero or None leaves gaps empty.
         chunk_size: Size in bytes of the buffer used while streaming the decompressed
             export to disk. Defaults to 1 MiB.
 
@@ -126,7 +123,7 @@ def export_channels_to_matlab(
 
     Raises:
         ValueError: If no channels are provided, if both `resolution` and `num_buckets`
-            are specified, or if the output path does not have a `.mat` suffix.
+            are specified, if the lookback is negative, or if the output path does not have a `.mat` suffix.
 
     Example:
         ```python
@@ -218,55 +215,29 @@ def export_channels_to_matlab(
     elif output_path.suffix != ".mat":
         raise ValueError(f"Output path {output_path} must have a suffix of '.mat', detected {output_path.suffix}")
 
-    api_start = (_MIN_TIMESTAMP if start_time is None else _SecondsNanos.from_flexible(start_time)).to_api()
-    api_end = (_MAX_TIMESTAMP if end_time is None else _SecondsNanos.from_flexible(end_time)).to_api()
+    if forward_fill_lookback is not None and forward_fill_lookback < 0:
+        raise ValueError("forward_fill_lookback must be nonnegative")
 
-    # Since we already restrict users to providing at most one of resolution or num buckets,
-    # we just have to use None for undecimated if one is provided or a empty struct if not
-    api_undecimated = (
-        None if (resolution is not None or num_buckets is not None) else scout_dataexport_api.UndecimatedResolution()
-    )
-    api_resolution = scout_dataexport_api.ResolutionOption(
-        undecimated=api_undecimated, nanoseconds=resolution, buckets=num_buckets
-    )
-
-    # If the user specified forward fill settings, set the timestamp merging strategy
-    merge_strategy = (
-        scout_dataexport_api.MergeTimestampStrategy(none=scout_dataexport_api.NoneStrategy())
-        if forward_fill_lookback is None
-        else scout_dataexport_api.MergeTimestampStrategy(
-            all_timestamps_forward_fill=scout_dataexport_api.AllTimestampsForwardFillStrategy(
-                _to_api_duration(forward_fill_lookback)
-            )
-        )
-    )
-
-    # channels to export
-    export_channels = scout_dataexport_api.ExportChannels(
-        time_domain=scout_dataexport_api.ExportTimeDomainChannels(
-            channels=[c._to_time_domain_channel(tags) for c in channels],
-            merge_timestamp_strategy=merge_strategy,
-            output_timestamp_format=_to_export_timestamp_format(export_timestamp_type),
-        )
-    )
-
-    resp = client._clients.dataexport.export_channel_data(
-        client._clients.auth_header,
-        scout_dataexport_api.ExportDataRequest(
-            format=scout_dataexport_api.ExportFormat(matfile=scout_dataexport_api.Matfile()),
-            compression=scout_dataexport_api.CompressionFormat.GZIP,
-            start_time=api_start,
-            end_time=api_end,
-            resolution=api_resolution,
-            channels=export_channels,
-            context=scout_compute_api.Context(dataset_references={}, variables={}, function_variables={}),
-        ),
-    )
-    bin_resp = cast(BinaryIO, resp)
-
+    start = _MIN_TIMESTAMP if start_time is None else _SecondsNanos.from_flexible(start_time)
+    end = _MAX_TIMESTAMP if end_time is None else _SecondsNanos.from_flexible(end_time)
     output_path.parent.mkdir(exist_ok=True, parents=True)
-    with (
-        gzip.GzipFile(fileobj=bin_resp, mode="rb") as gz,
-        output_path.open(mode="wb") as wf,
-    ):
-        shutil.copyfileobj(gz, wf, length=chunk_size)
+    with tempfile.TemporaryDirectory(dir=output_path.parent) as temp_dir:
+        pending = pathlib.Path(temp_dir) / output_path.name
+        with (
+            stream_channel_export(
+                client._clients,
+                channels,
+                start,
+                end,
+                file_format="matfile",
+                timestamp_type=export_timestamp_type,
+                forward_fill_lookback=forward_fill_lookback,
+                tags=tags,
+                buckets=num_buckets,
+                resolution=resolution,
+            ) as stream,
+            gzip.GzipFile(fileobj=stream, mode="rb") as gz,
+            pending.open(mode="wb") as wf,
+        ):
+            shutil.copyfileobj(gz, wf, length=chunk_size)
+        pending.replace(output_path)

@@ -1,5 +1,4 @@
 import gzip
-import io
 from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import MagicMock
@@ -12,6 +11,7 @@ from nominal.core.dataset import Dataset
 from nominal.core.retention import KeepForever
 from nominal.protos.dataexports.v1 import data_exports_pb2 as export_pb
 from nominal.protos.types.time import time_pb2
+from nominal.thirdparty.matlab import export_channels_to_matlab
 from nominal.thirdparty.pandas._pandas import channel_to_series, datasource_to_dataframe
 from nominal.thirdparty.polars.polars_export_handler import PolarsExportHandler, _export_job, _ExportJob, _TimeRange
 from nominal.ts import Epoch, Relative
@@ -147,51 +147,77 @@ def test_numeric_timestamp_format_preserves_units_and_epoch_presence(timestamp_t
     assert result.relative.relative_to.ToNanoseconds() == (-1 if isinstance(timestamp_type, Relative) else 0)
 
 
-@pytest.mark.parametrize(
-    ("name", "tags"),
-    [
-        ("x" * 4097, None),
-        ("value", {str(i): "v" for i in range(257)}),
-        ("value", {"x" * 1001: "v"}),
-        ("value", {"tag": "x" * 10_001}),
-    ],
-)
-def test_csv_uses_legacy_for_valid_inputs_outside_proto_limits(name, tags):
-    """Long existing channel names and large tag maps remain exportable without changing CSV headers."""
+@pytest.mark.parametrize("tags", [{"": "v"}, {"k" * 1001: "v"}, {str(i): str(i) for i in range(257)}])
+def test_export_preserves_tags_outside_exact_map_limits(tags):
+    """An export with unusual keys or many tags still requires every key/value match."""
     clients = MagicMock()
-    channel = replace(_channel(clients), name=name)
-    clients.dataexport.export_channel_data.return_value = io.BytesIO(
-        f"timestamp,{name}\n2026-01-01T00:00:00Z,1.5\n".encode()
-    )
-    result = channel_to_series(channel, tags=tags, enable_gzip=False)
-    assert result.name == name
-    assert result.tolist() == [1.5]
-    clients.grpc_dataexport.StreamExport.assert_not_called()
-    request = clients.dataexport.export_channel_data.call_args.args[1]
-    assert request.channels.time_domain.channels[0].column_name == name
+    _serve_bytes(clients, b"timestamp,value\n2026-01-01T00:00:00Z,1.5\n")
+    channel_to_series(_channel(clients), tags=tags, enable_gzip=False)
+    request = clients.grpc_dataexport.StreamExport.call_args.args[0].definition
+    constraints = request.time_domain.columns[0].series.numeric.channel_selection.data_source.tags
+
+    def required_tags(predicate):
+        ((field, term),) = predicate.ListFields()
+        if field.name == "and":
+            yield from required_tags(term.left)
+            yield from required_tags(term.right)
+        else:
+            assert field.name == "in"
+            (value,) = term.values.literal.values
+            yield term.key.literal, value.literal
+
+    assert dict(required_tags(constraints.predicate)) == tags
 
 
-@pytest.mark.parametrize(("buckets", "resolution"), [(-2, None), (0, None), (None, 0)])
-def test_nonpositive_decimation_keeps_legacy_resolution(buckets, resolution):
-    """Let the legacy service interpret requests outside gRPC's positive decimation limits."""
+@pytest.mark.parametrize("lookback", [None, 0, 1_000_000_001])
+def test_matlab_export_writes_decompressed_file_and_preserves_fill(tmp_path, lookback):
+    """MAT output is decompressed on disk and only a positive lookback fills missing samples."""
     clients = MagicMock()
-    client = MagicMock(_clients=clients)
-    client.get_dataset.return_value.get_channels.return_value = [_channel(clients)]
-    clients.dataexport.export_channel_data.return_value = io.BytesIO(gzip.compress(b"timestamp,value\n0,1.5\n"))
-    job = _ExportJob(
-        datasource_rid="dataset",
-        channel_names=["value"],
-        channel_types={"value": ChannelDataType.DOUBLE},
-        time_slice=_TimeRange(0, 10),
-        tags={},
-        buckets=buckets,
-        resolution=resolution,
+    call = _serve_bytes(clients, gzip.compress(b"MAT contents"))
+    path = tmp_path / "exports" / "result.mat"
+    export_channels_to_matlab(
+        MagicMock(_clients=clients),
+        path,
+        [_channel(clients)],
+        forward_fill_lookback=lookback,
+        start_time=-1,
+        end_time=0,
+        export_timestamp_type=Epoch("nanoseconds"),
+        num_buckets=3,
     )
-    assert _export_job(job, client)["value"].to_list() == [1.5]
-    request = clients.dataexport.export_channel_data.call_args.args[1]
-    assert request.resolution.buckets == buckets
-    assert request.resolution.nanoseconds == resolution
-    clients.grpc_dataexport.StreamExport.assert_not_called()
+    assert path.read_bytes() == b"MAT contents"
+    definition = clients.grpc_dataexport.StreamExport.call_args.args[0].definition
+    assert definition.format.HasField("matfile")
+    assert definition.start_time.ToNanoseconds() == -1
+    assert definition.end_time.ToNanoseconds() == 0
+    assert definition.resolution.bucket_count == 3
+    fill = definition.time_domain.gap_fill
+    if lookback and lookback > 0:
+        assert (fill.forward_fill.max_fill_duration.seconds, fill.forward_fill.max_fill_duration.nanos) == (1, 1)
+    else:
+        assert fill.HasField("leave_empty")
+    call.cancel.assert_called_once()
+
+
+def test_negative_matlab_lookback_is_rejected(tmp_path):
+    """A negative lookback cannot silently change the values at observed timestamps."""
+    with pytest.raises(ValueError, match="lookback must be nonnegative"):
+        export_channels_to_matlab(
+            MagicMock(), tmp_path / "result.mat", [_channel(MagicMock())], forward_fill_lookback=-1
+        )
+
+
+def test_truncated_matlab_export_preserves_previous_file(tmp_path):
+    """A stream that ends mid-file cannot replace a previously exported MAT file."""
+    clients = MagicMock()
+    call = _serve_bytes(clients, gzip.compress(b"MAT contents")[:-4])
+    path = tmp_path / "result.mat"
+    path.write_bytes(b"previous export")
+    with pytest.raises(EOFError):
+        export_channels_to_matlab(MagicMock(_clients=clients), path, [_channel(clients)])
+    assert path.read_bytes() == b"previous export"
+    assert list(tmp_path.iterdir()) == [path]
+    call.cancel.assert_called_once()
 
 
 def test_dataframe_caps_request_size_without_losing_columns():
