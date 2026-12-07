@@ -93,6 +93,7 @@ def test_add_containerized_returns_ingestion_job() -> None:
     clients.ingest_jobs.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(
         ingest_job=ingest_jobs_pb2.IngestJob(
             created_by="ri.user",
+            origins=ingest_jobs_pb2.IngestJobOrigins(paths=["source"]),
             rid="ri.ingest-job.1",
             type=ingest_jobs_pb2.INGEST_JOB_TYPE_CONTAINERIZED,
             status=ingest_jobs_pb2.INGEST_JOB_STATUS_IN_PROGRESS,
@@ -103,6 +104,8 @@ def test_add_containerized_returns_ingestion_job() -> None:
 
     assert isinstance(job, IngestionJob)
     assert job.rid == "ri.ingest-job.1"
+    assert job.origin_files == ("source",)
+    clients.ingest_jobs.ListIngestJobOrigins.assert_not_called()
     clients.ingest_jobs.GetIngestJob.assert_called_once_with(
         ingest_jobs_pb2.GetIngestJobRequest(ingest_job_rid="ri.ingest-job.1")
     )

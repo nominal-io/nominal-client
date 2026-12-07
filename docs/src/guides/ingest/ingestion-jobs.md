@@ -52,8 +52,7 @@ A builder submits once. Make a new one for the next batch.
 - `submit(runs_to_expand=["<RUN_RID>"])` widens those runs to cover the new data.
 - Files in one job share a single `nominal_ingest` tag. To tell them apart later, pass your own `tags` to each `add_*` call.
 
-If `submit` raises after sending its request, the job may still have started.
-[Search for it](#find-jobs) before you retry, so you don't ingest the files twice.
+If Nominal accepts the submission but the SDK cannot retrieve the job metadata, the exception note includes the job RID. Pass that RID to `client.get_ingestion_job()` to resume tracking it. If the submission request itself fails and you have no RID, [search for the job](#find-jobs) before retrying to avoid ingesting the files twice.
 
 (ingest-drive-revisions)=
 ## Ingest files already in a Drive

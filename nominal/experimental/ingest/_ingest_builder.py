@@ -933,6 +933,8 @@ class IngestBuilder:
 
         Raises:
             NominalIngestError: this builder was already submitted.
+            NominalError: the submission or subsequent metadata lookup failed. If the submission succeeded,
+                the exception note includes the job RID for `NominalClient.get_ingestion_job`.
             NominalIngestUploadFailed: a local upload failed when `allow_partial` is false,
                 or upload failures left no eligible items when it is true. Members carry
                 per-file detail.
@@ -989,4 +991,4 @@ class IngestBuilder:
         with translate_grpc_errors():
             response = self._client._clients.ingest_v2.Ingest(request)
 
-        return self._client.get_ingestion_job(response.ingest_job_rid)
+        return IngestionJob._from_submission(self._client._clients, response.ingest_job_rid)

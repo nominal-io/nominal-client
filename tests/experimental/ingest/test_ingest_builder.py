@@ -9,13 +9,17 @@ from datetime import UTC, datetime
 from typing import Any, Callable, Iterator
 from unittest.mock import MagicMock, patch
 
+import grpc
 import pytest
 
 from nominal import ts
+from nominal.core import IngestionJobStatus, NominalClient
 from nominal.core.filetype import FileType
-from nominal.exceptions import NominalIngestError, NominalIngestUploadFailed
+from nominal.exceptions import NominalError, NominalIngestError, NominalIngestUploadFailed
 from nominal.experimental.drives import DownloadAvailability, DriveFileRevision, DriveFileState
 from nominal.experimental.ingest._ingest_builder import IngestBuilder, MultipartUploader
+from nominal.protos.ingest.v2 import ingest_service_pb2
+from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2
 
 WriteFile = Callable[[str, int], pathlib.Path]
 
@@ -65,10 +69,21 @@ class FakeUploader:
         self.exit_exc_type = exc_type
 
 
+def _ingest_client() -> NominalClient:
+    """Return a client with service responses for a successful submission and job lookup."""
+    services = MagicMock()
+    rid = "ri.ingest.test.ingest-job.submitted"
+    services.ingest_v2.Ingest.return_value = ingest_service_pb2.IngestResponse(ingest_job_rid=rid)
+    services.ingest_jobs.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(
+        ingest_job=ingest_jobs_pb2.IngestJob(rid=rid)
+    )
+    return NominalClient(_clients=services)
+
+
 @pytest.fixture
-def one_file_builder(write_file: WriteFile) -> tuple[MagicMock, IngestBuilder]:
-    """A builder holding one registered CSV, on a MagicMock client."""
-    client = MagicMock()
+def one_file_builder(write_file: WriteFile) -> tuple[NominalClient, IngestBuilder]:
+    """A builder holding one registered CSV."""
+    client = _ingest_client()
     builder = IngestBuilder(client, "ri.catalog.test.dataset").add_tabular_data(
         write_file("a.csv", 1), timestamp_column="ts", timestamp_type="epoch_seconds"
     )
@@ -82,7 +97,7 @@ class TestSubmit:
         This is the invariant the whole builder exists to uphold: uploads and items can never
         desync, because every item is constructed directly from its own files' locations.
         """
-        client = MagicMock()
+        client = _ingest_client()
         builder = IngestBuilder(client, "ri.catalog.test.dataset")
         builder.add_tabular_data(write_file("a.csv", 1), timestamp_column="ts", timestamp_type="epoch_seconds")
         builder.add_tabular_data(write_file("b.csv", 1), timestamp_column="ts", timestamp_type="epoch_seconds")
@@ -101,7 +116,7 @@ class TestSubmit:
     def test_the_same_path_registered_twice_uploads_twice(self, write_file: WriteFile) -> None:
         """Two registrations of one path are independent uploads and independent items."""
         path = write_file("a.csv", 1)
-        client = MagicMock()
+        client = _ingest_client()
         builder = IngestBuilder(client, "ri.catalog.test.dataset")
         builder.add_tabular_data(path, timestamp_column="ts", timestamp_type="epoch_seconds")
         builder.add_tabular_data(path, timestamp_column="ts", timestamp_type="epoch_seconds")
@@ -117,7 +132,7 @@ class TestSubmit:
     def test_video_with_start_sends_a_starting_timestamp(self, write_file: WriteFile) -> None:
         """A start-timestamped video item carries its source, channel, and first-frame instant."""
         start = datetime(2026, 7, 26, 6, 0, tzinfo=UTC)
-        client = MagicMock()
+        client = _ingest_client()
         builder = IngestBuilder(client, "ri.catalog.test.dataset")
         builder.add_video(write_file("cam.mp4", 1), channel="camera.front", start=start)
 
@@ -135,7 +150,7 @@ class TestSubmit:
     def test_video_frame_timestamps_upload_as_a_manifest_alongside(self, write_file: WriteFile) -> None:
         """Per-frame timestamps ride along as a generated JSON manifest linked to the video item."""
         fake = FakeUploader({"cam.mp4": "s3://bucket/cam"})
-        client = MagicMock()
+        client = _ingest_client()
         builder = IngestBuilder(client, "ri.catalog.test.dataset")
         builder.add_video(write_file("cam.mp4", 1), channel="camera.front", frame_timestamps=[1, 2, 3])
 
@@ -151,7 +166,7 @@ class TestSubmit:
 
     def test_a_failed_submit_names_every_settled_failure_per_file(self, write_file: WriteFile) -> None:
         """The atomic failure is a group whose members name each failed file and chain its cause."""
-        client = MagicMock()
+        client = _ingest_client()
         builder = IngestBuilder(client, "ri.catalog.test.dataset")
         for name in ("a.csv", "b.csv", "c.csv"):
             builder.add_tabular_data(write_file(name, 1), timestamp_column="ts", timestamp_type="epoch_seconds")
@@ -182,7 +197,7 @@ class TestSubmit:
     @pytest.mark.parametrize("csv_name", ["a.csv", "a.csv.gz"])
     def test_tabular_dispatches_on_extension(self, write_file: WriteFile, csv_name: str) -> None:
         """One method handles both tabular formats: the extension picks the wire options."""
-        client = MagicMock()
+        client = _ingest_client()
         builder = IngestBuilder(client, "ri.catalog.test.dataset")
         builder.add_tabular_data(write_file(csv_name, 1), timestamp_column="ts", timestamp_type="epoch_seconds")
         builder.add_tabular_data(write_file("b.parquet", 1), timestamp_column="ts", timestamp_type="epoch_seconds")
@@ -223,7 +238,7 @@ class TestSubmit:
             builder.add_video(write_file("readings.csv", 1), channel="camera.front", start=0)
 
     def test_a_second_submit_raises_instead_of_reingesting(
-        self, one_file_builder: tuple[MagicMock, IngestBuilder]
+        self, one_file_builder: tuple[NominalClient, IngestBuilder]
     ) -> None:
         """Builders are single-use: re-submitting would re-upload and double-ingest every item."""
         client, builder = one_file_builder
@@ -237,7 +252,9 @@ class TestSubmit:
 
         client._clients.ingest_v2.Ingest.assert_called_once()
 
-    def test_a_failed_submit_also_consumes_the_builder(self, one_file_builder: tuple[MagicMock, IngestBuilder]) -> None:
+    def test_a_failed_submit_also_consumes_the_builder(
+        self, one_file_builder: tuple[NominalClient, IngestBuilder]
+    ) -> None:
         """Even a failed trigger may have committed server-side, so no retry path exists."""
         client, builder = one_file_builder
 
@@ -267,7 +284,7 @@ class TestSubmit:
         self, write_file: WriteFile, kwargs: dict[str, Any], expected: ts.TypedTimestampType
     ) -> None:
         """An avro item always carries timestamp metadata, defaulting to the canonical schema's reading."""
-        client = MagicMock()
+        client = _ingest_client()
         builder = IngestBuilder(client, "ri.catalog.test.dataset")
         builder.add_avro_stream(write_file("records.avro", 1), **kwargs)
 
@@ -293,7 +310,7 @@ class TestSubmit:
         self, write_file: WriteFile, timestamp_type: ts._AnyNumericTimestampType
     ) -> None:
         """Log timestamps are read as numbers, so every numeric type -- including relative -- works."""
-        client = MagicMock()
+        client = _ingest_client()
         builder = IngestBuilder(client, "ri.catalog.test.dataset")
         builder.add_journal_json(write_file("logs.jsonl", 1), timestamp_column="ts", timestamp_type=timestamp_type)
 
@@ -329,7 +346,7 @@ class TestSubmitAllowPartial:
         self, write_file: WriteFile, caplog: pytest.LogCaptureFixture
     ) -> None:
         """With allow_partial, a failed file drops its item — logged — and the survivors ingest."""
-        client = MagicMock()
+        client = _ingest_client()
         builder = IngestBuilder(client, "ri.catalog.test.dataset")
         builder.add_tabular_data(write_file("good.csv", 1), timestamp_column="ts", timestamp_type="epoch_seconds")
         builder.add_tabular_data(write_file("bad.csv", 1), timestamp_column="ts", timestamp_type="epoch_seconds")
@@ -345,7 +362,7 @@ class TestSubmitAllowPartial:
 
     def test_a_multi_file_item_is_pruned_whole(self, write_file: WriteFile, caplog: pytest.LogCaptureFixture) -> None:
         """An item with one failed file must not ingest half-armed: every sibling drops with it."""
-        client = MagicMock()
+        client = _ingest_client()
         builder = IngestBuilder(client, "ri.catalog.test.dataset")
         builder.add_containerized(
             extractor="ri.extractor.test",
@@ -365,7 +382,7 @@ class TestSubmitAllowPartial:
 
     def test_all_files_failing_raises_even_with_allow_partial(self, write_file: WriteFile) -> None:
         """There is no partial job to trigger when nothing uploaded — that is still an error."""
-        client = MagicMock()
+        client = _ingest_client()
         builder = IngestBuilder(client, "ri.catalog.test.dataset")
         builder.add_tabular_data(write_file("a.csv", 1), timestamp_column="ts", timestamp_type="epoch_seconds")
         fake = FakeUploader({"a.csv": RuntimeError("boom")})
@@ -378,9 +395,9 @@ class TestSubmitAllowPartial:
 
 
 @pytest.fixture
-def empty_builder() -> Iterator[tuple[MagicMock, IngestBuilder]]:
+def empty_builder() -> Iterator[tuple[NominalClient, IngestBuilder]]:
     """Provide an empty builder whose uploads complete without network access."""
-    client = MagicMock()
+    client = _ingest_client()
     with patch.object(MultipartUploader, "create", autospec=True, return_value=FakeUploader({})):
         yield client, IngestBuilder(client, "ri.catalog.test.dataset")
 
@@ -397,7 +414,7 @@ def empty_builder() -> Iterator[tuple[MagicMock, IngestBuilder]]:
     ],
 )
 def test_csv_row_options_are_forwarded(
-    write_file: WriteFile, empty_builder: tuple[MagicMock, IngestBuilder], rows: dict[str, int | None]
+    write_file: WriteFile, empty_builder: tuple[NominalClient, IngestBuilder], rows: dict[str, int | None]
 ) -> None:
     """CSV row selections reach ingestion unchanged, with omitted or None values left unset."""
     client, builder = empty_builder
@@ -412,7 +429,7 @@ def test_csv_row_options_are_forwarded(
 
 @pytest.mark.parametrize("suffix", [".csv", ".parquet"])
 def test_tabular_options_are_copied_at_registration(
-    write_file: WriteFile, empty_builder: tuple[MagicMock, IngestBuilder], suffix: str
+    write_file: WriteFile, empty_builder: tuple[NominalClient, IngestBuilder], suffix: str
 ) -> None:
     """Changing caller-owned mappings after registration does not change the file's ingest options."""
     client, builder = empty_builder
@@ -454,7 +471,7 @@ def test_tabular_options_are_copied_at_registration(
     ],
 )
 def test_parquet_archive_detection(
-    write_file: WriteFile, empty_builder: tuple[MagicMock, IngestBuilder], suffix: str, archive: bool
+    write_file: WriteFile, empty_builder: tuple[NominalClient, IngestBuilder], suffix: str, archive: bool
 ) -> None:
     """Parquet archive extensions request archive ingestion; ordinary Parquet files do not."""
     client, builder = empty_builder
@@ -465,7 +482,7 @@ def test_parquet_archive_detection(
     assert options.parquet.is_archive == archive
 
 
-def test_add_csv_rejects_parquet(empty_builder: tuple[MagicMock, IngestBuilder]) -> None:
+def test_add_csv_rejects_parquet(empty_builder: tuple[NominalClient, IngestBuilder]) -> None:
     """Registering a Parquet file as CSV fails before uploading it."""
     _, builder = empty_builder
     with pytest.raises(ValueError, match="CSV") as exc:
@@ -473,7 +490,7 @@ def test_add_csv_rejects_parquet(empty_builder: tuple[MagicMock, IngestBuilder])
     assert ".csv.gz" in str(exc.value)
 
 
-def test_add_parquet_rejects_csv(empty_builder: tuple[MagicMock, IngestBuilder]) -> None:
+def test_add_parquet_rejects_csv(empty_builder: tuple[NominalClient, IngestBuilder]) -> None:
     """Registering a CSV file as Parquet fails before uploading it."""
     _, builder = empty_builder
     with pytest.raises(ValueError, match="Parquet") as exc:
@@ -498,11 +515,64 @@ def drive_revision() -> DriveFileRevision:
     )
 
 
+def test_submit_returns_job_before_reading_truncated_origins(
+    drive_revision: DriveFileRevision, mock_clients, fake_rpc_error
+) -> None:
+    """An origin-list outage does not hide an accepted job, and a failed property read is retryable."""
+    rid = "ri.ingest.test.ingest-job.submitted"
+    mock_clients.ingest_v2.Ingest.return_value = ingest_service_pb2.IngestResponse(ingest_job_rid=rid)
+    service = mock_clients.ingest_jobs
+    service.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(
+        ingest_job=ingest_jobs_pb2.IngestJob(
+            rid=rid,
+            status=ingest_jobs_pb2.INGEST_JOB_STATUS_QUEUED,
+            origins=ingest_jobs_pb2.IngestJobOrigins(paths=["first"], truncated=True),
+        )
+    )
+    service.ListIngestJobOrigins.side_effect = [
+        fake_rpc_error(grpc.StatusCode.UNAVAILABLE),
+        ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["first"], next_page_token="next"),
+        ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["last"]),
+    ]
+    builder = IngestBuilder(NominalClient(_clients=mock_clients), "dataset")
+
+    job = builder.add_csv(drive_revision, "time", "epoch_seconds").submit()
+
+    assert job.rid == rid
+    assert job.status is IngestionJobStatus.QUEUED
+    service.ListIngestJobOrigins.assert_not_called()
+    with pytest.raises(NominalError):
+        _ = job.origin_files
+    paths = job.origin_files
+    assert paths == ("first", "last")
+    assert job.origin_files is paths
+    assert service.ListIngestJobOrigins.call_count == 3
+    mock_clients.ingest_v2.Ingest.assert_called_once()
+
+
+def test_submit_reports_accepted_rid_when_job_lookup_fails(
+    drive_revision: DriveFileRevision, mock_clients, fake_rpc_error
+) -> None:
+    """A metadata outage after submission leaves the caller a RID to look up."""
+    rid = "ri.ingest.test.ingest-job.accepted"
+    mock_clients.ingest_v2.Ingest.return_value = ingest_service_pb2.IngestResponse(ingest_job_rid=rid)
+    mock_clients.ingest_jobs.GetIngestJob.side_effect = fake_rpc_error(grpc.StatusCode.UNAVAILABLE)
+    builder = IngestBuilder(NominalClient(_clients=mock_clients), "dataset").add_csv(
+        drive_revision, "time", "epoch_seconds"
+    )
+
+    with pytest.raises(NominalError) as caught:
+        builder.submit()
+
+    assert any(rid in note for note in caught.value.__notes__)
+    mock_clients.ingest_v2.Ingest.assert_called_once()
+
+
 @pytest.mark.parametrize("state", [DriveFileState.ACTIVE, DriveFileState.UNKNOWN])
 def test_drive_revision_bypasses_upload(drive_revision: DriveFileRevision, state: DriveFileState) -> None:
     """Active and unknown revisions reach the service by RID without uploading their content."""
     drive_revision = dataclasses.replace(drive_revision, state=state)
-    client = MagicMock()
+    client = _ingest_client()
     builder = IngestBuilder(client, "dataset", tags={"campaign": "test"})
     builder.add_tabular_data(drive_revision, "time", "epoch_seconds", tags={"sensor": "pressure"})
     with patch.object(MultipartUploader, "create", autospec=True) as upload:
@@ -521,7 +591,7 @@ def test_mixed_sources_preserve_upload_failure_policy(
     drive_revision: DriveFileRevision, write_file: WriteFile, allow_partial: bool
 ) -> None:
     """Local upload failures either block the whole job or leave remote-only items eligible."""
-    client = MagicMock()
+    client = _ingest_client()
     builder = IngestBuilder(client, "dataset")
     builder.add_csv(drive_revision, "time", "epoch_seconds")
     local = write_file("failed.csv", 1)
@@ -542,7 +612,7 @@ def test_mixed_sources_preserve_upload_failure_policy(
 
 def test_mixed_containerized_sources(drive_revision: DriveFileRevision, write_file: WriteFile) -> None:
     """Named extractor inputs retain their local or remote source without changing input names."""
-    client = MagicMock()
+    client = _ingest_client()
     local = write_file("local.csv", 1)
     builder = IngestBuilder(client, "dataset").add_containerized(
         "extractor", {"remote": drive_revision, "local": local}
@@ -560,7 +630,7 @@ def test_mixed_containerized_sources(drive_revision: DriveFileRevision, write_fi
 def test_drive_video_uploads_only_generated_manifest(drive_revision: DriveFileRevision) -> None:
     """Remote video content can be paired with a locally generated timestamp manifest."""
     revision = dataclasses.replace(drive_revision, path="camera.mp4")
-    client = MagicMock()
+    client = _ingest_client()
     builder = IngestBuilder(client, "dataset").add_video(revision, channel="camera", frame_timestamps=[1, 2, 3])
     fake = FakeUploader({})
     with patch.object(MultipartUploader, "create", autospec=True, return_value=fake):
@@ -575,7 +645,7 @@ def test_drive_video_uploads_only_generated_manifest(drive_revision: DriveFileRe
 
 def test_removal_revision_rejected_before_submission(drive_revision: DriveFileRevision) -> None:
     """A removal revision has no content to ingest and fails during registration."""
-    client = MagicMock()
+    client = _ingest_client()
     builder = IngestBuilder(client, "dataset")
     with pytest.raises(ValueError, match="removal revision"):
         builder.add_csv(dataclasses.replace(drive_revision, state=DriveFileState.REMOVED), "time", "epoch_seconds")
@@ -584,7 +654,7 @@ def test_removal_revision_rejected_before_submission(drive_revision: DriveFileRe
 
 def test_drive_sources_across_ingest_formats(drive_revision: DriveFileRevision) -> None:
     """Each supported non-CSV format serializes a revision without creating local uploads."""
-    client = MagicMock()
+    client = _ingest_client()
     builder = IngestBuilder(client, "dataset")
     builder.add_parquet(dataclasses.replace(drive_revision, path="data.parquet"), "time", "epoch_seconds")
     builder.add_avro_stream(dataclasses.replace(drive_revision, path="data.avro"))

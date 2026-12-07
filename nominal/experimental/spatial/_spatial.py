@@ -377,7 +377,7 @@ class Spatial(HasRid, RefreshableGrpcMixin[spatial_pb2.Spatial]):
             self.rid,
             response.ingest_job_rid,
         )
-        return IngestionJob._get(self._clients, response.ingest_job_rid)
+        return IngestionJob._from_submission(self._clients, response.ingest_job_rid)
 
     def _record_ingest_metadata(self, source_handle: str, time_metadata: _PointCloudTimeMetadata | None) -> None:
         """Record provenance, and the measured time range when there is one.

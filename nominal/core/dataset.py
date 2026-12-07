@@ -1312,7 +1312,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         # handle (not a single dataset file). Return the job; callers pull outputs via `IngestionJob`.
         if resp.ingest_job_rid is None:
             raise NominalIngestError("Containerized ingest did not return an ingest job to track.")
-        return IngestionJob._get(self._clients, resp.ingest_job_rid)
+        return IngestionJob._from_submission(self._clients, resp.ingest_job_rid)
 
     def archive(self) -> None:
         """Archive this dataset.

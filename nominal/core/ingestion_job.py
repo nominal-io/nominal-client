@@ -19,7 +19,7 @@ from nominal.core.dataset_file import (
     _poll_files_once,
     _sleep_until_next_poll,
 )
-from nominal.exceptions import NominalIngestFailed, NominalIngestTimeout
+from nominal.exceptions import NominalError, NominalIngestFailed, NominalIngestTimeout
 from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2, ingest_jobs_pb2_grpc
 from nominal.ts import IntegralNanosecondsUTC
 
@@ -112,8 +112,9 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
     def origin_files(self) -> Sequence[str]:
         """Return the job's origin paths in recorded order, including duplicates.
 
-        On a search result, the first successful read caches the paths until you call
-        `refresh()`. A failed read raises `NominalError`. Read the property again to retry.
+        Search results and newly submitted jobs with a truncated path list fetch the full
+        list on first read. A successful read caches the paths until you call `refresh()`.
+        A failed read raises `NominalError`. Read the property again to retry.
         """
         paths = self._origin_files
         if isinstance(paths, LazyField):
@@ -145,6 +146,16 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
     def _get(cls, clients: _Clients, rid: str) -> Self:
         """Fetch a job with its complete origin list."""
         return cls._from_proto(clients, _get_ingest_job(clients, rid))
+
+    @classmethod
+    def _from_submission(cls, clients: _Clients, rid: str) -> Self:
+        """Return the accepted job's metadata, deferring any additional origin pages."""
+        try:
+            job = _get_ingest_job(clients, rid, load_all_origins=False)
+        except NominalError as exc:
+            exc.add_note(f"Ingest job {rid} was submitted. Retrieve it with get_ingestion_job({rid!r}).")
+            raise
+        return cls._from_proto(clients, job, origins_loaded=not job.origins.truncated)
 
     def _get_latest_api(self) -> ingest_jobs_pb2.IngestJob:
         return _get_ingest_job(self._clients, self.rid)
