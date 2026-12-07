@@ -26,13 +26,13 @@ from typing import BinaryIO, Literal
 import grpc
 import requests
 from google.protobuf.timestamp_pb2 import Timestamp
+from nominal_api import scout_catalog
 from urllib3.exceptions import HTTPError
 
 from nominal.core._utils.grpc_tools import _RETRYABLE_STATUS, translate_grpc_errors
 from nominal.core.bounds import Bounds
 from nominal.core.channel import Channel
 from nominal.core.client import NominalClient
-from nominal.core.dataset import _get_datasets
 from nominal.protos.compute.v1 import expressions_pb2
 from nominal.protos.dataexports.v1 import data_exports_pb2 as data
 from nominal.protos.exportjobs.v1 import export_jobs_pb2 as jobs
@@ -125,9 +125,13 @@ def raw_sources(
     by_dataset: dict[str, list[Channel]] = collections.defaultdict(list)
     for ch in channels:
         by_dataset[ch.data_source].append(ch)
+    if not by_dataset:
+        return {}
     sources = {}
     clients = client._clients
-    for ds in _get_datasets(clients.auth_header, clients.catalog, by_dataset):
+    # The enriched catalog records external connections, which the gRPC dataset message omits.
+    request = scout_catalog.GetDatasetsRequest(dataset_rids=list(by_dataset))
+    for ds in clients.catalog.get_enriched_datasets(clients.auth_header, request):
         if (
             ds.derived_definition is not None
             or ds.external_connection_metadata is not None
