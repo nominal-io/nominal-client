@@ -4,7 +4,7 @@ import datetime
 import logging
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, AbstractSet, Collection, Iterable, Protocol, Self, Sequence
+from typing import AbstractSet, Collection, Iterable, Protocol, Self, Sequence
 
 from nominal._utils.dataclass_tools import LazyField
 from nominal.core._utils.api_tools import HasRid, RefreshableGrpcMixin
@@ -88,22 +88,6 @@ class IngestType(Enum):
             return cls.UNKNOWN
 
 
-class _OriginFiles:
-    """Expose the supplied paths or resolve a search snapshot's cache on first access."""
-
-    def __get__(self, job: IngestionJob | None, owner: type[IngestionJob]) -> Sequence[str]:
-        if job is None:
-            # A descriptor that raises on class access is a required dataclass field.
-            raise AttributeError("origin_files")
-        paths: Sequence[str] | LazyField[tuple[str, ...]] = vars(job)["origin_files"]
-        if isinstance(paths, LazyField):
-            return paths.get_or_init(lambda: _list_origin_files(job._clients, job.rid))
-        return paths
-
-    def __set__(self, job: IngestionJob, paths: Sequence[str]) -> None:
-        vars(job)["origin_files"] = paths
-
-
 @dataclass(frozen=True)
 class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
     """A trackable record of one ingestion request moving through the async pipeline.
@@ -117,10 +101,7 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
     status: IngestionJobStatus
     ingest_type: IngestType
     dataset_rid: str | None
-    origin_files: Sequence[str]
-    if not TYPE_CHECKING:
-        # Keep the public constructor annotation and positional field order.
-        origin_files = _OriginFiles()
+    origin_files: Sequence[str] = field(repr=False)
     produced_file_count: int | None
     created_by_rid: str | None
     created_at: IntegralNanosecondsUTC | None
@@ -354,6 +335,26 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
                 raise self._timeout_error(pending)
 
         self._report_terminal_state(seen_file_ids)
+
+
+class _OriginFiles:
+    """Expose the supplied paths or resolve a search snapshot's cache on first access."""
+
+    def __get__(self, job: IngestionJob | None, owner: type[IngestionJob]) -> Sequence[str]:
+        if job is None:
+            raise AttributeError("origin_files")
+        paths: Sequence[str] | LazyField[tuple[str, ...]] = vars(job)["origin_files"]
+        if isinstance(paths, LazyField):
+            return paths.get_or_init(lambda: _list_origin_files(job._clients, job.rid))
+        return paths
+
+    def __set__(self, job: IngestionJob, paths: Sequence[str]) -> None:
+        vars(job)["origin_files"] = paths
+
+
+# Let the dataclass generate the required constructor parameter and omit it from repr
+# before installing lazy reads on that same public field.
+setattr(IngestionJob, "origin_files", _OriginFiles())
 
 
 def _get_ingest_job(clients: IngestionJob._Clients, rid: str) -> ingest_jobs_pb2.IngestJob:

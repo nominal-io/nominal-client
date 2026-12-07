@@ -236,6 +236,7 @@ def test_search_ingestion_jobs_loads_paths_on_first_read_until_refresh() -> None
     result, _ = NominalClient(_clients=clients).search_ingestion_jobs(workspace=WorkspaceSearchType.ALL, search_text="")
     assert not service.SearchIngestJobs.call_args.args[0].HasField("filter")
     assert result.status is IngestionJobStatus.IN_PROGRESS
+    assert "origin_files" not in repr(result)
     service.ListIngestJobOrigins.assert_not_called()
     paths = result.origin_files
     assert paths == ("first", "first", "last")
