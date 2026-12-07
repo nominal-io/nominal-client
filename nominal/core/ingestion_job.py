@@ -13,13 +13,12 @@ from nominal.core._utils.pagination_tools import paginate_grpc
 from nominal.core.bounds import Bounds
 from nominal.core.dataset_file import (
     DatasetFile,
-    _dataset_file_from_proto,
     _deadline_from,
+    _iter_ingest_job_files,
     _poll_files_once,
     _sleep_until_next_poll,
 )
 from nominal.exceptions import NominalIngestFailed, NominalIngestTimeout
-from nominal.protos.datasets.v1 import dataset_files_pb2
 from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2, ingest_jobs_pb2_grpc
 from nominal.ts import IntegralNanosecondsUTC
 
@@ -159,16 +158,6 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
             self._refresh_from_api(response.ingest_job)
         return self
 
-    def _iter_dataset_files(self) -> Iterable[DatasetFile]:
-        def request(page_token: str | None) -> dataset_files_pb2.ListIngestJobDatasetFilesRequest:
-            return dataset_files_pb2.ListIngestJobDatasetFilesRequest(
-                ingest_job_rid=self.rid, page_token=page_token or ""
-            )
-
-        for page in paginate_grpc(self._clients.dataset_files.ListIngestJobDatasetFiles, request_factory=request):
-            for dataset_file in page.dataset_files:
-                yield _dataset_file_from_proto(self._clients, dataset_file)
-
     def dataset_files(self) -> Sequence[DatasetFile]:
         """Return the dataset files this ingest job has produced so far.
 
@@ -176,7 +165,7 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         and one that produces its files in bulk has none to report until its work is done. To wait for
         the complete set, use `as_files_ingested()`.
         """
-        return list(self._iter_dataset_files())
+        return list(_iter_ingest_job_files(self._clients, self.rid))
 
     def file_bounds(self) -> Bounds | None:
         """Return the time range spanned by the dataset files this ingest job has produced so far.
@@ -188,7 +177,9 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         Returns:
             The combined bounds, or None if no file has bounds yet.
         """
-        file_bounds = [file.bounds for file in self._iter_dataset_files() if file.bounds is not None]
+        file_bounds = [
+            file.bounds for file in _iter_ingest_job_files(self._clients, self.rid) if file.bounds is not None
+        ]
         if not file_bounds:
             return None
         return Bounds(
@@ -214,7 +205,9 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
 
         if job_running and self.produced_file_count == len(seen_file_ids):
             return True, []
-        new_files = {file.id: file for file in self._iter_dataset_files() if file.id not in seen_file_ids}
+        new_files = {
+            file.id: file for file in _iter_ingest_job_files(self._clients, self.rid) if file.id not in seen_file_ids
+        }
         return job_running, list(new_files.values())
 
     def _timeout_error(self, pending: Sequence[DatasetFile]) -> NominalIngestTimeout:

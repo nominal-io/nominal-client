@@ -6,7 +6,7 @@ from typing import Any, Callable, cast
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
-from nominal_api import scout_catalog
+from nominal_api import ingest_api, scout_catalog
 
 from nominal.core._dataset_scope_ingest import _DatasetScopeIngestMixin
 from nominal.core.dataset import Dataset, DatasetBounds
@@ -15,6 +15,7 @@ from nominal.core.retention import KeepForever
 from nominal.core.unit import Unit
 from nominal.core.video_dataset_file import VideoDatasetFile
 from nominal.exceptions import NominalIngestError
+from nominal.protos.datasets.v1 import dataset_files_pb2 as files_pb
 from nominal.protos.datasets.v1 import datasets_pb2
 from nominal.protos.types import types_pb2
 
@@ -119,12 +120,13 @@ def test_write_logs_less_than_batch(mock_dataset: Dataset):
     assert len(req.logs) == 3
 
 
-def _video_response(dataset_file_id, ingest_job_rid="job-1"):
-    response = MagicMock()
-    response.details.dataset.dataset_rid = "ds-1"
-    response.details.dataset.dataset_file_id = dataset_file_id
-    response.ingest_job_rid = ingest_job_rid
-    return response
+def _video_response(dataset_file_id: str | None, ingest_job_rid: str | None = "job-1") -> ingest_api.IngestResponse:
+    return ingest_api.IngestResponse(
+        details=ingest_api.IngestDetails(
+            dataset=ingest_api.IngestDatasetFileDetails(dataset_rid="ds-1", dataset_file_id=dataset_file_id)
+        ),
+        ingest_job_rid=ingest_job_rid,
+    )
 
 
 def test_resolve_ingested_video_file_prefers_direct_dataset_file_id():
@@ -147,28 +149,47 @@ def test_resolve_ingested_video_file_direct_id_non_video_raises():
         Dataset._resolve_ingested_video_file(ds, _video_response("file-1"))
 
 
-def test_resolve_ingested_video_file_falls_back_to_ingest_job_single_video_file():
-    """Without a file id, the single video file produced by the ingest job is returned."""
-    ds = MagicMock()
-    video_file = MagicMock(spec=VideoDatasetFile)
-    job = MagicMock()
-    # A non-video file (bare MagicMock) and the one video file; the handler must filter to the video.
-    job.dataset_files.return_value = [MagicMock(), video_file]
-    with patch("nominal.core.dataset.IngestionJob._get", return_value=job):
-        result = Dataset._resolve_ingested_video_file(ds, _video_response(None))
-    assert result is video_file
+def test_resolve_ingested_video_file_lists_job_outputs_without_fetching_the_job(
+    mock_dataset: Dataset, mock_clients: MagicMock
+) -> None:
+    """A job RID is enough to find the video, including when it appears on a later page."""
+    list_files = mock_clients.dataset_files.ListIngestJobDatasetFiles
+    video = files_pb.DatasetFile(
+        id="video-1", metadata=files_pb.DatasetFileMetadata(video=files_pb.VideoFileMetadata())
+    )
+    list_files.side_effect = [
+        files_pb.ListIngestJobDatasetFilesResponse(
+            dataset_files=[files_pb.DatasetFile(id="tabular")], next_page_token="next"
+        ),
+        files_pb.ListIngestJobDatasetFilesResponse(dataset_files=[video]),
+    ]
+    mock_clients.ingest_jobs.GetIngestJob.side_effect = AssertionError("unexpected job lookup")
+
+    result = mock_dataset._resolve_ingested_video_file(_video_response(None))
+
+    assert isinstance(result, VideoDatasetFile)
+    assert result.id == "video-1"
+    assert [call.args[0] for call in list_files.call_args_list] == [
+        files_pb.ListIngestJobDatasetFilesRequest(ingest_job_rid="job-1"),
+        files_pb.ListIngestJobDatasetFilesRequest(ingest_job_rid="job-1", page_token="next"),
+    ]
 
 
-def test_resolve_ingested_video_file_fallback_zero_or_multiple_raises():
-    """The job fallback requires exactly one produced video file."""
-    ds = MagicMock()
-    job = MagicMock()
-    job.dataset_files.return_value = []
-    with (
-        patch("nominal.core.dataset.IngestionJob._get", return_value=job),
-        pytest.raises(NominalIngestError, match="exactly one video file"),
+@pytest.mark.parametrize("video_count", [0, 2])
+def test_resolve_ingested_video_file_fallback_requires_one_video(
+    mock_dataset: Dataset, mock_clients: MagicMock, video_count: int
+) -> None:
+    """A job producing zero or multiple video files cannot identify a unique video."""
+    mock_clients.dataset_files.ListIngestJobDatasetFiles.return_value = files_pb.ListIngestJobDatasetFilesResponse(
+        dataset_files=[
+            files_pb.DatasetFile(id=str(i), metadata=files_pb.DatasetFileMetadata(video=files_pb.VideoFileMetadata()))
+            for i in range(video_count)
+        ]
+    )
+    with pytest.raises(
+        NominalIngestError, match=f"expected exactly one video file from ingest job 'job-1', found {video_count}"
     ):
-        Dataset._resolve_ingested_video_file(ds, _video_response(None))
+        mock_dataset._resolve_ingested_video_file(_video_response(None))
 
 
 def test_resolve_ingested_video_file_no_id_and_no_job_raises():

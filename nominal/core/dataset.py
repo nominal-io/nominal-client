@@ -39,7 +39,7 @@ from nominal.core._utils.query_tools import create_search_dataset_files_query
 from nominal.core.bounds import Bounds
 from nominal.core.channel import BatchAddChannelsResult, Channel, ChannelDataType, CreateChannelRequest
 from nominal.core.containerized_extractor import ContainerizedExtractor, _get_containerized_extractor
-from nominal.core.dataset_file import DatasetFile, _dataset_file_from_proto, _get_dataset_file
+from nominal.core.dataset_file import DatasetFile, _dataset_file_from_proto, _get_dataset_file, _iter_ingest_job_files
 from nominal.core.filetype import FileType, FileTypes
 from nominal.core.ingestion_job import IngestionJob
 from nominal.core.log import LogPoint, _write_logs
@@ -325,8 +325,8 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         # Fall back to the ingest job and require exactly one produced video file.
         if response.ingest_job_rid is None:
             raise NominalIngestError("video ingest returned neither a dataset-file id nor an ingest job to track")
-        job = IngestionJob._get(self._clients, response.ingest_job_rid)
-        video_files = [f for f in job.dataset_files() if isinstance(f, VideoDatasetFile)]
+        files = _iter_ingest_job_files(self._clients, response.ingest_job_rid)
+        video_files = [file for file in files if isinstance(file, VideoDatasetFile)]
         if len(video_files) != 1:
             raise NominalIngestError(
                 f"expected exactly one video file from ingest job {response.ingest_job_rid!r}, found {len(video_files)}"

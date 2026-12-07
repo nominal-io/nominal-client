@@ -332,6 +332,17 @@ def _get_dataset_file(clients: DatasetFile._Clients, dataset_rid: str, file_id: 
         ).dataset_file
 
 
+def _iter_ingest_job_files(clients: DatasetFile._Clients, job_rid: str) -> Iterable[DatasetFile]:
+    """Yield the visible dataset files produced by a job in service order."""
+
+    def request(page_token: str | None) -> dataset_files_pb2.ListIngestJobDatasetFilesRequest:
+        return dataset_files_pb2.ListIngestJobDatasetFilesRequest(ingest_job_rid=job_rid, page_token=page_token or "")
+
+    for page in paginate_grpc(clients.dataset_files.ListIngestJobDatasetFiles, request_factory=request):
+        for dataset_file in page.dataset_files:
+            yield _dataset_file_from_proto(clients, dataset_file)
+
+
 def _dataset_file_from_proto(clients: DatasetFile._Clients, dataset_file: dataset_files_pb2.DatasetFile) -> DatasetFile:
     """Build the correct DatasetFile subtype for a Catalog row.
 

@@ -198,6 +198,7 @@ def test_search_ingestion_jobs_combines_filters_and_resolves_workspace() -> None
 
 
 def test_search_ingestion_jobs_matches_any_dataset_and_any_creator_across_batches() -> None:
+    """Each RID group matches any listed RID even when both lists exceed one filter arm."""
     clients = MagicMock()
     clients.ingest_jobs.SearchIngestJobs.return_value = ingest_jobs_pb2.SearchIngestJobsResponse()
     rids = [f"rid-{i}" for i in range(1001)]
