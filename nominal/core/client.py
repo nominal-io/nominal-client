@@ -12,7 +12,6 @@ import certifi
 from conjure_python_client import ServiceConfiguration, SslConfiguration
 from nominal_api import (
     ingest_api,
-    scout_catalog,
     scout_checks_api,
     scout_template_api,
     scout_video_api,
@@ -435,17 +434,6 @@ class NominalClient:
         query = create_search_users_query(exact_match=exact_match, search_text=search_text)
         return list(self._iter_search_users(query))
 
-    def _iter_search_datasets(
-        self,
-        query: scout_catalog.SearchDatasetsQuery,
-    ) -> Iterable[Dataset]:
-        for raw_dataset in search_datasets_paginated(
-            self._clients.catalog,
-            self._clients.auth_header,
-            query,
-        ):
-            yield Dataset._from_conjure(self._clients, raw_dataset)
-
     def search_datasets(
         self,
         *,
@@ -463,10 +451,12 @@ class NominalClient:
 
         Args:
             exact_match: Case-insensitive substring of the dataset's name, description, labels, or properties.
+                Up to 1,024 characters.
             search_text: Fuzzy match: tokenized across name, description, labels, and properties, with additional
                 substring and similarity matching on name and description, so results need not contain the given
-                text verbatim.
+                text verbatim. Up to 1,024 characters.
             labels: A sequence of labels that must ALL be present on a dataset to be included.
+                Each label can contain up to 1,024 characters.
             properties: Property equalities that must ALL match. String values match string properties;
                 numeric values match numeric properties, without coercing strings to numbers.
                 Integer values are converted to floats.
@@ -487,6 +477,7 @@ class NominalClient:
 
         Raises:
             TypeError: If a property value is a boolean or is not a string, integer, or float.
+            NominalError: The request fails.
         """
         query = create_search_datasets_query(
             exact_match=exact_match,
@@ -498,7 +489,9 @@ class NominalClient:
             workspace_rid=self._workspace_rid_for_search(workspace),
             archive_status=archive_status,
         )
-        return list(self._iter_search_datasets(query))
+        return [
+            Dataset._from_proto(self._clients, row) for row in search_datasets_paginated(self._clients.datasets, query)
+        ]
 
     def search_dataset_files(
         self,
@@ -947,10 +940,10 @@ class NominalClient:
 
         Raises:
             TypeError: If a property value is a boolean or is not a string, integer, or float.
+            NominalError: The request fails.
         """
-        response = _create_dataset(
-            self._clients.auth_header,
-            self._clients.catalog,
+        dataset = _create_dataset(
+            self._clients,
             name,
             description=description,
             labels=labels,
@@ -958,7 +951,6 @@ class NominalClient:
             workspace_rid=self._clients.resolve_default_workspace_rid(),
             marking_rids=_marking_rids(markings),
         )
-        dataset = Dataset._from_conjure(self._clients, response)
 
         if prefix_tree_delimiter:
             dataset.set_channel_prefix_tree(prefix_tree_delimiter)
@@ -1037,17 +1029,22 @@ class NominalClient:
         raise ValueError(f"Could not determine datasource type from RID: {rid}")
 
     def get_dataset(self, rid: str) -> Dataset:
-        """Retrieve a dataset by its RID."""
-        response = _get_dataset(self._clients.auth_header, self._clients.catalog, rid)
-        return Dataset._from_conjure(self._clients, response)
+        """Retrieve a dataset by its RID.
 
-    def _iter_get_datasets(self, rids: Iterable[str]) -> Iterable[Dataset]:
-        for ds in _get_datasets(self._clients.auth_header, self._clients.catalog, rids):
-            yield Dataset._from_conjure(self._clients, ds)
+        Raises:
+            ValueError: The dataset does not exist or is not accessible.
+            NominalError: The request fails.
+        """
+        response = _get_dataset(self._clients.datasets, rid)
+        return Dataset._from_proto(self._clients, response)
 
     def get_datasets(self, rids: Iterable[str]) -> Sequence[Dataset]:
-        """Retrieve datasets by their RIDs."""
-        return list(self._iter_get_datasets(rids))
+        """Retrieve datasets by their RIDs, omitting missing or inaccessible datasets.
+
+        Raises:
+            NominalError: The request fails.
+        """
+        return [Dataset._from_proto(self._clients, row) for row in _get_datasets(self._clients.datasets, rids)]
 
     def get_checklist(self, rid: str) -> Checklist:
         response = self._clients.checklist.get(self._clients.auth_header, rid)
