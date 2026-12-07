@@ -5,6 +5,7 @@ import gzip
 import io
 import json
 import threading
+from bisect import bisect_left, bisect_right
 from concurrent.futures import Future
 from contextlib import contextmanager
 from unittest.mock import MagicMock
@@ -141,6 +142,75 @@ def test_request_budget_uses_total_only_for_known_single_series(
         channels, Bounds(0, 60 * 10**9), batch_duration=datetime.timedelta(minutes=1)
     )
     assert len(list(next(plan))) == expected_jobs
+
+
+@pytest.mark.parametrize("seconds", [6000, 12 * 86400])
+def test_sparse_bursts_split_by_sample_count(
+    mock_client,
+    mock_clients,
+    make_channel,
+    make_numeric_response,
+    make_compute_result,
+    make_series_count_response,
+    make_enriched_dataset,
+    seconds,
+):
+    """Each channel gets 1,000 samples per job across long gaps and disjoint inclusive bounds."""
+    channels = [make_channel("left"), make_channel("right")]
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
+    mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
+    set_storage_types(mock_client, [(ch.name, "DOUBLE") for ch in channels])
+    clocks = {
+        ch.name: [offset + burst + i * 100_000 for burst in (0, 5998 * 10**9) for i in range(20_000)]
+        for ch, offset in zip(channels, [0, 50_000])
+    }
+
+    def summary(clock, coarse):
+        groups = [clock] if coarse else [clock[:20_000], clock[20_000:]]
+        result = make_numeric_response([len(group) for group in groups])
+        for bucket, group in zip(result.numeric_buckets.buckets, groups):
+            bucket.statistics.first.timestamp.seconds, bucket.statistics.first.timestamp.nanos = divmod(group[0], 10**9)
+            bucket.statistics.last.timestamp.seconds, bucket.statistics.last.timestamp.nanos = divmod(group[-1], 10**9)
+        return make_compute_result(success=result)
+
+    compute = mock_client._clients.compute.BatchComputeWithUnits
+    coarse = seconds == 12 * 86400
+    compute.side_effect = [
+        MagicMock(results=[summary(clock, coarse) for clock in clocks.values()]),
+        MagicMock(results=[summary(clock, False) for clock in clocks.values()]),
+    ]
+    end = seconds * 10**9 - 1
+    plan = PolarsExportHandler(mock_client, points_per_request=1000)._compute_export_jobs(
+        channels, Bounds(0, end), batch_duration=datetime.timedelta(seconds=seconds)
+    )
+    (jobs,) = map(list, plan)
+    if coarse:
+        # Both channels are refined together, each over its own observed endpoints.
+        assert compute.call_count == 2
+        assert [(i.start.nanos, i.end.nanos) for i in compute.call_args.args[0].inputs] == [
+            (clock[0] % 10**9, clock[-1] % 10**9) for clock in clocks.values()
+        ]
+    else:
+        assert compute.call_count == 1
+    for ch in channels:
+        bounds = [job.bounds for job in jobs if ch in job.channels]
+        clock = clocks[ch.name]
+        assert len(bounds) == 40
+        assert bounds[0].start == 0 and bounds[-1].end == end
+        assert all(a.end + 1 == b.start for a, b in zip(bounds, bounds[1:]))
+        assert [bisect_right(clock, b.end) - bisect_left(clock, b.start) for b in bounds] == [1000] * 40
+
+
+def test_burst_slices_clip_to_window_and_keep_equal_timestamps_together(make_numeric_response):
+    """Repeated timestamps stay in one job and a partially overlapping bucket splits inside the output window."""
+    summary = make_numeric_response([5, 11])
+    for bucket, (first, last) in zip(summary.numeric_buckets.buckets, [(10, 10), (100, 200)]):
+        bucket.statistics.first.timestamp.nanos = first
+        bucket.statistics.last.timestamp.nanos = last
+    size = _estimate_response(summary, 300, 100, budget=2)
+    assert list(size.request_slices(Bounds(0, 99), 2)) == [Bounds(0, 99)]
+    assert list(size.request_slices(Bounds(116, 159), 2)) == [Bounds(116, 139), Bounds(140, 159)]
+    assert list(size.request_slices(Bounds(201, 300), 2)) == [Bounds(201, 300)]
 
 
 def test_auto_sizing_keeps_channels_with_failed_rates(

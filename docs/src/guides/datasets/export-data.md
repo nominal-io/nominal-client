@@ -87,7 +87,7 @@ Nothing is requested until you read the first DataFrame. If you stop iterating e
 
 Set `points_per_dataframe` to change the sample target. Setting it also switches the first kind of export to rate-based sizing.
 
-Set `points_per_request` to give each job its own sample budget. The handler then estimates how many samples each channel contributes, packs channels into jobs within the budget, and splits a channel that exceeds the budget on its own into shorter jobs. This applies with or without `batch_duration`, and raises `RuntimeError` before any job starts if a channel can't be sized. Without a budget, rate-based sizing raises only when no channel can be sized. A short burst within a sampled interval can still exceed the budget.
+Set `points_per_request` to give each job its own sample budget. The handler then estimates how many samples each channel contributes, packs channels into jobs within the budget, and splits a channel that exceeds the budget on its own into shorter jobs. This applies with or without `batch_duration`, and raises `RuntimeError` before any job starts if a channel can't be sized. Without a budget, rate-based sizing raises only when no channel can be sized. For a raw channel that matches one series, the handler uses observed sample counts and timestamps to place job boundaries inside bursts. The budget is approximate. Uneven sampling within a summary bucket or many samples at the same timestamp can put a job over budget.
 
 Joined exports work on two adjacent windows at once. With `join_batches=False`, spare workers start later windows when a window has only a few jobs. Use `num_workers` to tune concurrency for your deployment and available memory.
 

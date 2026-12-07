@@ -55,6 +55,7 @@ from nominal.thirdparty.polars._point_counts import (
     SAMPLE_BATCH_SIZE,
     PointEstimate,
     estimate_export_sizes,
+    request_distributions,
     sample_sizes,
 )
 from nominal.ts import (
@@ -369,6 +370,15 @@ class PolarsExportHandler:
                     ambiguous_channels=frozenset(ch.name for ch in group if _key(ch) in multi_series),
                 )
                 templates.append((template, slice_ns))
+        budget = self._points_per_request
+        distributions = {}
+        if sizes and budget is not None:
+            oversized = [
+                job.channels[0]
+                for job, step in templates
+                if step is not None and _key(job.channels[0]) in single_series
+            ]
+            distributions = request_distributions(self._client, oversized, sizes, tags, time_range, budget)
         logger.debug(
             "Export plan: %d channels, window %.3fs, %d channel groups, %d workers, planning %.3fs",
             len(channels),
@@ -380,7 +390,12 @@ class PolarsExportHandler:
 
         def jobs_for_window(window: Bounds) -> Iterator[_ExportJob]:
             for template, slice_ns in templates:
-                slices = _windows(window, slice_ns) if slice_ns is not None else (window,)
+                distribution = distributions.get(_key(template.channels[0]))
+                slices: Iterable[Bounds]
+                if distribution is not None and budget is not None:
+                    slices = distribution.request_slices(window, budget)
+                else:
+                    slices = _windows(window, slice_ns) if slice_ns is not None else (window,)
                 for bounds in slices:
                     yield from dataclasses.replace(template, bounds=bounds).fit_query_limit()
 
@@ -432,7 +447,7 @@ class PolarsExportHandler:
             bounds,
             tags,
             self._num_workers,
-            require_all=self._points_per_request is not None,
+            point_budget=self._points_per_request,
         )
         if fixed_ns is not None:
             return fixed_ns, sizes
@@ -458,7 +473,7 @@ class PolarsExportHandler:
             return False
         if any(source not in ("points_int", "points_double") for source in sources.values()):
             return False
-        samples = sample_sizes(self._client, channels, bounds, tags, bucket_count=1)
+        samples = sample_sizes(self._client, [(ch, bounds) for ch in channels], tags, bucket_count=1)
         totals = [size.total for size in samples.values() if size.total is not None]
         return len(totals) == len(channels) and sum(totals) <= _SMALL_NUMERIC_EXPORT_POINTS
 
