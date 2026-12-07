@@ -61,8 +61,10 @@ class RefreshableMixin(Generic[T], abc.ABC):
     def _refresh_to_self(self, api_obj: T) -> Self:
         """Build a fresh instance from a server object; bound to the transport constructor by subclasses."""
 
-    def _refresh_from_api(self, api_obj: T) -> Self:
-        update_dataclass(self, self._refresh_to_self(api_obj), fields=self.__dataclass_fields__)
+    def _refresh_from_api(self, api_obj: T, *, fields: Iterable[str] | None = None) -> Self:
+        update_dataclass(
+            self, self._refresh_to_self(api_obj), fields=self.__dataclass_fields__ if fields is None else fields
+        )
         return self
 
     def refresh(self) -> Self:

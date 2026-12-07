@@ -213,7 +213,8 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         the same file twice within that one pass.
         """
         if self.status in _RUNNING_JOB_STATUSES:
-            self.refresh()
+            job = _get_ingest_job(self._clients, self.rid, load_all_origins=False)
+            self._refresh_from_api(job, fields=self.__dataclass_fields__.keys() - {"_origin_files"})
         job_running = self.status in _RUNNING_JOB_STATUSES
 
         if job_running and self.produced_file_count == len(seen_file_ids):
@@ -276,7 +277,8 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         ingestion. The file list is re-read on each poll while the job is still running, so files that
         do not exist yet when this is called are still picked up — a containerized extractor registers
         its outputs only once its container has exited. `list(job.as_files_ingested())` blocks until
-        the job is terminal and every file it produced has finished ingesting.
+        the job is terminal and every file it produced has finished ingesting. Polling updates the
+        job's status and file count. To update its origin paths, call `refresh()`.
 
         Yielded files may have failed: a job can complete with some of its files FAILED, so check
         `ingest_status` on each yielded file if that matters. A job that was cancelled yields whatever
@@ -337,11 +339,14 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         self._report_terminal_state(seen_file_ids)
 
 
-def _get_ingest_job(clients: IngestionJob._Clients, rid: str) -> ingest_jobs_pb2.IngestJob:
-    """Fetch a job and restore complete origins when the gRPC response is truncated."""
+def _get_ingest_job(
+    clients: IngestionJob._Clients, rid: str, *, load_all_origins: bool = True
+) -> ingest_jobs_pb2.IngestJob:
+    """Fetch a job, completing truncated origin paths for explicit lookups and refreshes."""
     with translate_grpc_errors():
         response = clients.ingest_jobs.GetIngestJob(ingest_jobs_pb2.GetIngestJobRequest(ingest_job_rid=rid))
-    _populate_complete_origins(clients, response.ingest_job)
+    if load_all_origins:
+        _populate_complete_origins(clients, response.ingest_job)
     return response.ingest_job
 
 

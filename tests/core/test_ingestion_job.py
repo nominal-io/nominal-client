@@ -415,6 +415,37 @@ def test_proto_conversion_preserves_optional_fields_and_nanoseconds(mock_clients
     assert job.ingest_type is IngestType.UNKNOWN
 
 
+def test_file_polling_skips_origin_pages_until_explicit_refresh(mock_clients: MagicMock, fake_rpc_error) -> None:
+    """Waiting for outputs updates the job while its origin-list endpoint is unavailable."""
+    service = mock_clients.ingest_jobs
+    raw = _job_proto()
+    raw.origins.paths.append("original")
+    service.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(ingest_job=raw)
+    job = NominalClient(_clients=mock_clients).get_ingestion_job(raw.rid)
+
+    raw.origins.CopyFrom(ingest_jobs_pb2.IngestJobOrigins(paths=["first"], truncated=True))
+    running = ingest_jobs_pb2.GetIngestJobResponse(ingest_job=raw)
+    raw.status = ingest_jobs_pb2.INGEST_JOB_STATUS_COMPLETED
+    completed = ingest_jobs_pb2.GetIngestJobResponse(ingest_job=raw)
+    service.GetIngestJob.side_effect = _responses(running, completed)
+    service.ListIngestJobOrigins.side_effect = fake_rpc_error(grpc.StatusCode.UNAVAILABLE)
+    _serve_listing(mock_clients, _page(_file_bean("output", SUCCESS)))
+    _serve_refreshes(mock_clients, {"output": SUCCESS})
+
+    assert _ids(list(job.as_files_ingested(poll_interval=FAST))) == ["output"]
+    assert job.status is IngestionJobStatus.COMPLETED
+    assert job.origin_files == ("original",)
+    service.ListIngestJobOrigins.assert_not_called()
+
+    service.ListIngestJobOrigins.side_effect = [
+        ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["first"], next_page_token="next"),
+        ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["last"]),
+    ]
+    assert job.refresh() is job
+    assert service.ListIngestJobOrigins.call_count == 2
+    assert job.origin_files == ("first", "last")
+
+
 def test_zero_produced_count_skips_running_job_listing(mock_clients) -> None:
     """An authoritative zero count avoids listing while the job is still running."""
     job = IngestionJob._from_proto(mock_clients, _job_proto(produced_file_count=0))
