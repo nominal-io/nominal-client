@@ -24,7 +24,7 @@ from nominal.core.dataset import Dataset
 from nominal.core.video import Video
 from nominal.ts import _SecondsNanos
 
-pytest.importorskip("nominal_video", exc_type=ImportError)
+pytest.importorskip("nominal.video", exc_type=ImportError)
 
 from nominal.experimental.video import Src, VideoStream  # noqa: E402
 

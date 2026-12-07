@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 try:
-    from nominal_video import (  # noqa: F401
+    from nominal.video import (
         Codec,
         Crop,
         FlipMode,
@@ -11,10 +11,8 @@ try:
         Stream,
         StreamOptions,
     )
-
-    from nominal.experimental.video._video_stream import VideoStream  # noqa: F401
 except ImportError as e:
-    if isinstance(e, ModuleNotFoundError) and e.name == "nominal_video":
+    if isinstance(e, ModuleNotFoundError) and e.name == "nominal.video":
         raise ImportError(
             "nominal[video] is required for live video streaming. Install it with: pip install 'nominal[video]'"
         ) from e
@@ -23,6 +21,8 @@ except ImportError as e:
         "This can be caused by missing GStreamer 1.20+, incompatible Rust bindings for your architecture, "
         "or other platform issues. See https://gstreamer.freedesktop.org/download/ for GStreamer installation."
     ) from e
+
+from nominal.experimental.video._video_stream import VideoStream
 
 __all__ = [
     "Codec",
