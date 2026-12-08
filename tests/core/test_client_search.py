@@ -4,7 +4,7 @@ import grpc
 import pytest
 from nominal_api import scout_checks_api, scout_versioning_api
 
-from nominal.core import Asset, AssetType, Priority
+from nominal.core import Asset, AssetType, Dataset, Priority
 from nominal.core._utils.query_tools import (
     ArchiveStatusFilter,
     create_search_users_query,
@@ -15,6 +15,7 @@ from nominal.core.user import User
 from nominal.exceptions import NominalError
 from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.authentication.users.v1 import users_pb2
+from nominal.protos.datasets.v1 import datasets_pb2
 from nominal.protos.event.v2 import event_pb2
 from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2
 from nominal.protos.run.v1 import run_service_pb2
@@ -175,8 +176,8 @@ def test_search_ingestion_jobs_combines_filters_and_resolves_workspace() -> None
 
     assert (
         client.search_ingestion_jobs(
-            datasets=["ds1", "ds2"],
-            created_by=["user"],
+            datasets=[Dataset._from_proto(clients, datasets_pb2.Dataset(rid="ds1")), "ds2", "ds1"],
+            created_by=[User(rid="user", display_name="Pilot", email="pilot@example.com"), "user"],
             statuses=[IngestionJobStatus.FAILED] * 17,
             search_text="flight",
             start_time_after=0,

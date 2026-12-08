@@ -1587,9 +1587,9 @@ class NominalClient:
             NominalInvalidArgumentError: A filter is invalid, including a search string over 1,024 characters.
             NominalError: The search request fails.
         """
-        filter = create_search_ingest_jobs_query(
-            datasets=datasets,
-            created_by=created_by,
+        query = create_search_ingest_jobs_query(
+            dataset_rids=[rid_from_instance_or_string(dataset) for dataset in datasets or ()],
+            creator_rids=[rid_from_instance_or_string(user) for user in created_by or ()],
             statuses=statuses,
             search_text=search_text,
             start_time_after=start_time_after,
@@ -1598,7 +1598,7 @@ class NominalClient:
         )
         return [
             IngestionJob._from_proto(self._clients, job, origins_loaded=False)
-            for job in search_ingest_jobs_paginated(self._clients.ingest_jobs, filter)
+            for job in search_ingest_jobs_paginated(self._clients.ingest_jobs, query)
         ]
 
     def list_streaming_checklists(self, asset: Asset | str | None = None) -> Sequence[str]:

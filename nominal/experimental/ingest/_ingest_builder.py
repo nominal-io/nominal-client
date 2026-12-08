@@ -24,11 +24,12 @@ from typing import Mapping, Self, Sequence, Union, overload
 
 from google.protobuf import timestamp_pb2
 
-from nominal.core import ContainerizedExtractor, Dataset, IngestionJob, NominalClient
+from nominal.core import ContainerizedExtractor, Dataset, NominalClient
 from nominal.core._types import PathLike
 from nominal.core._utils.api_tools import rid_from_instance_or_string
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core.filetype import FileType, FileTypes
+from nominal.core.ingestion_job import IngestionJob, _get_submitted_ingestion_job
 from nominal.core.run import Run
 from nominal.exceptions import NominalIngestError, NominalIngestUploadFailed
 from nominal.experimental.drives import DriveFileRevision, DriveFileState
@@ -991,4 +992,4 @@ class IngestBuilder:
         with translate_grpc_errors():
             response = self._client._clients.ingest_v2.Ingest(request)
 
-        return IngestionJob._from_submission(self._client._clients, response.ingest_job_rid)
+        return _get_submitted_ingestion_job(self._client._clients, response.ingest_job_rid)

@@ -142,16 +142,6 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
             _clients=clients,
         )
 
-    @classmethod
-    def _from_submission(cls, clients: _Clients, rid: str) -> Self:
-        """Return the accepted job's metadata, deferring any additional origin pages."""
-        try:
-            job = _get_ingest_job(clients, rid)
-        except NominalError as exc:
-            exc.add_note(f"Ingest job {rid} was submitted. Retrieve it with get_ingestion_job({rid!r}).")
-            raise
-        return cls._from_proto(clients, job, origins_loaded=not job.origins.truncated)
-
     def _get_latest_api(self) -> ingest_jobs_pb2.IngestJob:
         return _get_ingest_job_with_origins(self._clients, self.rid)
 
@@ -343,6 +333,16 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
                 raise self._timeout_error(pending)
 
         self._report_terminal_state(seen_file_ids)
+
+
+def _get_submitted_ingestion_job(clients: IngestionJob._Clients, rid: str) -> IngestionJob:
+    """Fetch the accepted job's metadata, deferring any additional origin pages."""
+    try:
+        job = _get_ingest_job(clients, rid)
+    except NominalError as exc:
+        exc.add_note(f"Ingest job {rid} was submitted. Retrieve it with get_ingestion_job({rid!r}).")
+        raise
+    return IngestionJob._from_proto(clients, job, origins_loaded=not job.origins.truncated)
 
 
 def _get_ingest_job(clients: IngestionJob._Clients, rid: str) -> ingest_jobs_pb2.IngestJob:

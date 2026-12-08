@@ -41,7 +41,7 @@ from nominal.core.channel import BatchAddChannelsResult, Channel, ChannelDataTyp
 from nominal.core.containerized_extractor import ContainerizedExtractor, _get_containerized_extractor
 from nominal.core.dataset_file import DatasetFile, _dataset_file_from_proto, _get_dataset_file, _iter_ingest_job_files
 from nominal.core.filetype import FileType, FileTypes
-from nominal.core.ingestion_job import IngestionJob
+from nominal.core.ingestion_job import IngestionJob, _get_submitted_ingestion_job
 from nominal.core.log import LogPoint, _write_logs
 from nominal.core.marking import MarkableMixin, Marking
 from nominal.core.retention import (
@@ -1312,7 +1312,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         # handle (not a single dataset file). Return the job; callers pull outputs via `IngestionJob`.
         if resp.ingest_job_rid is None:
             raise NominalIngestError("Containerized ingest did not return an ingest job to track.")
-        return IngestionJob._from_submission(self._clients, resp.ingest_job_rid)
+        return _get_submitted_ingestion_job(self._clients, resp.ingest_job_rid)
 
     def archive(self) -> None:
         """Archive this dataset.

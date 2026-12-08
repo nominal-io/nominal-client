@@ -16,7 +16,6 @@ from nominal_api import (
 from nominal._utils.iterator_tools import batched
 from nominal.core._checklist_types import Priority
 from nominal.core._event_types import EventType, SearchEventOriginType
-from nominal.core._utils.api_tools import rid_from_instance_or_string
 from nominal.core._utils.api_types import NominalProperties
 from nominal.core._utils.properties import check_property_value
 from nominal.protos.asset.v2 import asset_pb2
@@ -33,9 +32,7 @@ from nominal.ts import IntegralNanosecondsUTC, _SecondsNanos
 
 if TYPE_CHECKING:
     from nominal.core.container_image import ContainerImageStatus
-    from nominal.core.dataset import Dataset
     from nominal.core.ingestion_job import IngestionJobStatus
-    from nominal.core.user import User
 
 
 logger = logging.getLogger(__name__)
@@ -319,8 +316,8 @@ def _ingest_job_rid_filter(
 
 def create_search_ingest_jobs_query(
     *,
-    datasets: Sequence[Dataset | str] | None = None,
-    created_by: Sequence[User | str] | None = None,
+    dataset_rids: Sequence[str] = (),
+    creator_rids: Sequence[str] = (),
     statuses: Sequence[IngestionJobStatus] | None = None,
     search_text: str | None = None,
     start_time_after: str | datetime | IntegralNanosecondsUTC | None = None,
@@ -328,19 +325,19 @@ def create_search_ingest_jobs_query(
     workspace_rid: str | None = None,
 ) -> ingest_jobs_pb2.IngestJobFilter | None:
     filters: list[ingest_jobs_pb2.IngestJobFilter] = []
-    if datasets:
+    if dataset_rids:
         filters.append(
             _ingest_job_rid_filter(
-                map(rid_from_instance_or_string, datasets),
+                dataset_rids,
                 lambda rids: ingest_jobs_pb2.IngestJobFilter(
                     dataset_rids=ingest_jobs_pb2.IngestJobDatasetRidsFilter(dataset_rids=rids)
                 ),
             )
         )
-    if created_by:
+    if creator_rids:
         filters.append(
             _ingest_job_rid_filter(
-                map(rid_from_instance_or_string, created_by),
+                creator_rids,
                 lambda rids: ingest_jobs_pb2.IngestJobFilter(
                     created_by=ingest_jobs_pb2.IngestJobCreatorRidsFilter(user_rids=rids)
                 ),
