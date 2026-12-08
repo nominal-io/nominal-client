@@ -98,7 +98,7 @@ from nominal.core.dataset_file import DatasetFile
 from nominal.core.elements import Symbol
 from nominal.core.event import Event, _create_event, _get_event, _get_events, _search_events
 from nominal.core.filetype import FileType, FileTypes
-from nominal.core.ingestion_job import IngestionJob, IngestionJobStatus
+from nominal.core.ingestion_job import IngestionJob, IngestionJobStatus, _get_ingest_job_with_origins
 from nominal.core.integration import (
     Integration,
     OpsgenieRegion,
@@ -1545,7 +1545,7 @@ class NominalClient:
             NominalNotFoundError: The job does not exist or is not accessible.
             NominalError: The request fails.
         """
-        return IngestionJob._get(self._clients, rid)
+        return IngestionJob._from_proto(self._clients, _get_ingest_job_with_origins(self._clients, rid))
 
     def search_ingestion_jobs(
         self,

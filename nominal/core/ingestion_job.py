@@ -143,13 +143,6 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         )
 
     @classmethod
-    def _get(cls, clients: _Clients, rid: str) -> Self:
-        """Fetch a job with its complete origin list."""
-        job = _get_ingest_job(clients, rid)
-        _populate_complete_origins(clients, job)
-        return cls._from_proto(clients, job)
-
-    @classmethod
     def _from_submission(cls, clients: _Clients, rid: str) -> Self:
         """Return the accepted job's metadata, deferring any additional origin pages."""
         try:
@@ -160,9 +153,7 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         return cls._from_proto(clients, job, origins_loaded=not job.origins.truncated)
 
     def _get_latest_api(self) -> ingest_jobs_pb2.IngestJob:
-        job = _get_ingest_job(self._clients, self.rid)
-        _populate_complete_origins(self._clients, job)
-        return job
+        return _get_ingest_job_with_origins(self._clients, self.rid)
 
     def cancel(self) -> Self:
         """Cancel this ingest job and refresh this instance from the response.
@@ -358,6 +349,13 @@ def _get_ingest_job(clients: IngestionJob._Clients, rid: str) -> ingest_jobs_pb2
     """Fetch the job metadata and inline origin paths in one request."""
     with translate_grpc_errors():
         return clients.ingest_jobs.GetIngestJob(ingest_jobs_pb2.GetIngestJobRequest(ingest_job_rid=rid)).ingest_job
+
+
+def _get_ingest_job_with_origins(clients: IngestionJob._Clients, rid: str) -> ingest_jobs_pb2.IngestJob:
+    """Fetch a job and complete its origin list for explicit lookup or refresh."""
+    job = _get_ingest_job(clients, rid)
+    _populate_complete_origins(clients, job)
+    return job
 
 
 def _populate_complete_origins(clients: IngestionJob._Clients, job: ingest_jobs_pb2.IngestJob) -> None:
