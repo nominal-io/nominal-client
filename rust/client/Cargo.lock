@@ -1839,7 +1839,7 @@ dependencies = [
  "futures",
  "http",
  "http-body-util",
- "nominal-api",
+ "nominal-api 0.1571.0",
  "nominal-streaming",
  "rand 0.10.1",
  "regex",
@@ -1864,8 +1864,18 @@ version = "0.1551.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fd9aa5c4945721c874383f1013616ea92d15900b881692ddffaac3fe247f22a"
 dependencies = [
- "nominal-api-conjure",
- "nominal-api-proto",
+ "nominal-api-conjure 0.1551.0",
+ "nominal-api-proto 0.1551.0",
+]
+
+[[package]]
+name = "nominal-api"
+version = "0.1571.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc283ee425ec202dd44fed9808b081c6f54c2af79f6eb7140ba16859db18c91b"
+dependencies = [
+ "nominal-api-conjure 0.1571.0",
+ "nominal-api-proto 0.1571.0",
 ]
 
 [[package]]
@@ -1880,10 +1890,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "nominal-api-conjure"
+version = "0.1571.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89ac7756ab8318aacf948e09052f305e80ead413f9f070321182ddb7eed4b73a"
+dependencies = [
+ "conjure-error",
+ "conjure-http",
+ "conjure-object",
+]
+
+[[package]]
 name = "nominal-api-proto"
 version = "0.1551.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35cb79c79eebabad1e29d66815ed1493598125101de0f5d92e0549ec1ff6a052"
+dependencies = [
+ "prost 0.13.5",
+ "tonic",
+]
+
+[[package]]
+name = "nominal-api-proto"
+version = "0.1571.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65b690901f81e0163238a42c50da429e109941641b7712873250849702038e17"
 dependencies = [
  "prost 0.13.5",
  "tonic",
@@ -1903,7 +1934,7 @@ dependencies = [
  "dirs",
  "inquire",
  "nominal",
- "nominal-api",
+ "nominal-api 0.1571.0",
  "once_cell",
  "prost 0.14.6",
  "prost-reflect",
@@ -1933,7 +1964,7 @@ dependencies = [
  "conjure-runtime-rustls-platform-verifier",
  "crossbeam-channel",
  "futures",
- "nominal-api",
+ "nominal-api 0.1551.0",
  "parking_lot 0.13.0",
  "prost 0.13.5",
  "reqwest 0.13.4",
