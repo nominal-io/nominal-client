@@ -12,6 +12,7 @@ from google.protobuf.timestamp_pb2 import Timestamp
 
 from nominal.core import NominalClient
 from nominal.core.bounds import Bounds
+from nominal.core.client import WorkspaceSearchType
 from nominal.core.dataset_file import DatasetFile, IngestStatus
 from nominal.core.ingestion_job import IngestionJob, IngestionJobStatus, IngestType
 from nominal.exceptions import NominalError, NominalIngestFailed, NominalIngestTimeout, NominalNotFoundError
@@ -444,6 +445,22 @@ def test_file_polling_skips_origin_pages_until_explicit_refresh(mock_clients: Ma
     assert job.refresh() is job
     assert service.ListIngestJobOrigins.call_count == 2
     assert job.origin_files == ("first", "last")
+
+
+def test_waiting_on_a_search_result_preserves_its_unread_origins(mock_clients: MagicMock) -> None:
+    """Waiting updates the job status and leaves the first origin lookup to the caller."""
+    service = mock_clients.ingest_jobs
+    service.SearchIngestJobs.return_value = ingest_jobs_pb2.SearchIngestJobsResponse(ingest_jobs=[_job_proto()])
+    (job,) = NominalClient(_clients=mock_clients).search_ingestion_jobs(workspace=WorkspaceSearchType.ALL)
+    completed = _job_proto(status=ingest_jobs_pb2.INGEST_JOB_STATUS_COMPLETED, produced_file_count=0)
+    service.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(ingest_job=completed)
+    _serve_listing(mock_clients, _page())
+
+    assert list(job.as_files_ingested()) == []
+    assert job.status is IngestionJobStatus.COMPLETED
+    service.ListIngestJobOrigins.assert_not_called()
+    service.ListIngestJobOrigins.return_value = ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["flight.csv"])
+    assert job.origin_files == ("flight.csv",)
 
 
 def test_zero_produced_count_skips_running_job_listing(mock_clients) -> None:

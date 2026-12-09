@@ -152,7 +152,7 @@ def test_resolve_ingested_video_file_direct_id_non_video_raises():
 def test_resolve_ingested_video_file_lists_job_outputs_without_fetching_the_job(
     mock_dataset: Dataset, mock_clients: MagicMock
 ) -> None:
-    """A job RID is enough to find the video, including when it appears on a later page."""
+    """The job RID resolves one distinct video even when adjacent output pages overlap."""
     list_files = mock_clients.dataset_files.ListIngestJobDatasetFiles
     video = files_pb.DatasetFile(
         id="video-1", metadata=files_pb.DatasetFileMetadata(video=files_pb.VideoFileMetadata())
@@ -161,6 +161,7 @@ def test_resolve_ingested_video_file_lists_job_outputs_without_fetching_the_job(
         files_pb.ListIngestJobDatasetFilesResponse(
             dataset_files=[files_pb.DatasetFile(id="tabular")], next_page_token="next"
         ),
+        files_pb.ListIngestJobDatasetFilesResponse(dataset_files=[video], next_page_token="last"),
         files_pb.ListIngestJobDatasetFilesResponse(dataset_files=[video]),
     ]
     mock_clients.ingest_jobs.GetIngestJob.side_effect = AssertionError("unexpected job lookup")
@@ -172,6 +173,7 @@ def test_resolve_ingested_video_file_lists_job_outputs_without_fetching_the_job(
     assert [call.args[0] for call in list_files.call_args_list] == [
         files_pb.ListIngestJobDatasetFilesRequest(ingest_job_rid="job-1"),
         files_pb.ListIngestJobDatasetFilesRequest(ingest_job_rid="job-1", page_token="next"),
+        files_pb.ListIngestJobDatasetFilesRequest(ingest_job_rid="job-1", page_token="last"),
     ]
 
 

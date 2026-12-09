@@ -326,12 +326,14 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         if response.ingest_job_rid is None:
             raise NominalIngestError("video ingest returned neither a dataset-file id nor an ingest job to track")
         files = _iter_ingest_job_files(self._clients, response.ingest_job_rid)
-        video_files = [file for file in files if isinstance(file, VideoDatasetFile)]
+        # Offset-based pages can repeat a file while the job is producing outputs.
+        video_files = {file.id: file for file in files if isinstance(file, VideoDatasetFile)}
         if len(video_files) != 1:
             raise NominalIngestError(
                 f"expected exactly one video file from ingest job {response.ingest_job_rid!r}, found {len(video_files)}"
             )
-        return video_files[0]
+        (video_file,) = video_files.values()
+        return video_file
 
     def add_tabular_data(
         self,

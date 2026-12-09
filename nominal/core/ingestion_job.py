@@ -210,7 +210,7 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         """
         if self.status in _RUNNING_JOB_STATUSES:
             job = _get_ingest_job(self._clients, self.rid)
-            self._refresh_from_api(job, fields=self.__dataclass_fields__.keys() - {"_origin_files"})
+            self._refresh_from_api(job, preserve=("_origin_files",))
         job_running = self.status in _RUNNING_JOB_STATUSES
 
         if job_running and self.produced_file_count == len(seen_file_ids):
