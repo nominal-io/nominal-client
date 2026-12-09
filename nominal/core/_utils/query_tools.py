@@ -13,10 +13,11 @@ from nominal_api import (
     scout_video_api,
 )
 
+from nominal._utils.iterator_tools import batched
 from nominal.core._checklist_types import Priority
 from nominal.core._event_types import EventType, SearchEventOriginType
 from nominal.core._utils.api_types import NominalProperties
-from nominal.core._utils.grpc_queries import QueryGroups, query_batches
+from nominal.core._utils.grpc_queries import QueryGroups, QueryOperator
 from nominal.core._utils.properties import check_property_value
 from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.authentication.users.v1 import users_pb2
@@ -96,7 +97,7 @@ def _backfill_dataset_archive_query_clause(
         case ArchiveStatusFilter.ANY:
             # An explicit OR avoids relying on server defaults for an absent archive filter.
             states = [datasets_pb2.DatasetQuery(is_archived=True), datasets_pb2.DatasetQuery(is_archived=False)]
-            return groups.join("or", states)
+            return groups.join(QueryOperator.OR, states)
     raise ValueError(f"Unexpected archive status for dataset search: {archive_status}")
 
 
@@ -282,10 +283,6 @@ def create_search_assets_query(
     )
 
 
-def _ingest_job_rid_batches(rids: Sequence[str]) -> Iterable[tuple[str, ...]]:
-    return query_batches(dict.fromkeys(rids), 1000, description="distinct ingest-job search RIDs")
-
-
 def create_search_ingest_jobs_query(
     *,
     dataset_rids: Sequence[str] = (),
@@ -296,24 +293,31 @@ def create_search_ingest_jobs_query(
     start_time_before: str | datetime | IntegralNanosecondsUTC | None = None,
     workspace_rid: str | None = None,
 ) -> ingest_jobs_pb2.IngestJobFilter | None:
-    groups = QueryGroups(
+    groups = QueryGroups.create(
         ingest_jobs_pb2.IngestJobFilter,
         lambda children: ingest_jobs_pb2.IngestJobFilterList(filters=children),
         max_children=100,
     )
     filters: list[ingest_jobs_pb2.IngestJobFilter] = []
-    if dataset_rids:
+    max_rids = 1000
+    unique_datasets = dict.fromkeys(dataset_rids)
+    unique_creators = dict.fromkeys(creator_rids)
+    for rids in (unique_datasets, unique_creators):
+        if len(rids) > max_rids:
+            logger.warning("Splitting %d distinct ingest-job search RIDs into groups of up to %d.", len(rids), max_rids)
+
+    if unique_datasets:
         datasets = [
             ingest_jobs_pb2.IngestJobFilter(dataset_rids=ingest_jobs_pb2.IngestJobDatasetRidsFilter(dataset_rids=batch))
-            for batch in _ingest_job_rid_batches(dataset_rids)
+            for batch in batched(unique_datasets, max_rids)
         ]
-        filters.append(groups.join("or", datasets))
-    if creator_rids:
+        filters.append(groups.join(QueryOperator.OR, datasets))
+    if unique_creators:
         creators = [
             ingest_jobs_pb2.IngestJobFilter(created_by=ingest_jobs_pb2.IngestJobCreatorRidsFilter(user_rids=batch))
-            for batch in _ingest_job_rid_batches(creator_rids)
+            for batch in batched(unique_creators, max_rids)
         ]
-        filters.append(groups.join("or", creators))
+        filters.append(groups.join(QueryOperator.OR, creators))
     if statuses:
         status_filter = ingest_jobs_pb2.IngestJobStatusFilter(
             statuses=[status._to_proto() for status in dict.fromkeys(statuses)]
@@ -330,7 +334,7 @@ def create_search_ingest_jobs_query(
         filters.append(ingest_jobs_pb2.IngestJobFilter(create_time_range=bounds))
     if workspace_rid is not None:
         filters.append(ingest_jobs_pb2.IngestJobFilter(workspace_rid=workspace_rid))
-    return groups.join("and", filters) if filters else None
+    return groups.join(QueryOperator.AND, filters) if filters else None
 
 
 def create_search_checklists_query(
@@ -378,16 +382,19 @@ def create_search_dataset_files_query(
     if not file_tags:
         return range_query
     clauses = [range_query] if start is not None or end is not None else []
-    for group in query_batches(file_tags.items(), 100, description="dataset-file search tags"):
+    max_tags = 100
+    if len(file_tags) > max_tags:
+        logger.warning("Splitting %d dataset-file search tags into groups of up to %d.", len(file_tags), max_tags)
+    for group in batched(file_tags.items(), max_tags):
         clauses.append(
             dataset_files_pb2.DatasetFileQuery(additional_file_tags=dataset_files_pb2.FileTagFilter(tags=dict(group)))
         )
 
-    return QueryGroups(
+    return QueryGroups.create(
         dataset_files_pb2.DatasetFileQuery,
         lambda children: dataset_files_pb2.DatasetFileQueryList(queries=children),
         max_children=100,
-    ).join("and", clauses)
+    ).join(QueryOperator.AND, clauses)
 
 
 def create_search_datasets_query(
@@ -400,7 +407,7 @@ def create_search_datasets_query(
     workspace_rid: str | None = None,
     archive_status: ArchiveStatusFilter = ArchiveStatusFilter.NOT_ARCHIVED,
 ) -> datasets_pb2.DatasetQuery:
-    groups = QueryGroups(
+    groups = QueryGroups.create(
         datasets_pb2.DatasetQuery, lambda children: datasets_pb2.DatasetQueryList(queries=children), max_children=100
     )
     queries = [_backfill_dataset_archive_query_clause(archive_status, groups)]
@@ -429,7 +436,7 @@ def create_search_datasets_query(
         logger.warning(
             "Splitting %d dataset search clauses into groups of up to %d.", len(queries), groups.max_children
         )
-    return groups.join("and", queries, wrap_single=True)
+    return groups.join(QueryOperator.AND, queries, wrap_single=True)
 
 
 def create_search_runs_query(  # noqa: PLR0912
