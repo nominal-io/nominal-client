@@ -51,15 +51,6 @@ class LogPoint:
             args=dict(point.attributes),
         )
 
-    def _to_conjure(self) -> storage_writer_api.LogPoint:
-        return storage_writer_api.LogPoint(
-            timestamp=_SecondsNanos.from_nanoseconds(self.timestamp).to_api(),
-            value=storage_writer_api.LogValue(
-                message=self.message,
-                args=dict(self.args),
-            ),
-        )
-
 
 def _log_filter_operator(
     regex_match: str | None = None, insensitive_match: str | None = None
