@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Sequence, TypeVar
+from typing import TYPE_CHECKING, Iterable, Mapping, Sequence
 
 from nominal_api import (
     api,
@@ -13,10 +13,10 @@ from nominal_api import (
     scout_video_api,
 )
 
-from nominal._utils.iterator_tools import batched
 from nominal.core._checklist_types import Priority
 from nominal.core._event_types import EventType, SearchEventOriginType
 from nominal.core._utils.api_types import NominalProperties
+from nominal.core._utils.grpc_queries import QueryGroups, query_batches
 from nominal.core._utils.properties import check_property_value
 from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.authentication.users.v1 import users_pb2
@@ -37,10 +37,19 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_QueryT = TypeVar("_QueryT")
-_MAX_QUERY_CHILDREN = 100
-_MAX_TAGS_PER_FILE_FILTER = 100
-_MAX_RIDS_PER_INGEST_JOB_FILTER = 1000
+_DATASET_GROUPS = QueryGroups(
+    datasets_pb2.DatasetQuery, lambda children: datasets_pb2.DatasetQueryList(queries=children), max_children=100
+)
+_DATASET_FILE_GROUPS = QueryGroups(
+    dataset_files_pb2.DatasetFileQuery,
+    lambda children: dataset_files_pb2.DatasetFileQueryList(queries=children),
+    max_children=100,
+)
+_INGEST_JOB_GROUPS = QueryGroups(
+    ingest_jobs_pb2.IngestJobFilter,
+    lambda children: ingest_jobs_pb2.IngestJobFilterList(filters=children),
+    max_children=100,
+)
 
 
 class AssetMatch(Enum):
@@ -99,7 +108,7 @@ def _backfill_dataset_archive_query_clause(archive_status: ArchiveStatusFilter) 
         case ArchiveStatusFilter.ANY:
             # An explicit OR avoids relying on server defaults for an absent archive filter.
             states = [datasets_pb2.DatasetQuery(is_archived=True), datasets_pb2.DatasetQuery(is_archived=False)]
-            return datasets_pb2.DatasetQuery(**{"or": datasets_pb2.DatasetQueryList(queries=states)})  # type: ignore[arg-type]
+            return _DATASET_GROUPS.join("or", states)
     raise ValueError(f"Unexpected archive status for dataset search: {archive_status}")
 
 
@@ -285,33 +294,8 @@ def create_search_assets_query(
     )
 
 
-def _bounded_query_group(clauses: Sequence[_QueryT], make_group: Callable[[Sequence[_QueryT]], _QueryT]) -> _QueryT:
-    """Group nonempty clauses within the 100-child limit on dataset, dataset-file, and ingest-job queries."""
-    while len(clauses) > _MAX_QUERY_CHILDREN:
-        clauses = [make_group(group) for group in batched(clauses, _MAX_QUERY_CHILDREN)]
-    return make_group(clauses)
-
-
-def _ingest_job_rid_filter(
-    rids: Iterable[str], make_filter: Callable[[Sequence[str]], ingest_jobs_pb2.IngestJobFilter]
-) -> ingest_jobs_pb2.IngestJobFilter:
-    """Match any of the given RIDs, including when they span multiple filter arms."""
-    unique_rids = dict.fromkeys(rids)
-    if len(unique_rids) <= _MAX_RIDS_PER_INGEST_JOB_FILTER:
-        return make_filter(list(unique_rids))
-
-    logger.warning(
-        "Splitting %d distinct ingest-job search RIDs into groups of up to %d.",
-        len(unique_rids),
-        _MAX_RIDS_PER_INGEST_JOB_FILTER,
-    )
-    filters = [make_filter(group) for group in batched(unique_rids, _MAX_RIDS_PER_INGEST_JOB_FILTER)]
-    return _bounded_query_group(
-        filters,
-        lambda children: ingest_jobs_pb2.IngestJobFilter(
-            **{"or": ingest_jobs_pb2.IngestJobFilterList(filters=children)}  # type: ignore[arg-type]
-        ),
-    )
+def _ingest_job_rid_batches(rids: Sequence[str]) -> Iterable[tuple[str, ...]]:
+    return query_batches(dict.fromkeys(rids), 1000, description="distinct ingest-job search RIDs")
 
 
 def create_search_ingest_jobs_query(
@@ -326,23 +310,17 @@ def create_search_ingest_jobs_query(
 ) -> ingest_jobs_pb2.IngestJobFilter | None:
     filters: list[ingest_jobs_pb2.IngestJobFilter] = []
     if dataset_rids:
-        filters.append(
-            _ingest_job_rid_filter(
-                dataset_rids,
-                lambda rids: ingest_jobs_pb2.IngestJobFilter(
-                    dataset_rids=ingest_jobs_pb2.IngestJobDatasetRidsFilter(dataset_rids=rids)
-                ),
-            )
-        )
+        datasets = [
+            ingest_jobs_pb2.IngestJobFilter(dataset_rids=ingest_jobs_pb2.IngestJobDatasetRidsFilter(dataset_rids=batch))
+            for batch in _ingest_job_rid_batches(dataset_rids)
+        ]
+        filters.append(_INGEST_JOB_GROUPS.join("or", datasets))
     if creator_rids:
-        filters.append(
-            _ingest_job_rid_filter(
-                creator_rids,
-                lambda rids: ingest_jobs_pb2.IngestJobFilter(
-                    created_by=ingest_jobs_pb2.IngestJobCreatorRidsFilter(user_rids=rids)
-                ),
-            )
-        )
+        creators = [
+            ingest_jobs_pb2.IngestJobFilter(created_by=ingest_jobs_pb2.IngestJobCreatorRidsFilter(user_rids=batch))
+            for batch in _ingest_job_rid_batches(creator_rids)
+        ]
+        filters.append(_INGEST_JOB_GROUPS.join("or", creators))
     if statuses:
         status_filter = ingest_jobs_pb2.IngestJobStatusFilter(
             statuses=[status._to_proto() for status in dict.fromkeys(statuses)]
@@ -359,13 +337,7 @@ def create_search_ingest_jobs_query(
         filters.append(ingest_jobs_pb2.IngestJobFilter(create_time_range=bounds))
     if workspace_rid is not None:
         filters.append(ingest_jobs_pb2.IngestJobFilter(workspace_rid=workspace_rid))
-    if not filters:
-        return None
-    if len(filters) == 1:
-        return filters[0]
-    return ingest_jobs_pb2.IngestJobFilter(
-        **{"and": ingest_jobs_pb2.IngestJobFilterList(filters=filters)}  # type: ignore[arg-type]
-    )
+    return _INGEST_JOB_GROUPS.join("and", filters) if filters else None
 
 
 def create_search_checklists_query(
@@ -412,26 +384,13 @@ def create_search_dataset_files_query(
     range_query = dataset_files_pb2.DatasetFileQuery(data_time_range=time_range)
     if not file_tags:
         return range_query
-    if len(file_tags) > _MAX_TAGS_PER_FILE_FILTER:
-        logger.warning(
-            "Splitting %d dataset-file search tags into filters of up to %d tags each.",
-            len(file_tags),
-            _MAX_TAGS_PER_FILE_FILTER,
-        )
     clauses = [range_query] if start is not None or end is not None else []
-    for group in batched(file_tags.items(), _MAX_TAGS_PER_FILE_FILTER):
+    for group in query_batches(file_tags.items(), 100, description="dataset-file search tags"):
         clauses.append(
             dataset_files_pb2.DatasetFileQuery(additional_file_tags=dataset_files_pb2.FileTagFilter(tags=dict(group)))
         )
 
-    if len(clauses) == 1:
-        return clauses[0]
-    return _bounded_query_group(
-        clauses,
-        lambda children: dataset_files_pb2.DatasetFileQuery(
-            **{"and": dataset_files_pb2.DatasetFileQueryList(queries=children)}  # type: ignore[arg-type]
-        ),
-    )
+    return _DATASET_FILE_GROUPS.join("and", clauses)
 
 
 def create_search_datasets_query(
@@ -466,16 +425,11 @@ def create_search_datasets_query(
         queries.append(datasets_pb2.DatasetQuery(created_at_or_after=timestamp))
     if workspace_rid is not None:
         queries.append(datasets_pb2.DatasetQuery(workspace_rid=workspace_rid))
-    if len(queries) > _MAX_QUERY_CHILDREN:
+    if len(queries) > _DATASET_GROUPS.max_children:
         logger.warning(
-            "Splitting %d dataset search clauses into groups of up to %d.", len(queries), _MAX_QUERY_CHILDREN
+            "Splitting %d dataset search clauses into groups of up to %d.", len(queries), _DATASET_GROUPS.max_children
         )
-    return _bounded_query_group(
-        queries,
-        lambda children: datasets_pb2.DatasetQuery(
-            **{"and": datasets_pb2.DatasetQueryList(queries=children)}  # type: ignore[arg-type]
-        ),
-    )
+    return _DATASET_GROUPS.join("and", queries, wrap_single=True)
 
 
 def create_search_runs_query(  # noqa: PLR0912

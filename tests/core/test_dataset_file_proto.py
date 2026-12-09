@@ -236,9 +236,7 @@ def test_dataset_file_search_warns_once_only_when_splitting_tags(tag_count, data
         files_pb.SearchDatasetFilesResponse(),
     ]
     dataset.search_files(file_tags={str(i): "value" for i in range(tag_count)})
-    expected = (
-        [] if tag_count == 100 else ["Splitting 201 dataset-file search tags into filters of up to 100 tags each."]
-    )
+    expected = [] if tag_count == 100 else ["Splitting 201 dataset-file search tags into groups of up to 100."]
     assert [record.getMessage() for record in caplog.records if record.levelname == "WARNING"] == expected
 
 
