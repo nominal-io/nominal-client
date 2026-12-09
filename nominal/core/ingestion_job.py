@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import AbstractSet, Collection, Iterable, Protocol, Self, Sequence
 
-from nominal._utils.dataclass_tools import LazyField
+from nominal._utils.dataclass_tools import LazyField, update_dataclass
 from nominal.core._utils.api_tools import HasRid, RefreshableGrpcMixin
 from nominal.core._utils.frontend_urls import ingestion_job_url
 from nominal.core._utils.grpc_tools import translate_grpc_errors
@@ -211,7 +211,10 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         """
         if self.status in _RUNNING_JOB_STATUSES:
             job = _get_ingest_job(self._clients, self.rid)
-            self._refresh_from_api(job, preserve=("_origin_files",))
+            # A poll can return truncated origins. Keep the cached paths or pending lazy lookup.
+            update_dataclass(
+                self, self._refresh_to_self(job), fields=self.__dataclass_fields__.keys() - {"_origin_files"}
+            )
         job_running = self.status in _RUNNING_JOB_STATUSES
 
         if job_running and self.produced_file_count == len(seen_file_ids):

@@ -8,7 +8,6 @@ import sys
 from typing import (
     Any,
     Callable,
-    Collection,
     Generic,
     Iterable,
     Mapping,
@@ -62,10 +61,8 @@ class RefreshableMixin(Generic[T], abc.ABC):
     def _refresh_to_self(self, api_obj: T) -> Self:
         """Build a fresh instance from a server object; bound to the transport constructor by subclasses."""
 
-    def _refresh_from_api(self, api_obj: T, *, preserve: Collection[str] = ()) -> Self:
-        """Refresh in place, preserving any local fields the response cannot update."""
-        fields = self.__dataclass_fields__.keys()
-        update_dataclass(self, self._refresh_to_self(api_obj), fields=fields - preserve if preserve else fields)
+    def _refresh_from_api(self, api_obj: T) -> Self:
+        update_dataclass(self, self._refresh_to_self(api_obj), fields=self.__dataclass_fields__)
         return self
 
     def refresh(self) -> Self:
