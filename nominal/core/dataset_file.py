@@ -8,7 +8,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import partial
-from typing import Iterable, Mapping, Protocol, Self, Sequence
+from typing import Iterable, Mapping, Protocol, Self, Sequence, cast
 from urllib.parse import unquote, urlparse
 
 from nominal_api import ingest_api, scout_video
@@ -302,6 +302,16 @@ class DatasetFile(RefreshableGrpcMixin[dataset_files_pb2.DatasetFile]):
 
     @classmethod
     def _from_proto(cls, clients: _Clients, dataset_file: dataset_files_pb2.DatasetFile) -> Self:
+        if cls is DatasetFile and dataset_file.metadata.HasField("video"):
+            # The video subtype imports its base class from this module.
+            from nominal.core.video_dataset_file import VideoDatasetFile
+
+            # Here Self is DatasetFile, so its video subtype is a valid result.
+            return cast("Self", VideoDatasetFile._from_proto(clients, dataset_file))
+        return cls._from_common_fields(clients, dataset_file)
+
+    @classmethod
+    def _from_common_fields(cls, clients: _Clients, dataset_file: dataset_files_pb2.DatasetFile) -> Self:
         timestamp_metadata = dataset_file.timestamp_metadata if dataset_file.HasField("timestamp_metadata") else None
         tags = dataset_file.ingest_tag_metadata if dataset_file.HasField("ingest_tag_metadata") else None
         error = dataset_file.ingest_status.failed if dataset_file.ingest_status.HasField("failed") else None
@@ -340,22 +350,7 @@ def _iter_ingest_job_files(clients: DatasetFile._Clients, job_rid: str) -> Itera
 
     for page in paginate_grpc(clients.dataset_files.ListIngestJobDatasetFiles, request_factory=request):
         for dataset_file in page.dataset_files:
-            yield _dataset_file_from_proto(clients, dataset_file)
-
-
-def _dataset_file_from_proto(clients: DatasetFile._Clients, dataset_file: dataset_files_pb2.DatasetFile) -> DatasetFile:
-    """Build the correct DatasetFile subtype for a Catalog row.
-
-    Returns a VideoDatasetFile when the row carries video metadata, otherwise a plain DatasetFile.
-    This is the only place that knows about both types; the class factories stay type-specific.
-    """
-    # Local import avoids an import cycle (video_dataset_file imports this module).
-    from nominal.core.video_dataset_file import VideoDatasetFile
-
-    metadata = dataset_file.metadata
-    if metadata.HasField("video"):
-        return VideoDatasetFile._from_proto(clients, dataset_file)
-    return DatasetFile._from_proto(clients, dataset_file)
+            yield DatasetFile._from_proto(clients, dataset_file)
 
 
 # TODO(drake): rename to something more dataset-file specific, expose in nominal.core __init__.py

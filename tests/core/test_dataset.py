@@ -129,40 +129,48 @@ def _video_response(dataset_file_id: str | None, ingest_job_rid: str | None = "j
     )
 
 
-def test_resolve_ingested_video_file_prefers_direct_dataset_file_id():
-    """A response carrying a dataset-file id is resolved through the catalog, not the ingest job."""
-    ds = MagicMock()
-    video_file = MagicMock(spec=VideoDatasetFile)
-    with patch("nominal.core.dataset._dataset_file_from_proto", return_value=video_file):
-        result = Dataset._resolve_ingested_video_file(ds, _video_response("file-1"))
-    assert result is video_file
-    ds._clients.dataset_files.GetDatasetFile.assert_called_once()
+@pytest.fixture
+def video_row() -> files_pb.DatasetFile:
+    return files_pb.DatasetFile(
+        id="video-1", dataset_rid="ds-1", metadata=files_pb.DatasetFileMetadata(video=files_pb.VideoFileMetadata())
+    )
 
 
-def test_resolve_ingested_video_file_direct_id_non_video_raises():
-    """A direct file id pointing at a non-video row is an error, not a silent base-type return."""
-    ds = MagicMock()
-    with (
-        patch("nominal.core.dataset._dataset_file_from_proto", return_value=MagicMock()),  # not a VideoDatasetFile
-        pytest.raises(NominalIngestError, match="not a video dataset file"),
-    ):
-        Dataset._resolve_ingested_video_file(ds, _video_response("file-1"))
+def test_resolve_ingested_video_file_prefers_direct_dataset_file_id(
+    mock_dataset: Dataset, mock_clients: MagicMock, video_row: files_pb.DatasetFile
+) -> None:
+    """A direct file ID resolves the video from Catalog without listing job outputs."""
+    get_file = mock_clients.dataset_files.GetDatasetFile
+    get_file.return_value = files_pb.GetDatasetFileResponse(dataset_file=video_row)
+
+    result = mock_dataset._resolve_ingested_video_file(_video_response(video_row.id))
+
+    assert isinstance(result, VideoDatasetFile)
+    assert result.id == video_row.id
+    get_file.assert_called_once_with(files_pb.GetDatasetFileRequest(dataset_rid="ds-1", file_id=video_row.id))
+    mock_clients.dataset_files.ListIngestJobDatasetFiles.assert_not_called()
+
+
+def test_resolve_ingested_video_file_direct_id_non_video_raises(mock_dataset: Dataset, mock_clients: MagicMock) -> None:
+    """A direct file ID pointing at a non-video row raises the SDK ingest error."""
+    mock_clients.dataset_files.GetDatasetFile.return_value = files_pb.GetDatasetFileResponse(
+        dataset_file=files_pb.DatasetFile(id="file-1")
+    )
+    with pytest.raises(NominalIngestError, match="not a video dataset file"):
+        mock_dataset._resolve_ingested_video_file(_video_response("file-1"))
 
 
 def test_resolve_ingested_video_file_lists_job_outputs_without_fetching_the_job(
-    mock_dataset: Dataset, mock_clients: MagicMock
+    mock_dataset: Dataset, mock_clients: MagicMock, video_row: files_pb.DatasetFile
 ) -> None:
     """The job RID resolves one distinct video even when adjacent output pages overlap."""
     list_files = mock_clients.dataset_files.ListIngestJobDatasetFiles
-    video = files_pb.DatasetFile(
-        id="video-1", metadata=files_pb.DatasetFileMetadata(video=files_pb.VideoFileMetadata())
-    )
     list_files.side_effect = [
         files_pb.ListIngestJobDatasetFilesResponse(
             dataset_files=[files_pb.DatasetFile(id="tabular")], next_page_token="next"
         ),
-        files_pb.ListIngestJobDatasetFilesResponse(dataset_files=[video], next_page_token="last"),
-        files_pb.ListIngestJobDatasetFilesResponse(dataset_files=[video]),
+        files_pb.ListIngestJobDatasetFilesResponse(dataset_files=[video_row], next_page_token="last"),
+        files_pb.ListIngestJobDatasetFilesResponse(dataset_files=[video_row]),
     ]
     mock_clients.ingest_jobs.GetIngestJob.side_effect = AssertionError("unexpected job lookup")
 
@@ -230,15 +238,14 @@ def test_video_from_io_entry_points_reject_text_streams(method, kwargs):
         getattr(Dataset, method)(ds, io.StringIO("x"), "v", channel="c", **kwargs)
 
 
-def test_add_video_from_io_submits_video_v2_ingest(mock_dataset: Dataset):
+def test_add_video_from_io_submits_video_v2_ingest(
+    mock_dataset: Dataset, mock_clients: MagicMock, video_row: files_pb.DatasetFile
+) -> None:
     """The real IngestRequest handed to ingest carries the manifest arm, channel, tags, source, and target."""
-    ingest_endpoint = Mock(return_value=_video_response("file-1"))
-    cast(Any, mock_dataset._clients.ingest).ingest = ingest_endpoint
-    video_file = MagicMock(spec=VideoDatasetFile)
-    with (
-        patch("nominal.core.dataset.upload_multipart_io", return_value="s3://bucket/front.mp4"),
-        patch("nominal.core.dataset._dataset_file_from_proto", return_value=video_file),
-    ):
+    ingest_endpoint = mock_clients.ingest.ingest
+    ingest_endpoint.return_value = _video_response(video_row.id)
+    mock_clients.dataset_files.GetDatasetFile.return_value = files_pb.GetDatasetFileResponse(dataset_file=video_row)
+    with patch("nominal.core.dataset.upload_multipart_io", return_value="s3://bucket/front.mp4"):
         result = mock_dataset.add_video_from_io(
             io.BytesIO(b"data"),
             "front.mp4",
@@ -256,7 +263,8 @@ def test_add_video_from_io_submits_video_v2_ingest(mock_dataset: Dataset):
     assert opts.target.existing.dataset_rid == "test-rid"
     assert opts.timestamp_manifest.no_manifest is not None
     assert opts.over_write_segments is None  # overwrite_overlapping=False maps to an absent field
-    assert result is video_file
+    assert isinstance(result, VideoDatasetFile)
+    assert result.id == video_row.id
 
 
 def test_add_mcap_video_rejects_non_mcap_path(tmp_path):

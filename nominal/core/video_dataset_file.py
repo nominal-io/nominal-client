@@ -136,7 +136,7 @@ class VideoDatasetFile(DatasetFile):
             raise ValueError(f"dataset file {dataset_file.id!r} has no video metadata")
         video_meta = dataset_file.metadata.video
         segment = video_meta.segments_summary if video_meta.HasField("segments_summary") else None
-        base = DatasetFile._from_proto(clients, dataset_file)
+        base = DatasetFile._from_common_fields(clients, dataset_file)
         return cls(
             id=base.id,
             dataset_rid=base.dataset_rid,

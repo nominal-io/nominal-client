@@ -5,7 +5,7 @@ from google.protobuf.timestamp_pb2 import Timestamp
 
 from nominal.core import Dataset, wait_for_files_to_ingest
 from nominal.core.bounds import Bounds
-from nominal.core.dataset_file import DatasetFile, IngestStatus, _dataset_file_from_proto
+from nominal.core.dataset_file import DatasetFile, IngestStatus
 from nominal.core.retention import KeepForever
 from nominal.core.video_dataset_file import VideoDatasetFile
 from nominal.protos.datasets.v1 import dataset_files_pb2 as files_pb
@@ -102,7 +102,7 @@ def test_video_refresh_preserves_identity_and_zero_summary():
     row = files_pb.DatasetFile(
         id="file", dataset_rid="dataset", metadata=files_pb.DatasetFileMetadata(video=files_pb.VideoFileMetadata())
     )
-    file = _dataset_file_from_proto(clients, row)
+    file = DatasetFile._from_proto(clients, row)
     assert isinstance(file, VideoDatasetFile)
     assert file.num_frames is None
     row.metadata.video.segments_summary.CopyFrom(files_pb.VideoSegmentsSummary())

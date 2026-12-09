@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from nominal.core.dataset_file import DatasetFile, IngestStatus, _dataset_file_from_proto
+from nominal.core.dataset_file import DatasetFile, IngestStatus
 from nominal.core.video_dataset_file import VideoDatasetFile
 from nominal.protos.datasets.v1 import dataset_files_pb2 as files_pb
 from nominal.protos.ingest.v2 import video_ingest_pb2
@@ -43,7 +43,7 @@ def _catalog_file_bean(
 )
 def test_dispatch_specializes_only_video_rows(bean: files_pb.DatasetFile, expected_type: type):
     """Rows carrying video metadata specialize to the video wrapper."""
-    result = _dataset_file_from_proto(MagicMock(), bean)
+    result = DatasetFile._from_proto(MagicMock(), bean)
     assert type(result) is expected_type
 
 
