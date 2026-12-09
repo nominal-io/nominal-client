@@ -51,7 +51,7 @@ jobs:
         id: pages
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
       - name: Test docstring rendering
-        run: uv run --all-packages --all-extras --group docs pytest docs/_tests --no-cov
+        run: uv run --all-packages --all-extras --group docs pytest python/docs/_tests --no-cov
       - name: Check notebook formatting
         run: just check-format-notebooks
       - name: Install Node for navigation tests
@@ -59,7 +59,7 @@ jobs:
         with:
           node-version: "22"
       - name: Test reference bookmarks
-        run: node --test docs/_tests/reference-links.test.mjs
+        run: node --test python/docs/_tests/reference-links.test.mjs
       - name: Build docs (warnings fail the build)
         run: |
           just build-docs
@@ -69,14 +69,14 @@ jobs:
         if: always() && github.event_name == 'pull_request'
         uses: nominal-io/nominal-sphinx-theme/.github/actions/docs-preview@3c82e356cb791063fb5bd09bfaf64be1c03ce383 # main, 2026-11-04
         with:
-          path: ./docs/_build/dirhtml
+          path: ./python/docs/_build/dirhtml
           job-status: ${{ job.status }}
       # PRs aren't deployed and preview from docs-site, so only other builds keep a Pages upload
       - name: Upload pages artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
-          path: ./docs/_build/dirhtml
+          path: ./python/docs/_build/dirhtml
           # kept so the developer docs hub (nominal-io/pub-docs) can pull it on its daily run
           retention-days: 30
 

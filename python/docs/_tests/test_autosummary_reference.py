@@ -15,7 +15,7 @@ def test_reference_tables_discover_exports_and_link_to_detail_pages(
     tmp_path: Path, build_docs: Callable[[], CompletedProcess[str]]
 ) -> None:
     """Keep compact reference tables, linked type definitions, and existing object anchors."""
-    docs = tmp_path / "docs"
+    docs = tmp_path / "python/docs"
     source = docs / "src"
     templates = Path(__file__).resolve().parents[1] / "_templates"
     (tmp_path / "_sample_impl.py").write_text(
@@ -155,7 +155,7 @@ def test_core_topics_combine_modules_into_public_reference_tables(
     builder: str, tmp_path: Path, build_docs: Callable[[str], CompletedProcess[str]]
 ) -> None:
     """Combine module exports by API kind while keeping prose, aliases, and legacy links."""
-    docs = tmp_path / "docs"
+    docs = tmp_path / "python/docs"
     source = docs / "src"
     package = tmp_path / "sample_core"
     package.mkdir()
