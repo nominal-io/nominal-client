@@ -142,7 +142,7 @@ migration:
 ```
 
 How it works:
-1. For each source asset RID in `source_asset_rids`, the script will copy the asset and all linked resources — runs, workbooks, datasets, events, videos, and checklists — into the destination tenant.
+1. For each source asset RID in `source_asset_rids`, the script will copy the asset and all linked resources — runs, workbooks (including reports), datasets, events, videos, and checklists — into the destination tenant.
 2. For each workbook template RID in `standalone_workbook_template_rids`, the script will copy the workbook template into the destination tenant.
 3. For each checklist RID in `standalone_checklist_rids`, the script will clone the checklist definition into the destination tenant. No run or execution is involved — the checklist's channel references resolve at execution time against whatever run it is later run against (the run must expose matching data-source ref names and channel names, plus tags if any).
 4. For each dataset RID in `standalone_dataset_rids`, the script will copy the dataset into the destination tenant without attaching it to an asset. `include_dataset_files` and `preserve_dataset_uuid` apply to these datasets just as they do to datasets copied with an asset. A dataset listed here and also attached to a migrated asset is copied once.

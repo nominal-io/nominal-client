@@ -1,8 +1,11 @@
 from unittest.mock import MagicMock
 
+from nominal_api import scout_notebook_api
+
 from nominal.experimental.migration.migration_cli import _update_demo_workbooks
 from nominal.experimental.migration.resource_type import ResourceType
 from nominal.protos.sandbox.v1 import sandbox_workspace_pb2
+from tests.core._workbook_fixtures import notebook_metadata
 
 _WORKSPACE_RID = "ri.workspace.main.workspace.target"
 
@@ -48,3 +51,23 @@ def test_update_demo_workbooks_skips_sandbox_calls_when_no_workbooks_migrated() 
 
     client._clients.sandbox_workspace.GetDemoWorkbooks.assert_not_called()
     client._clients.sandbox_workspace.SetDemoWorkbooks.assert_not_called()
+
+
+def test_update_demo_workbooks_leaves_out_reports() -> None:
+    """Reports of either form stay out of the demo list; workbooks, and RIDs with no metadata returned, are added."""
+    client = _make_target_client([])
+    client._clients.notebook.batch_get_metadata.return_value = [
+        scout_notebook_api.NotebookMetadataWithRid(
+            rid="ri.notebook.typed", metadata=notebook_metadata(scout_notebook_api.NotebookType.REPORT)
+        ),
+        scout_notebook_api.NotebookMetadataWithRid(
+            rid="ri.notebook.legacy", metadata=notebook_metadata(properties={"nominalResourceKind": "report"})
+        ),
+        scout_notebook_api.NotebookMetadataWithRid(rid="ri.notebook.plain", metadata=notebook_metadata()),
+    ]
+    runner = _make_runner(["ri.notebook.typed", "ri.notebook.legacy", "ri.notebook.plain", "ri.notebook.unlisted"])
+
+    _update_demo_workbooks(client, runner)
+
+    set_request = client._clients.sandbox_workspace.SetDemoWorkbooks.call_args.args[0]
+    assert list(set_request.request.notebook_rids) == ["ri.notebook.plain", "ri.notebook.unlisted"]
