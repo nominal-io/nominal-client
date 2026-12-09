@@ -39,9 +39,9 @@ from nominal.core._utils.query_tools import create_search_dataset_files_query
 from nominal.core.bounds import Bounds
 from nominal.core.channel import BatchAddChannelsResult, Channel, ChannelDataType, CreateChannelRequest
 from nominal.core.containerized_extractor import ContainerizedExtractor, _get_containerized_extractor
-from nominal.core.dataset_file import DatasetFile, _dataset_file_from_proto, _get_dataset_file
+from nominal.core.dataset_file import DatasetFile, _get_dataset_file
 from nominal.core.filetype import FileType, FileTypes
-from nominal.core.ingestion_job import IngestionJob
+from nominal.core.ingestion_job import IngestionJob, _get_submitted_ingestion_job, _iter_ingest_job_files
 from nominal.core.log import LogPoint, _write_logs
 from nominal.core.marking import MarkableMixin, Marking
 from nominal.core.retention import (
@@ -52,7 +52,7 @@ from nominal.core.retention import (
 )
 from nominal.core.unit import UnitMapping, _error_on_invalid_units, _unit_symbol_from_unit_like
 from nominal.core.video import _build_video_file_timestamp_manifest
-from nominal.core.video_dataset_file import VideoDatasetFile
+from nominal.core.video_dataset_file import VideoDatasetFile, _dataset_file_from_proto
 from nominal.exceptions import NominalIngestError, NominalVideoTimestampModeError
 from nominal.protos.authentication.users.v1 import users_pb2_grpc
 from nominal.protos.authorization.roles.v1 import roles_pb2_grpc
@@ -325,14 +325,15 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         # Fall back to the ingest job and require exactly one produced video file.
         if response.ingest_job_rid is None:
             raise NominalIngestError("video ingest returned neither a dataset-file id nor an ingest job to track")
-        job_conjure = self._clients.ingest_jobs.get_ingest_job(self._clients.auth_header, response.ingest_job_rid)
-        job = IngestionJob._from_conjure(self._clients, job_conjure)
-        video_files = [f for f in job.dataset_files() if isinstance(f, VideoDatasetFile)]
+        files = _iter_ingest_job_files(self._clients, response.ingest_job_rid)
+        # Offset-based pages can repeat a file while the job is producing outputs.
+        video_files = {file.id: file for file in files if isinstance(file, VideoDatasetFile)}
         if len(video_files) != 1:
             raise NominalIngestError(
                 f"expected exactly one video file from ingest job {response.ingest_job_rid!r}, found {len(video_files)}"
             )
-        return video_files[0]
+        (video_file,) = video_files.values()
+        return video_file
 
     def add_tabular_data(
         self,
@@ -1313,8 +1314,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         # handle (not a single dataset file). Return the job; callers pull outputs via `IngestionJob`.
         if resp.ingest_job_rid is None:
             raise NominalIngestError("Containerized ingest did not return an ingest job to track.")
-        job = self._clients.ingest_jobs.get_ingest_job(self._clients.auth_header, resp.ingest_job_rid)
-        return IngestionJob._from_conjure(self._clients, job)
+        return _get_submitted_ingestion_job(self._clients, resp.ingest_job_rid)
 
     def archive(self) -> None:
         """Archive this dataset.

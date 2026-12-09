@@ -2,29 +2,26 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-from nominal_api import ingest_api
-
 from nominal.core._utils.pagination_tools import DEFAULT_PAGE_SIZE, search_ingest_jobs_paginated
+from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2
 
 
-def test_search_ingest_jobs_paginated_walks_all_pages():
-    """Walks every page, threading the token and building requests with the page size and descending CREATED_AT sort."""
+def test_search_ingest_jobs_paginated_walks_past_empty_pages() -> None:
+    """An empty page can carry a cursor when the caller cannot read any of its jobs."""
     client = MagicMock()
-    page_one = MagicMock(ingest_jobs=["job-a"], next_page_token="token-2")
-    page_two = MagicMock(ingest_jobs=["job-b"], next_page_token=None)
-    client.search_ingest_jobs.side_effect = [page_one, page_two]
+    job = ingest_jobs_pb2.IngestJob(rid="job")
+    client.SearchIngestJobs.side_effect = [
+        ingest_jobs_pb2.SearchIngestJobsResponse(next_page_token="token-2"),
+        ingest_jobs_pb2.SearchIngestJobsResponse(ingest_jobs=[job]),
+    ]
+    filter = ingest_jobs_pb2.IngestJobFilter(workspace_rid="workspace")
+    assert list(search_ingest_jobs_paginated(client, filter)) == [job]
 
-    sentinel_filter = MagicMock()
-    results = list(search_ingest_jobs_paginated(client, "Bearer token", filter=sentinel_filter))
-
-    assert results == ["job-a", "job-b"]
-    assert client.search_ingest_jobs.call_count == 2
-    # First request carries the page size, filter, and descending CREATED_AT sort.
-    first_request = client.search_ingest_jobs.call_args_list[0].args[1]
-    assert first_request.page_size == DEFAULT_PAGE_SIZE == 100
-    assert first_request.filter is sentinel_filter
-    assert first_request.sort.is_descending is True
-    assert first_request.sort.sort_key is ingest_api.IngestJobSortKey.CREATED_AT
-    # Second request carries the token returned by the first page.
-    second_request = client.search_ingest_jobs.call_args_list[1].args[1]
-    assert second_request.next_page_token == "token-2"
+    first, second = (call.args[0] for call in client.SearchIngestJobs.call_args_list)
+    assert first == ingest_jobs_pb2.SearchIngestJobsRequest(
+        page_size=DEFAULT_PAGE_SIZE,
+        filter=filter,
+        sort=ingest_jobs_pb2.IngestJobSort(field=ingest_jobs_pb2.INGEST_JOB_SORT_FIELD_CREATE_TIME, descending=True),
+    )
+    first.page_token = "token-2"
+    assert second == first

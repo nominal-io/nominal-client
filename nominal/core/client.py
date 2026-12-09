@@ -11,7 +11,6 @@ from typing import BinaryIO, Iterable, Mapping, Self, Sequence, overload
 import certifi
 from conjure_python_client import ServiceConfiguration, SslConfiguration
 from nominal_api import (
-    ingest_api,
     scout_checks_api,
     scout_template_api,
     scout_video_api,
@@ -99,7 +98,7 @@ from nominal.core.dataset_file import DatasetFile
 from nominal.core.elements import Symbol
 from nominal.core.event import Event, _create_event, _get_event, _get_events, _search_events
 from nominal.core.filetype import FileType, FileTypes
-from nominal.core.ingestion_job import IngestionJob, IngestionJobStatus
+from nominal.core.ingestion_job import IngestionJob, IngestionJobStatus, _get_ingestion_job
 from nominal.core.integration import (
     Integration,
     OpsgenieRegion,
@@ -1540,13 +1539,13 @@ class NominalClient:
         return list(self._iter_search_assets(query, archive_status))
 
     def get_ingestion_job(self, rid: str) -> IngestionJob:
-        """Retrieve an ingest job by its RID."""
-        job = self._clients.ingest_jobs.get_ingest_job(self._clients.auth_header, rid)
-        return IngestionJob._from_conjure(self._clients, job)
+        """Retrieve an ingest job by its RID.
 
-    def _iter_search_ingestion_jobs(self, filter: ingest_api.IngestJobSearchFilter) -> Iterable[IngestionJob]:
-        for job in search_ingest_jobs_paginated(self._clients.ingest_jobs, self._clients.auth_header, filter):
-            yield IngestionJob._from_conjure(self._clients, job)
+        Raises:
+            NominalNotFoundError: The job does not exist or is not accessible.
+            NominalError: The request fails.
+        """
+        return _get_ingestion_job(self._clients, rid)
 
     def search_ingestion_jobs(
         self,
@@ -1568,9 +1567,9 @@ class NominalClient:
             datasets: Only jobs targeting any of these datasets (or their RIDs).
             created_by: Only jobs created by any of these users or user RIDs.
             statuses: Only jobs in any of these statuses.
-            search_text: Case-insensitive substring match against origin file paths.
-            start_time_after: Only jobs that started at or after this time (inclusive).
-            start_time_before: Only jobs that started before this time (exclusive).
+            search_text: Case-insensitive substring match against origin file paths, up to 1,024 characters.
+            start_time_after: Only jobs created at or after this time (inclusive).
+            start_time_before: Only jobs created before this time (exclusive).
             workspace: Filters search to given workspace.
 
         Note:
@@ -1581,9 +1580,13 @@ class NominalClient:
             RID is given, that value is used directly.
 
         Returns:
-            All ingest jobs matching all of the provided conditions, most recent first.
+            All matching jobs, most recent first. Call `IngestionJob.list_origin_files` to fetch a job's input paths.
+
+        Raises:
+            NominalInvalidArgumentError: A filter is invalid, including a search string over 1,024 characters.
+            NominalError: The search request fails.
         """
-        filter = create_search_ingest_jobs_query(
+        query = create_search_ingest_jobs_query(
             datasets=datasets,
             created_by=created_by,
             statuses=statuses,
@@ -1592,7 +1595,10 @@ class NominalClient:
             start_time_before=start_time_before,
             workspace_rid=self._workspace_rid_for_search(workspace),
         )
-        return list(self._iter_search_ingestion_jobs(filter))
+        return [
+            IngestionJob._from_proto(self._clients, job)
+            for job in search_ingest_jobs_paginated(self._clients.ingest_jobs, query)
+        ]
 
     def list_streaming_checklists(self, asset: Asset | str | None = None) -> Sequence[str]:
         """List all Streaming Checklists.

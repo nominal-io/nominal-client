@@ -332,21 +332,6 @@ def _get_dataset_file(clients: DatasetFile._Clients, dataset_rid: str, file_id: 
         ).dataset_file
 
 
-def _dataset_file_from_proto(clients: DatasetFile._Clients, dataset_file: dataset_files_pb2.DatasetFile) -> DatasetFile:
-    """Build the correct DatasetFile subtype for a Catalog row.
-
-    Returns a VideoDatasetFile when the row carries video metadata, otherwise a plain DatasetFile.
-    This is the only place that knows about both types; the class factories stay type-specific.
-    """
-    # Local import avoids an import cycle (video_dataset_file imports this module).
-    from nominal.core.video_dataset_file import VideoDatasetFile
-
-    metadata = dataset_file.metadata
-    if metadata.HasField("video"):
-        return VideoDatasetFile._from_proto(clients, dataset_file)
-    return DatasetFile._from_proto(clients, dataset_file)
-
-
 # TODO(drake): rename to something more dataset-file specific, expose in nominal.core __init__.py
 class IngestStatus(Enum):
     SUCCESS = "SUCCESS"
