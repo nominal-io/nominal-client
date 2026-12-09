@@ -20,6 +20,7 @@ import ssl
 import sys
 from abc import abstractmethod
 from collections import namedtuple
+from collections.abc import Mapping
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -249,18 +250,19 @@ class _AuthMetadataInterceptor(_ClientCallDetailsInterceptor):
 class _DefaultDeadlineInterceptor(_ClientCallDetailsInterceptor):
     """Applies a default per-call deadline when the caller didn't set one.
 
-    Mirrors conjure passing `read_timeout` to each request. Because this interceptor runs per call (inside
-    retry), every attempt gets a fresh deadline, matching conjure's per-request timeout. A deadline the
-    caller set explicitly is left untouched.
+    gRPC deadlines cover the entire call. Methods can have a longer minimum default. Explicit per-call
+    deadlines take precedence.
     """
 
-    def __init__(self, default_timeout_s: float) -> None:
+    def __init__(self, default_timeout_s: float, minimum_timeouts: Mapping[str, float] | None = None) -> None:
         self._default_timeout_s = default_timeout_s
+        self._minimum_timeouts = minimum_timeouts or {}
 
     def _amend(self, details: grpc.ClientCallDetails) -> grpc.ClientCallDetails:
         if details.timeout is not None:
             return details
-        return _replace_call_details(details, timeout=self._default_timeout_s)
+        timeout = max(self._default_timeout_s, self._minimum_timeouts.get(details.method, self._default_timeout_s))
+        return _replace_call_details(details, timeout=timeout)
 
 
 def create_grpc_channel(
@@ -271,6 +273,7 @@ def create_grpc_channel(
     auth_header: str,
     header_provider: HeaderProvider | None,
     no_retry_methods: tuple[tuple[str, str], ...] = (),
+    minimum_timeouts: Mapping[str, float] | None = None,
 ) -> grpc.Channel:
     """Build the shared gRPC channel, allowing plaintext only for loopback HTTP URLs.
 
@@ -278,6 +281,7 @@ def create_grpc_channel(
     user-agent, and the auth-metadata + default-deadline interceptors. TLS channels use the union trust
     bundle; plaintext channels do not load TLS credentials. All of a client's gRPC stubs share this one channel.
     ``no_retry_methods`` disables application retries for the given (service, method) pairs.
+    ``minimum_timeouts`` maps a full method path to its minimum default deadline in seconds.
 
     Raises:
         NominalConfigError: If the API URL is malformed, contains user information, or uses HTTP
@@ -288,7 +292,7 @@ def create_grpc_channel(
     return grpc.intercept_channel(
         channel,
         _AuthMetadataInterceptor(auth_header, header_provider),
-        _DefaultDeadlineInterceptor(service_config.read_timeout),
+        _DefaultDeadlineInterceptor(service_config.read_timeout, minimum_timeouts),
     )
 
 

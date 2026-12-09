@@ -107,7 +107,9 @@ def _build_export_request(
                     # only one series is exported, so there is nothing to merge
                     none=scout_dataexport_api.NoneStrategy(),
                 ),
-                output_timestamp_format=ts._to_export_timestamp_format("iso_8601"),
+                output_timestamp_format=scout_dataexport_api.TimestampFormat(
+                    iso8601=scout_dataexport_api.Iso8601TimestampFormat()
+                ),
             )
         ),
         start_time=start_ts,
