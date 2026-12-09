@@ -261,6 +261,31 @@ def _get_renamed_timestamp_column(channels: list[Channel]) -> str:
     return renamed_timestamp_col
 
 
+def _channels_named(datasource: Dataset, names: Sequence[str]) -> list[Channel]:
+    """The datasource's channels with exactly these names, in the given order.
+
+    Raises:
+        ValueError: If a name is not a channel of the datasource.
+    """
+    unique_names = list(dict.fromkeys(names))
+    if not unique_names:
+        # get_channels treats no names as every channel.
+        return []
+    found = {channel.name: channel for channel in datasource.get_channels(names=unique_names)}
+    missing = [name for name in unique_names if name not in found]
+    if missing:
+        raise ValueError(f"No channels named {missing} in datasource {datasource.rid!r}")
+    return [found[name] for name in unique_names]
+
+
+def _empty_export_frame(channel_names: Sequence[str]) -> pd.DataFrame:
+    """An export result with no rows: one column per channel, indexed by an empty ``timestamp`` index.
+
+    The index is built separately rather than from a column, so a channel named ``timestamp`` keeps its column.
+    """
+    return pd.DataFrame({name: [] for name in channel_names}, index=pd.Index([], name=_EXPORTED_TIMESTAMP_COL_NAME))
+
+
 def datasource_to_dataframe(
     datasource: Dataset,
     channel_exact_match: Sequence[str] | None = None,
@@ -271,6 +296,7 @@ def datasource_to_dataframe(
     enable_gzip: bool = True,
     *,
     channels: Sequence[Channel] | None = None,
+    channel_names: Sequence[str] | None = None,
     num_workers: int = 1,
     channel_batch_size: int = 20,
     relative_to: datetime | ts.IntegralNanosecondsUTC | None = None,
@@ -284,10 +310,13 @@ def datasource_to_dataframe(
             (case insensitive).
             For example, a channel named 'engine_turbine_rpm' would match against ['engine', 'turbine', 'rpm'],
             whereas a channel named 'engine_turbine_flowrate' would not!
+            To select several channels by their full names, use ``channel_names``.
         channel_fuzzy_search_text: Filters the returned channels to those whose names fuzzily match the provided
             string.
         channels: List of channels to fetch data for. If provided, supercedes search parameters of
             `channel_exact_match` and `channel_fuzzy_search_text`.
+        channel_names: Exact names of the channels to fetch data for, as an alternative to ``channels``.
+            Also supercedes the search parameters. Unlike ``channel_exact_match``, each name selects one channel.
         tags: Dictionary of tags to filter channels by
         start: The minimum data updated time to filter channels by
         end: The maximum data start time to filter channels by
@@ -307,7 +336,12 @@ def datasource_to_dataframe(
 
     Returns:
         A pandas dataframe whose index is the timestamp of the data, and column names match those of the selected
-            channels.
+            channels. If no channel matches the search parameters, the dataframe has no columns and a warning is
+            logged.
+
+    Raises:
+        ValueError: If both ``channels`` and ``channel_names`` are given, or a name in ``channel_names`` is not a
+            channel of the datasource.
 
     Example:
         ```python
@@ -315,12 +349,17 @@ def datasource_to_dataframe(
         dataset = client.get_dataset(rid)
         df = datasource_to_dataframe(dataset)
         print(df.head())  # Show first few rows of data
+
+        df = datasource_to_dataframe(dataset, channel_names=["engine_rpm", "engine_temp"])
         ```
-
-
     """
     start_time = ts._SecondsNanos.from_flexible(start).to_api() if start else ts._MIN_TIMESTAMP.to_api()
     end_time = ts._SecondsNanos.from_flexible(end).to_api() if end else ts._MAX_TIMESTAMP.to_api()
+
+    if channel_names is not None:
+        if channels is not None:
+            raise ValueError("Pass either 'channels' or 'channel_names' to 'datasource_to_dataframe', not both.")
+        channels = _channels_named(datasource, channel_names)
 
     # Get all channels from the datasource
     if channels is None:
@@ -330,18 +369,22 @@ def datasource_to_dataframe(
                 fuzzy_search_text=channel_fuzzy_search_text or "",
             )
         )
+        if not channels and channel_exact_match and len(channel_exact_match) > 1:
+            logger.warning(
+                "No channel name in datasource %s contains all of %s. 'channel_exact_match' requires every string "
+                "to match one channel name; to select several channels by name, pass 'channel_names' instead.",
+                datasource.rid,
+                list(channel_exact_match),
+            )
     elif channel_exact_match is not None or channel_fuzzy_search_text is not None:
         logger.warning(
-            "'channel_exact_match' and 'channel_fuzzy_search_text' are ignored when a list of channels "
+            "'channel_exact_match' and 'channel_fuzzy_search_text' are ignored when 'channels' or 'channel_names' "
             "are provided to 'datasource_to_dataframe'."
         )
 
     if not channels:
         logger.warning("Requested data for no columns: returning empty dataframe")
-        return pd.DataFrame({_EXPORTED_TIMESTAMP_COL_NAME: []}).set_index(_EXPORTED_TIMESTAMP_COL_NAME)
-
-    # Warn about renamed channels
-    renamed_timestamp_col = _get_renamed_timestamp_column(list(channels))
+        return _empty_export_frame([])
 
     def _export_channel_batch(channel_batch: tuple[Channel, ...]) -> pd.DataFrame:
         export_request = _construct_export_request(
@@ -357,32 +400,30 @@ def datasource_to_dataframe(
             datasource._clients.dataexport.export_channel_data(datasource._clients.auth_header, export_request),
         )
         batch_df = pd.DataFrame(pd.read_csv(export_response, compression="gzip" if enable_gzip else "infer"))
+        batch_names = [ch.name for ch in channel_batch]
         if batch_df.empty:
-            channel_names = [ch.name for ch in channel_batch]
             logger.warning(
                 "No data found for export for channels %s from datasource %s",
-                channel_names,
+                batch_names,
                 datasource.rid,
             )
-            return pd.DataFrame({col: [] for col in channel_names + [_EXPORTED_TIMESTAMP_COL_NAME]}).set_index(
-                _EXPORTED_TIMESTAMP_COL_NAME
-            )
-        else:
-            if relative_to is None:
-                batch_df[renamed_timestamp_col] = pd.to_datetime(batch_df[renamed_timestamp_col], format="ISO8601")
+            return _empty_export_frame(batch_names)
 
-            return batch_df.set_index(renamed_timestamp_col)
+        # The export renames its time column only when this batch has a channel named "timestamp".
+        time_col = _get_renamed_timestamp_column(list(channel_batch))
+        if relative_to is None:
+            batch_df[time_col] = pd.to_datetime(batch_df[time_col], format="ISO8601")
+        return batch_df.set_index(time_col).rename_axis(_EXPORTED_TIMESTAMP_COL_NAME)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=num_workers) as pool:
-        df_futures = {
-            pool.submit(_export_channel_batch, channel_batch): channel_batch
+        df_futures = [
+            (pool.submit(_export_channel_batch, channel_batch), channel_batch)
             for channel_batch in batched(channels, channel_batch_size)
-        }
+        ]
 
+        # Collect in submission order so columns follow the requested channel order.
         all_dataframes = []
-        for df_future in concurrent.futures.as_completed(df_futures):
-            channel_batch = df_futures[df_future]
-
+        for df_future, channel_batch in df_futures:
             ex = df_future.exception()
             if ex is not None:
                 logger.error(
@@ -397,8 +438,7 @@ def datasource_to_dataframe(
 
     if not all_dataframes:
         logger.warning(f"No data found for export from datasource {datasource.rid}")
-        all_column_names = [_EXPORTED_TIMESTAMP_COL_NAME] + [ch.name for ch in channels]
-        return pd.DataFrame({col: [] for col in all_column_names}).set_index(_EXPORTED_TIMESTAMP_COL_NAME)
+        return _empty_export_frame([ch.name for ch in channels])
 
     try:
         result_df = pd.concat(all_dataframes, axis=1, join="outer", sort=True)
@@ -406,9 +446,6 @@ def datasource_to_dataframe(
         raise RuntimeError(
             "Failed to join dataframe chunks-- ensure you have properly specified the tags for your datascope"
         ) from ex
-
-    if renamed_timestamp_col is not None:
-        result_df.index = result_df.index.rename(_EXPORTED_TIMESTAMP_COL_NAME)
 
     return result_df
 
