@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.189.0](https://github.com/nominal-io/nominal-client/compare/v1.188.0...v1.189.0) (2026-12-07)
+
+
+### Features
+
+* **core:** report the AI agent on Rust write streams via nominal-streaming 0.12.0 ([#1354](https://github.com/nominal-io/nominal-client/issues/1354)) ([a4f4c86](https://github.com/nominal-io/nominal-client/commit/a4f4c86abc90e4b4fa35ee171af0958157bca523))
+* migrate dataset file reads and download links to gRPC ([#1244](https://github.com/nominal-io/nominal-client/issues/1244)) ([9ab304b](https://github.com/nominal-io/nominal-client/commit/9ab304bb37fdad68e691b6e4fca259af83640983))
+* migrate dataset operations to gRPC ([#1246](https://github.com/nominal-io/nominal-client/issues/1246)) ([30bb495](https://github.com/nominal-io/nominal-client/commit/30bb4954efbdfa16f0923ee720462e5e455bed55))
+
+
+### Bug Fixes
+
+* read VARIANT catalog columns as strings in Ibis ([#1310](https://github.com/nominal-io/nominal-client/issues/1310)) ([3a6bf9a](https://github.com/nominal-io/nominal-client/commit/3a6bf9a052bcf4061841991764f3dc98e7661500))
+* use nominal.video from nominal-video 0.2.2 in the video extra ([#1391](https://github.com/nominal-io/nominal-client/issues/1391)) ([b555f4a](https://github.com/nominal-io/nominal-client/commit/b555f4a5648cba56b9945053fa0e843200fb6724))
+
+## [1.188.0](https://github.com/nominal-io/nominal-client/compare/v1.187.0...v1.188.0) (2026-12-02)
+
+
+### Features
+
+* add experimental generative apps publishing ([#1353](https://github.com/nominal-io/nominal-client/issues/1353)) ([250d8b9](https://github.com/nominal-io/nominal-client/commit/250d8b9168f332102f1b846c6dded5c7f93e3490))
+* **video:** refresh WHIP credentials when the server rejects the token ([#1292](https://github.com/nominal-io/nominal-client/issues/1292)) ([db7d2ee](https://github.com/nominal-io/nominal-client/commit/db7d2ee0fcc8cf9777264b72a52a5197575cb74a))
+
+
+### Bug Fixes
+
+* reconnect gRPC channels that sat idle for a minute ([#1373](https://github.com/nominal-io/nominal-client/issues/1373)) ([ebb93b3](https://github.com/nominal-io/nominal-client/commit/ebb93b31070e80d0a52f157d21ff7c5c8c504669))
+
 ## [1.187.0](https://github.com/nominal-io/nominal-client/compare/v1.186.0...v1.187.0) (2026-11-26)
 
 

@@ -1,6 +1,6 @@
 [project]
 name = "nominal"
-version = "1.187.0"
+version = "1.189.0"
 description = "Automate Nominal workflows in Python"
 authors = [
     { name = "Alexander Reynolds", email = "alex.reynolds@nominal.io" },
@@ -48,7 +48,7 @@ dependencies = [
     # To be conservative and prevent installation of the rest of the package on exotic architectures, we explicitly
     # list only the exact platforms supported
     # TODO(drake): support more architectures and clean up dependency markers.
-    "nominal-streaming==0.11.0; platform_python_implementation=='CPython' and ((sys_platform=='win32' and platform_machine=='AMD64') or (sys_platform=='darwin' and platform_machine=='arm64') or (sys_platform=='linux' and (platform_machine=='x86_64' or platform_machine=='armv7l' or platform_machine=='aarch64' or platform_machine=='arm64')))",
+    "nominal-streaming==0.12.0; platform_python_implementation=='CPython' and ((sys_platform=='win32' and platform_machine=='AMD64') or (sys_platform=='darwin' and platform_machine=='arm64') or (sys_platform=='linux' and (platform_machine=='x86_64' or platform_machine=='armv7l' or platform_machine=='aarch64' or platform_machine=='arm64')))",
     "zstandard>=0.23.0,<1",
 ]
 
@@ -114,7 +114,7 @@ compute = [
     "nominal-compute==0.1562.0; platform_python_implementation=='CPython' and ((sys_platform=='win32' and platform_machine=='AMD64') or (sys_platform=='darwin' and platform_machine=='arm64') or (sys_platform=='linux' and (platform_machine=='x86_64' or platform_machine=='aarch64')))",
 ]
 video = [
-    "nominal-video==0.1.9; platform_python_implementation=='CPython' and ((sys_platform=='win32' and platform_machine=='AMD64') or (sys_platform=='darwin' and platform_machine=='arm64') or (sys_platform=='linux' and (platform_machine=='x86_64' or platform_machine=='aarch64')))",
+    "nominal-video==0.2.2; platform_python_implementation=='CPython' and ((sys_platform=='win32' and platform_machine=='AMD64') or (sys_platform=='darwin' and platform_machine=='arm64') or (sys_platform=='linux' and (platform_machine=='x86_64' or platform_machine=='aarch64')))",
 ]
 
 [project.scripts]
@@ -235,7 +235,7 @@ module = "ffmpeg"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = "nominal_video"
+module = "nominal.video"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

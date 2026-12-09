@@ -3,8 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Self, TypeAlias, assert_never
 
-from nominal_api import scout_catalog
-
 from nominal.protos.storage.v1 import dataset_retention_pb2
 from nominal.ts import IntegralNanosecondsUTC, _SecondsNanos
 
@@ -30,7 +28,7 @@ class UnknownRetentionPolicy:
     """
 
     type: str
-    """The server's name for the policy type."""
+    """The policy type name, or ``UNKNOWN`` when the wire format cannot identify it to this client."""
 
 
 RetentionPolicy: TypeAlias = KeepForever | KeepUntilExpiry | UnknownRetentionPolicy
@@ -79,12 +77,12 @@ def _policy_to_proto(policy: RetentionPolicy | None) -> dataset_retention_pb2.Re
             assert_never(policy)
 
 
-def _policy_from_conjure(policy: scout_catalog.RetentionPolicy) -> RetentionPolicy:
-    """Convert a catalog policy, keeping any type this client version does not recognize as `UnknownRetentionPolicy`."""
-    match policy.type:
-        case scout_catalog.RetentionPolicyType.KEEP_FOREVER:
-            return KeepForever()
-        case scout_catalog.RetentionPolicyType.KEEP_UNTIL_EXPIRY if policy.expiry_days is not None:
-            return KeepUntilExpiry(expiry_days=policy.expiry_days)
-        case _:
-            return UnknownRetentionPolicy(type=policy.type.name)
+def _policy_from_proto(policy: dataset_retention_pb2.RetentionPolicy | None) -> RetentionPolicy:
+    if policy is None or policy.HasField("keep_forever"):
+        return KeepForever()
+    if policy.HasField("keep_until_expiry"):
+        if policy.keep_until_expiry.expiry_days <= 0:
+            return UnknownRetentionPolicy(type="KEEP_UNTIL_EXPIRY")
+        return KeepUntilExpiry(expiry_days=policy.keep_until_expiry.expiry_days)
+    # Protobuf preserves unknown oneof fields on the wire but cannot name them.
+    return UnknownRetentionPolicy(type="UNKNOWN")

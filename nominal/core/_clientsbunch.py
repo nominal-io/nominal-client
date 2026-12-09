@@ -36,9 +36,11 @@ from nominal.protos.channelmetadata.v1 import channel_metadata_pb2_grpc
 from nominal.protos.comments.v1 import comments_pb2_grpc
 from nominal.protos.compute.v1 import compute_pb2_grpc
 from nominal.protos.datareview.v2 import data_review_pb2_grpc
+from nominal.protos.datasets.v1 import dataset_files_pb2_grpc, datasets_pb2_grpc
 from nominal.protos.event.v2 import event_pb2_grpc
 from nominal.protos.file_store.v1 import drives_pb2_grpc, files_pb2_grpc
 from nominal.protos.ingest.v2 import containerized_extractor_pb2_grpc, ingest_service_pb2_grpc
+from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2_grpc
 from nominal.protos.integrations.v1 import integrations_pb2_grpc
 from nominal.protos.nova.v1 import app_pb2_grpc, app_version_pb2_grpc
 from nominal.protos.registry.v2 import registry_pb2_grpc
@@ -148,7 +150,6 @@ class ClientsBunch:
     compute: compute_pb2_grpc.ComputeServiceStub
     dataexport: scout_dataexport_api.DataExportService
     datasource: scout_datasource.DataSourceService
-    ingest_jobs: ingest_api.IngestJobService
     ingest: ingest_api.IngestService
     notebook: scout.NotebookService
     proto_write: ProtoWriteService
@@ -161,12 +162,15 @@ class ClientsBunch:
     api_keys: api_keys_pb2_grpc.ApiKeyServiceStub
     upload: uploads_pb2_grpc.UploadServiceStub
     app_version: app_version_pb2_grpc.AppVersionServiceStub
+    dataset_files: dataset_files_pb2_grpc.DatasetFileServiceStub
+    ingest_jobs: ingest_jobs_pb2_grpc.IngestJobServiceStub
     assets: asset_pb2_grpc.AssetServiceStub
     attachment: attachments_pb2_grpc.AttachmentServiceStub
     channel_metadata: channel_metadata_pb2_grpc.ChannelMetadataServiceStub
     comments: comments_pb2_grpc.CommentsServiceStub
     containerized_extractor: containerized_extractor_pb2_grpc.ContainerizedExtractorServiceStub
     datareview: data_review_pb2_grpc.DataReviewServiceStub
+    datasets: datasets_pb2_grpc.DatasetServiceStub
     dataset_retention: dataset_retention_pb2_grpc.DatasetRetentionServiceStub
     event: event_pb2_grpc.EventServiceStub
     drive_files: files_pb2_grpc.FilesServiceStub
@@ -341,7 +345,6 @@ class ClientsBunch:
             compute=grpc_factory(compute_pb2_grpc.ComputeServiceStub),
             dataexport=client_factory(scout_dataexport_api.DataExportService),
             datasource=client_factory(scout_datasource.DataSourceService),
-            ingest_jobs=client_factory(ingest_api.IngestJobService),
             ingest=client_factory(ingest_api.IngestService),
             notebook=client_factory(scout.NotebookService),
             proto_write=client_factory(ProtoWriteService),
@@ -353,12 +356,15 @@ class ClientsBunch:
             api_keys=grpc_factory(api_keys_pb2_grpc.ApiKeyServiceStub),
             upload=grpc_factory(uploads_pb2_grpc.UploadServiceStub),
             app_version=grpc_factory(app_version_pb2_grpc.AppVersionServiceStub),
+            dataset_files=grpc_factory(dataset_files_pb2_grpc.DatasetFileServiceStub),
+            ingest_jobs=grpc_factory(ingest_jobs_pb2_grpc.IngestJobServiceStub),
             assets=grpc_factory(asset_pb2_grpc.AssetServiceStub),
             attachment=grpc_factory(attachments_pb2_grpc.AttachmentServiceStub),
             channel_metadata=grpc_factory(channel_metadata_pb2_grpc.ChannelMetadataServiceStub),
             comments=grpc_factory(comments_pb2_grpc.CommentsServiceStub),
             containerized_extractor=grpc_factory(containerized_extractor_pb2_grpc.ContainerizedExtractorServiceStub),
             datareview=grpc_factory(data_review_pb2_grpc.DataReviewServiceStub),
+            datasets=grpc_factory(datasets_pb2_grpc.DatasetServiceStub),
             dataset_retention=grpc_factory(dataset_retention_pb2_grpc.DatasetRetentionServiceStub),
             event=grpc_factory(event_pb2_grpc.EventServiceStub),
             drive_files=grpc_factory(files_pb2_grpc.FilesServiceStub),

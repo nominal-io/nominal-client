@@ -650,28 +650,24 @@ class _SecondsNanos(NamedTuple):
     seconds: int
     nanos: int
 
-    def _warn_if_nanos_truncated(self) -> None:
+    def to_whole_seconds(self) -> int:
         if self.nanos != 0:
             logger.warning(
                 "Truncating sub-second precision: %d nanos will be lost",
                 self.nanos,
             )
+        return self.seconds
+
+    def to_google_timestamp(self) -> timestamp_pb2.Timestamp:
+        timestamp = timestamp_pb2.Timestamp()
+        timestamp.FromNanoseconds(self.to_nanoseconds())
+        return timestamp
 
     def to_run_proto(self) -> run_pb2.UtcTimestamp:
         return run_pb2.UtcTimestamp(seconds_since_epoch=self.seconds, offset_nanoseconds=self.nanos)
 
     def to_scout_run_api(self) -> scout_run_api.UtcTimestamp:
         return scout_run_api.UtcTimestamp(seconds_since_epoch=self.seconds, offset_nanoseconds=self.nanos)
-
-    def to_scout_catalog(self) -> scout_catalog.UtcTimestamp:
-        """Convert to a scout_catalog.UtcTimestamp.
-
-        Note:
-            scout_catalog.UtcTimestamp only supports second-level precision;
-            any sub-second component (nanos) will be truncated and a warning will be logged.
-        """
-        self._warn_if_nanos_truncated()
-        return scout_catalog.UtcTimestamp(seconds_since_epoch=self.seconds)
 
     def to_api(self) -> api.Timestamp:
         return api.Timestamp(seconds=self.seconds, nanos=self.nanos)

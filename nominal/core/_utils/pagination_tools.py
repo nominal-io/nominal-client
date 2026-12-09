@@ -3,9 +3,7 @@ from __future__ import annotations
 from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence, TypeVar, overload
 
 from nominal_api import (
-    ingest_api,
     scout,
-    scout_catalog,
     scout_checklistexecution_api,
     scout_checks_api,
     scout_notebook_api,
@@ -20,8 +18,10 @@ from nominal.protos.asset.v2 import asset_pb2, asset_pb2_grpc
 from nominal.protos.authentication.users.v1 import users_pb2, users_pb2_grpc
 from nominal.protos.authorization.markings.v1 import markings_pb2, markings_pb2_grpc
 from nominal.protos.datareview.v2 import data_review_pb2, data_review_pb2_grpc
+from nominal.protos.datasets.v1 import dataset_files_pb2, dataset_files_pb2_grpc, datasets_pb2, datasets_pb2_grpc
 from nominal.protos.event.v2 import event_pb2, event_pb2_grpc
 from nominal.protos.ingest.v2 import containerized_extractor_pb2, containerized_extractor_pb2_grpc
+from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2, ingest_jobs_pb2_grpc
 from nominal.protos.integrations.v1 import integrations_pb2, integrations_pb2_grpc
 from nominal.protos.registry.v2 import registry_pb2, registry_pb2_grpc
 from nominal.protos.run.v1 import run_service_pb2, run_service_pb2_grpc
@@ -56,45 +56,40 @@ def search_events_paginated(
 
 
 def search_datasets_paginated(
-    client: scout_catalog.CatalogService,
-    auth_header: str,
-    query: scout_catalog.SearchDatasetsQuery,
-) -> Iterable[scout_catalog.EnrichedDataset]:
-    def factory(page_token: str | None) -> scout_catalog.SearchDatasetsRequest:
-        return scout_catalog.SearchDatasetsRequest(
+    client: datasets_pb2_grpc.DatasetServiceStub,
+    query: datasets_pb2.DatasetQuery,
+) -> Iterable[datasets_pb2.Dataset]:
+    def factory(page_token: str | None) -> datasets_pb2.SearchDatasetsRequest:
+        return datasets_pb2.SearchDatasetsRequest(
             page_size=DEFAULT_PAGE_SIZE,
             query=query,
-            sort_options=scout_catalog.SortOptions(
-                field=scout_catalog.SortField.INGEST_DATE,
-                is_descending=True,
-            ),
-            token=page_token,
+            sort=datasets_pb2.DatasetSort(field=datasets_pb2.DATASET_SORT_FIELD_CREATED_AT, descending=True),
+            page_token=page_token or "",
         )
 
-    for response in paginate_rpc(client.search_datasets, auth_header, request_factory=factory):
-        yield from response.results
+    for response in paginate_grpc(client.SearchDatasets, request_factory=factory):
+        yield from response.datasets
 
 
 def search_dataset_files_paginated(
-    client: scout_catalog.CatalogService,
-    auth_header: str,
+    client: dataset_files_pb2_grpc.DatasetFileServiceStub,
     dataset_rid: str,
-    query: scout_catalog.SearchDatasetFilesQuery,
-) -> Iterable[scout_catalog.DatasetFile]:
-    def factory(page_token: str | None) -> scout_catalog.SearchDatasetFilesRequest:
-        return scout_catalog.SearchDatasetFilesRequest(
+    query: dataset_files_pb2.DatasetFileQuery,
+) -> Iterable[dataset_files_pb2.DatasetFile]:
+    def factory(page_token: str | None) -> dataset_files_pb2.SearchDatasetFilesRequest:
+        return dataset_files_pb2.SearchDatasetFilesRequest(
             dataset_rid=dataset_rid,
             page_size=DEFAULT_PAGE_SIZE,
             query=query,
-            sort_options=scout_catalog.DatasetFileSortOptions(
-                field=scout_catalog.DatasetFileSortField.UPLOADED_AT,
-                is_descending=True,
+            sort=dataset_files_pb2.DatasetFileSort(
+                field=dataset_files_pb2.DATASET_FILE_SORT_FIELD_UPLOADED_AT,
+                descending=True,
             ),
-            token=page_token,
+            page_token=page_token or "",
         )
 
-    for response in paginate_rpc(client.search_dataset_files, auth_header, request_factory=factory):
-        yield from response.results
+    for response in paginate_grpc(client.SearchDatasetFiles, request_factory=factory):
+        yield from response.dataset_files
 
 
 def search_assets_paginated(
@@ -121,22 +116,20 @@ def search_assets_paginated(
 
 
 def search_ingest_jobs_paginated(
-    client: ingest_api.IngestJobService,
-    auth_header: str,
-    filter: ingest_api.IngestJobSearchFilter,
-) -> Iterable[ingest_api.IngestJob]:
-    def factory(page_token: str | None) -> ingest_api.SearchIngestJobsRequest:
-        return ingest_api.SearchIngestJobsRequest(
+    client: ingest_jobs_pb2_grpc.IngestJobServiceStub,
+    filter: ingest_jobs_pb2.IngestJobFilter | None,
+) -> Iterable[ingest_jobs_pb2.IngestJob]:
+    def factory(page_token: str | None) -> ingest_jobs_pb2.SearchIngestJobsRequest:
+        return ingest_jobs_pb2.SearchIngestJobsRequest(
             page_size=DEFAULT_PAGE_SIZE,
+            page_token=page_token or "",
             filter=filter,
-            sort=ingest_api.IngestJobSortOptions(
-                is_descending=True,
-                sort_key=ingest_api.IngestJobSortKey.CREATED_AT,
+            sort=ingest_jobs_pb2.IngestJobSort(
+                field=ingest_jobs_pb2.INGEST_JOB_SORT_FIELD_CREATE_TIME, descending=True
             ),
-            next_page_token=page_token,
         )
 
-    for response in paginate_rpc(client.search_ingest_jobs, auth_header, request_factory=factory):
+    for response in paginate_grpc(client.SearchIngestJobs, request_factory=factory):
         yield from response.ingest_jobs
 
 

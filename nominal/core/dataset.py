@@ -6,14 +6,13 @@ from datetime import datetime, timedelta
 from functools import partial
 from io import TextIOBase
 from pathlib import Path
-from typing import BinaryIO, Iterable, Literal, Mapping, Protocol, Self, Sequence, TypeAlias, overload
+from typing import BinaryIO, Iterable, Iterator, Literal, Mapping, Protocol, Self, Sequence, TypeAlias, overload
 
 from google.protobuf.field_mask_pb2 import FieldMask
 from nominal_api import (
     api,
     datasource_api,
     ingest_api,
-    scout_catalog,
     scout_video_api,
 )
 
@@ -25,39 +24,40 @@ from nominal.core._stream.batch_processor import process_log_batch
 from nominal.core._stream.factory import create_dataset_stream
 from nominal.core._stream.write_stream import DataStream, LogStream, WriteStream
 from nominal.core._types import PathLike
-from nominal.core._utils.api_tools import HasRid, RefreshableConjureMixin
+from nominal.core._utils.api_tools import HasRid, RefreshableGrpcMixin
 from nominal.core._utils.api_types import NominalProperties
 from nominal.core._utils.frontend_urls import dataset_url
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core._utils.multipart import upload_multipart_file, upload_multipart_io
 from nominal.core._utils.pagination_tools import paginate_grpc, search_dataset_files_paginated
 from nominal.core._utils.properties import (
-    properties_from_conjure,
-    typed_properties_to_conjure,
+    properties_from_proto,
+    typed_properties_to_proto,
 )
 from nominal.core._utils.query_tools import create_search_dataset_files_query
 from nominal.core.bounds import Bounds
 from nominal.core.channel import BatchAddChannelsResult, Channel, ChannelDataType, CreateChannelRequest
 from nominal.core.containerized_extractor import ContainerizedExtractor, _get_containerized_extractor
-from nominal.core.dataset_file import DatasetFile, _dataset_file_from_conjure
+from nominal.core.dataset_file import DatasetFile, _get_dataset_file
 from nominal.core.filetype import FileType, FileTypes
-from nominal.core.ingestion_job import IngestionJob
+from nominal.core.ingestion_job import IngestionJob, _get_submitted_ingestion_job, _iter_ingest_job_files
 from nominal.core.log import LogPoint, _write_logs
 from nominal.core.marking import MarkableMixin, Marking
 from nominal.core.retention import (
     RetentionExemption,
     RetentionPolicy,
-    _policy_from_conjure,
+    _policy_from_proto,
     _policy_to_proto,
 )
 from nominal.core.unit import UnitMapping, _error_on_invalid_units, _unit_symbol_from_unit_like
 from nominal.core.video import _build_video_file_timestamp_manifest
-from nominal.core.video_dataset_file import VideoDatasetFile
+from nominal.core.video_dataset_file import VideoDatasetFile, _dataset_file_from_proto
 from nominal.exceptions import NominalIngestError, NominalVideoTimestampModeError
 from nominal.protos.authentication.users.v1 import users_pb2_grpc
 from nominal.protos.authorization.roles.v1 import roles_pb2_grpc
 from nominal.protos.channel_writer.v1 import nominal_channel_writer_pb2_grpc
 from nominal.protos.channelmetadata.v1 import channel_metadata_pb2
+from nominal.protos.datasets.v1 import dataset_files_pb2, datasets_pb2, datasets_pb2_grpc
 from nominal.protos.seriesmetadata.v1 import series_metadata_pb2, series_metadata_pb2_grpc
 from nominal.protos.storage.v1 import dataset_retention_pb2, dataset_retention_pb2_grpc
 from nominal.protos.units.v1 import units_pb2_grpc
@@ -76,6 +76,7 @@ from nominal.ts import (
 
 logger = logging.getLogger(__name__)
 
+_MAX_BATCH_RIDS = 1000
 _DEFAULT_CHANNEL_BATCH_SIZE = 500
 _MAX_CHANNEL_UPDATE_BATCH_SIZE = 10_000
 
@@ -83,7 +84,7 @@ DatasetBounds: TypeAlias = Bounds
 
 
 @dataclass(frozen=True)
-class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.EnrichedDataset]):
+class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset]):
     """A collection of channels populated by uploaded files and streamed data."""
 
     rid: str
@@ -201,8 +202,8 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
             has_more=has_more,
         )
 
-    def _get_latest_api(self) -> scout_catalog.EnrichedDataset:
-        return _get_dataset(self._clients.auth_header, self._clients.catalog, self.rid)
+    def _get_latest_api(self) -> datasets_pb2.Dataset:
+        return _get_dataset(self._clients.datasets, self.rid)
 
     def update(
         self,
@@ -237,15 +238,30 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
 
         Raises:
             TypeError: If a property value is a boolean or is not a string, integer, or float.
+            NominalError: The request fails.
         """
-        request = scout_catalog.UpdateDatasetMetadata(
-            description=description,
-            labels=None if labels is None else list(labels),
-            name=name,
-            typed_properties=typed_properties_to_conjure(properties),
-        )
-        updated_dataset = self._clients.catalog.update_dataset_metadata(self._clients.auth_header, self.rid, request)
-        return self._refresh_from_api(updated_dataset)
+        dataset = datasets_pb2.Dataset(rid=self.rid)
+        update_mask = FieldMask()
+        if name is not None:
+            dataset.name = name
+            update_mask.paths.append("name")
+        if description is not None:
+            dataset.description = description
+            update_mask.paths.append("description")
+        if labels is not None:
+            dataset.labels.extend(dict.fromkeys(labels))
+            update_mask.paths.append("labels")
+        if properties is not None:
+            dataset.MergeFrom(datasets_pb2.Dataset(properties=typed_properties_to_proto(properties)))
+            update_mask.paths.append("properties")
+        if not update_mask.paths:
+            # An empty update mask is invalid; refresh to retain the no-argument update behavior.
+            return self.refresh()
+        with translate_grpc_errors():
+            response = self._clients.datasets.UpdateDataset(
+                datasets_pb2.UpdateDatasetRequest(dataset=dataset, update_mask=update_mask)
+            )
+        return self._refresh_from_api(response.dataset)
 
     def update_bounds(
         self,
@@ -264,14 +280,20 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
 
         Returns:
             The updated Dataset instance with new bounds.
+
+        Raises:
+            NominalError: The request fails.
         """
-        bounds = Bounds(
-            start=_SecondsNanos.from_flexible(start).to_nanoseconds(),
-            end=_SecondsNanos.from_flexible(end).to_nanoseconds(),
+        bounds = dataset_files_pb2.DataBounds(
+            start=_SecondsNanos.from_flexible(start).to_google_timestamp(),
+            end=_SecondsNanos.from_flexible(end).to_google_timestamp(),
+            time_base=dataset_files_pb2.TIME_BASE_ABSOLUTE,
         )
-        request = scout_catalog.UpdateBoundsRequest(bounds=bounds._to_conjure())
-        self._clients.catalog.update_global_dataset_bounds(self._clients.auth_header, request, self.rid)
-        return self.refresh()
+        with translate_grpc_errors():
+            response = self._clients.datasets.UpdateDatasetBounds(
+                datasets_pb2.UpdateDatasetBoundsRequest(dataset_rid=self.rid, bounds=bounds)
+            )
+        return self._refresh_from_api(response.dataset)
 
     def _handle_ingest_response(self, response: ingest_api.IngestResponse) -> DatasetFile:
         if response.details.dataset is None:
@@ -282,14 +304,10 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
                 f"Unexpected multi-file ingest response type for dataset {response.details.dataset.dataset_rid}"
             )
 
-        return DatasetFile._from_conjure(
-            self._clients,
-            self._clients.catalog.get_dataset_file(
-                self._clients.auth_header,
-                response.details.dataset.dataset_rid,
-                response.details.dataset.dataset_file_id,
-            ),
+        file = _get_dataset_file(
+            self._clients, response.details.dataset.dataset_rid, response.details.dataset.dataset_file_id
         )
+        return DatasetFile._from_proto(self._clients, file)
 
     def _resolve_ingested_video_file(self, response: ingest_api.IngestResponse) -> VideoDatasetFile:
         details = response.details.dataset
@@ -297,10 +315,8 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
             # The backend writes `metadata.video` when it creates the dataset-file row, before segmentation is
             # dispatched — so a video ingest's row is video-typed from the moment it exists. A non-video result
             # here means the id points at a genuinely non-video file, not a not-yet-populated one.
-            raw = self._clients.catalog.get_dataset_file(
-                self._clients.auth_header, details.dataset_rid, details.dataset_file_id
-            )
-            file = _dataset_file_from_conjure(self._clients, raw)
+            raw = _get_dataset_file(self._clients, details.dataset_rid, details.dataset_file_id)
+            file = _dataset_file_from_proto(self._clients, raw)
             if isinstance(file, VideoDatasetFile):
                 return file
             raise NominalIngestError(f"ingested file {details.dataset_file_id!r} is not a video dataset file")
@@ -309,14 +325,15 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
         # Fall back to the ingest job and require exactly one produced video file.
         if response.ingest_job_rid is None:
             raise NominalIngestError("video ingest returned neither a dataset-file id nor an ingest job to track")
-        job_conjure = self._clients.ingest_jobs.get_ingest_job(self._clients.auth_header, response.ingest_job_rid)
-        job = IngestionJob._from_conjure(self._clients, job_conjure)
-        video_files = [f for f in job.dataset_files() if isinstance(f, VideoDatasetFile)]
+        files = _iter_ingest_job_files(self._clients, response.ingest_job_rid)
+        # Offset-based pages can repeat a file while the job is producing outputs.
+        video_files = {file.id: file for file in files if isinstance(file, VideoDatasetFile)}
         if len(video_files) != 1:
             raise NominalIngestError(
                 f"expected exactly one video file from ingest job {response.ingest_job_rid!r}, found {len(video_files)}"
             )
-        return video_files[0]
+        (video_file,) = video_files.values()
+        return video_file
 
     def add_tabular_data(
         self,
@@ -1297,8 +1314,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
         # handle (not a single dataset file). Return the job; callers pull outputs via `IngestionJob`.
         if resp.ingest_job_rid is None:
             raise NominalIngestError("Containerized ingest did not return an ingest job to track.")
-        job = self._clients.ingest_jobs.get_ingest_job(self._clients.auth_header, resp.ingest_job_rid)
-        return IngestionJob._from_conjure(self._clients, job)
+        return _get_submitted_ingestion_job(self._clients, resp.ingest_job_rid)
 
     def archive(self) -> None:
         """Archive this dataset.
@@ -1307,7 +1323,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
         Note:
             This does not update the instance in place; call `refresh()` to see the change reflected.
         """
-        self._clients.catalog.archive_dataset(self._clients.auth_header, self.rid)
+        _archive_dataset(self._clients.datasets, self.rid)
 
     def unarchive(self) -> None:
         """Unarchives this dataset, allowing it to show up in the 'All Datasets' pane in the UI.
@@ -1315,7 +1331,8 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
         Note:
             This does not update the instance in place; call `refresh()` to see the change reflected.
         """
-        self._clients.catalog.unarchive_dataset(self._clients.auth_header, self.rid)
+        with translate_grpc_errors():
+            self._clients.datasets.UnarchiveDataset(datasets_pb2.UnarchiveDatasetRequest(dataset_rid=self.rid))
 
     def set_retention_policy(self, policy: RetentionPolicy | None) -> None:
         """Set how long this dataset's data is retained.
@@ -1440,27 +1457,27 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
             self._clients.dataset_retention.DeleteDatasetRetentionExemption(request)
 
     @classmethod
-    def _from_conjure(cls, clients: Dataset._Clients, dataset: scout_catalog.EnrichedDataset) -> Self:
+    def _from_proto(cls, clients: Dataset._Clients, dataset: datasets_pb2.Dataset) -> Self:
         return cls(
             rid=dataset.rid,
             name=dataset.name,
-            description=dataset.description,
-            properties=properties_from_conjure(dataset.typed_properties),
+            description=dataset.description if dataset.HasField("description") else None,
+            properties=properties_from_proto(dataset.properties),
             labels=tuple(dataset.labels),
-            bounds=None if dataset.bounds is None else DatasetBounds._from_conjure(dataset.bounds),
+            bounds=Bounds._from_proto(dataset.bounds) if dataset.HasField("bounds") else None,
             is_archived=dataset.is_archived,
-            retention_policy=_policy_from_conjure(dataset.retention_policy),
+            retention_policy=_policy_from_proto(
+                dataset.retention_policy if dataset.HasField("retention_policy") else None
+            ),
             _clients=clients,
         )
 
-    def _list_files(self) -> Iterable[scout_catalog.DatasetFile]:
-        next_page_token = None
-        while True:
-            files_page = self._clients.catalog.list_dataset_files(self._clients.auth_header, self.rid, next_page_token)
-            yield from files_page.files
-            if files_page.next_page is None:
-                break
-            next_page_token = files_page.next_page
+    def _list_files(self) -> Iterable[dataset_files_pb2.DatasetFile]:
+        def request(page_token: str | None) -> dataset_files_pb2.ListDatasetFilesRequest:
+            return dataset_files_pb2.ListDatasetFilesRequest(dataset_rid=self.rid, page_token=page_token or "")
+
+        for page in paginate_grpc(self._clients.dataset_files.ListDatasetFiles, request_factory=request):
+            yield from page.dataset_files
 
     def list_files(self, *, successful_only: bool = True) -> Iterable[DatasetFile]:
         """List files ingested to this dataset.
@@ -1469,9 +1486,9 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
         """
         files = self._list_files()
         if successful_only:
-            files = filter(lambda f: f.ingest_status.type == "success", files)
+            files = filter(lambda f: f.ingest_status.HasField("succeeded"), files)
         for file in files:
-            yield _dataset_file_from_conjure(self._clients, file)
+            yield _dataset_file_from_proto(self._clients, file)
 
     def get_dataset_file(self, dataset_file_id: str) -> DatasetFile:
         """Retrieve the given dataset file by ID
@@ -1486,8 +1503,8 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
             FileNotFoundError: Details about the requested file could not be found
         """
         try:
-            raw_file = self._clients.catalog.get_dataset_file(self._clients.auth_header, self.rid, dataset_file_id)
-            return _dataset_file_from_conjure(self._clients, raw_file)
+            raw_file = _get_dataset_file(self._clients, self.rid, dataset_file_id)
+            return _dataset_file_from_proto(self._clients, raw_file)
         except Exception as ex:
             raise FileNotFoundError(
                 f"Failed to retrieve dataset file {dataset_file_id} from dataset {self.rid}"
@@ -2001,10 +2018,10 @@ class Dataset(HasRid, MarkableMixin, RefreshableConjureMixin[scout_catalog.Enric
 def _iter_search_dataset_files(
     clients: Dataset._Clients,
     dataset_rid: str,
-    query: scout_catalog.SearchDatasetFilesQuery,
+    query: dataset_files_pb2.DatasetFileQuery,
 ) -> Iterable[DatasetFile]:
-    for raw_file in search_dataset_files_paginated(clients.catalog, clients.auth_header, dataset_rid, query):
-        yield _dataset_file_from_conjure(clients, raw_file)
+    for raw_file in search_dataset_files_paginated(clients.dataset_files, dataset_rid, query):
+        yield _dataset_file_from_proto(clients, raw_file)
 
 
 def _search_dataset_files(
@@ -2020,18 +2037,20 @@ def _search_dataset_files(
 
 
 def _get_datasets(
-    auth_header: str, client: scout_catalog.CatalogService, dataset_rids: Iterable[str]
-) -> Iterable[scout_catalog.EnrichedDataset]:
-    """The datasets with these RIDs, in one request. Missing or unreadable RIDs are left out."""
-    rids = list(dataset_rids)
-    if rids:
-        yield from client.get_enriched_datasets(auth_header, scout_catalog.GetDatasetsRequest(dataset_rids=rids))
+    client: datasets_pb2_grpc.DatasetServiceStub, dataset_rids: Iterable[str]
+) -> Iterator[datasets_pb2.Dataset]:
+    """Fetch unique datasets in bounded batches, omitting missing or unreadable RIDs."""
+    unique_rids = dict.fromkeys(dataset_rids)
+    if len(unique_rids) > _MAX_BATCH_RIDS:
+        logger.warning("Fetching %d unique dataset RIDs in batches of up to %d.", len(unique_rids), _MAX_BATCH_RIDS)
+    for rids in batched(unique_rids, _MAX_BATCH_RIDS):
+        with translate_grpc_errors():
+            response = client.BatchGetDatasets(datasets_pb2.BatchGetDatasetsRequest(dataset_rids=rids))
+        yield from response.datasets
 
 
-def _get_dataset(
-    auth_header: str, client: scout_catalog.CatalogService, dataset_rid: str
-) -> scout_catalog.EnrichedDataset:
-    datasets = list(_get_datasets(auth_header, client, [dataset_rid]))
+def _get_dataset(client: datasets_pb2_grpc.DatasetServiceStub, dataset_rid: str) -> datasets_pb2.Dataset:
+    datasets = list(_get_datasets(client, [dataset_rid]))
     if not datasets:
         raise ValueError(f"dataset {dataset_rid!r} not found")
     if len(datasets) > 1:
@@ -2039,44 +2058,13 @@ def _get_dataset(
     return datasets[0]
 
 
-def _create_dataset_request(
-    name: str,
-    *,
-    description: str | None = None,
-    labels: Sequence[str] = (),
-    properties: NominalProperties | None = None,
-    workspace_rid: str | None = None,
-    marking_rids: Sequence[str] = (),
-    derived_definition: scout_catalog.CreateDerivedDefinition | None = None,
-    dataset_type: scout_catalog.DatasetBackingType | None = None,
-) -> scout_catalog.CreateDataset:
-    """Build the CreateDataset request shared by every dataset creation path.
-
-    Callers pass only the fields that differ between them; the rest is the shape the catalog API
-    expects for a client-created dataset. `channel_search_split_tag_keys` is empty because the server
-    rejects split keys on a dataset with no derived definition, and empty is what it already stores
-    for datasets created before that field existed.
-    """
-    return scout_catalog.CreateDataset(
-        name=name,
-        description=description,
-        labels=list(labels),
-        properties={},
-        typed_properties=typed_properties_to_conjure(properties) or {},
-        is_v2_dataset=True,
-        metadata={},
-        origin_metadata=scout_catalog.DatasetOriginMetadata(),
-        workspace=workspace_rid,
-        marking_rids=list(marking_rids),
-        channel_search_split_tag_keys=[],
-        derived_definition=derived_definition,
-        dataset_type=dataset_type,
-    )
+def _archive_dataset(client: datasets_pb2_grpc.DatasetServiceStub, dataset_rid: str) -> None:
+    with translate_grpc_errors():
+        client.ArchiveDataset(datasets_pb2.ArchiveDatasetRequest(dataset_rid=dataset_rid))
 
 
 def _create_dataset(
-    auth_header: str,
-    client: scout_catalog.CatalogService,
+    clients: Dataset._Clients,
     name: str,
     *,
     description: str | None = None,
@@ -2084,16 +2072,22 @@ def _create_dataset(
     properties: NominalProperties | None = None,
     workspace_rid: str | None = None,
     marking_rids: Sequence[str] | None = None,
-) -> scout_catalog.EnrichedDataset:
-    request = _create_dataset_request(
-        name,
-        description=description,
-        labels=labels,
-        properties=properties,
+    dataset_uuid: str | None = None,
+) -> Dataset:
+    request = datasets_pb2.CreateDatasetRequest(
+        dataset=datasets_pb2.Dataset(
+            name=name,
+            description=description,
+            labels=list(dict.fromkeys(labels)),
+            properties=typed_properties_to_proto(properties),
+        ),
+        dataset_uuid=dataset_uuid,
         workspace_rid=workspace_rid,
-        marking_rids=marking_rids or (),
+        marking_rids=None if marking_rids is None else list(dict.fromkeys(marking_rids)),
     )
-    return client.create_dataset(auth_header, request)
+    with translate_grpc_errors():
+        created = clients.datasets.CreateDataset(request).dataset
+    return Dataset._from_proto(clients, created)
 
 
 def _validate_journal_timestamps(

@@ -119,7 +119,6 @@ Analyst skills <guides/skills>
 
 Overview <guides/streaming/overview>
 Logs <guides/streaming/logs>
-Trigger alerts <guides/streaming/streaming-checklists>
 ```
 
 ```{toctree}
@@ -128,6 +127,7 @@ Trigger alerts <guides/streaming/streaming-checklists>
 
 Authoring checklists as code <guides/checklists/authoring>
 Data review <guides/checklists/data-review>
+Trigger alerts <guides/checklists/streaming-checklists>
 ```
 
 ```{toctree}

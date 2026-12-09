@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import time
 from pathlib import Path
 from typing import Iterator, Sequence, cast
 from unittest.mock import MagicMock, patch
@@ -59,6 +60,16 @@ def test_presigned_url_provider_caches_until_invalidated() -> None:
 
     assert provider.get_url() == "https://example.com/file/2"
     assert calls == 2
+
+
+def test_seeded_url_can_expire_before_its_first_use() -> None:
+    """Time spent listing other origin pages counts toward the first URL's refresh deadline."""
+    fetch = MagicMock(return_value="fresh")
+    provider = PresignedURLProvider(fetch_fn=fetch, ttl_secs=60.0, skew_secs=15.0, cached_url="initial")
+    with patch("nominal.core._utils.multipart_downloader.time.monotonic", return_value=time.monotonic() + 46):
+        assert provider.get_url() == "fresh"
+        assert provider.get_url() == "fresh"
+    fetch.assert_called_once_with()
 
 
 def test_planned_download_ranges_partial_final_chunk(tmp_path: Path) -> None:

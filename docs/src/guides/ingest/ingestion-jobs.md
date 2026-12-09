@@ -52,8 +52,7 @@ A builder submits once. Make a new one for the next batch.
 - `submit(runs_to_expand=["<RUN_RID>"])` widens those runs to cover the new data.
 - Files in one job share a single `nominal_ingest` tag. To tell them apart later, pass your own `tags` to each `add_*` call.
 
-If `submit` raises after sending its request, the job may still have started.
-[Search for it](#find-jobs) before you retry, so you don't ingest the files twice.
+If Nominal accepts the submission but the SDK cannot retrieve the job metadata, the exception note includes the job RID. Pass that RID to `client.get_ingestion_job()` to resume tracking it. If the submission request itself fails and you have no RID, [search for the job](#find-jobs) before retrying to avoid ingesting the files twice.
 
 (ingest-drive-revisions)=
 ## Ingest files already in a Drive
@@ -141,7 +140,7 @@ Files that failed or are still ingesting have no bounds and are left out.
 
 ## Find jobs
 
-{py:meth}`~nominal.core.NominalClient.search_ingestion_jobs` filters by dataset, creator, status, text and start time:
+{py:meth}`~nominal.core.NominalClient.search_ingestion_jobs` filters by dataset, creator, status, origin path text and creation time. An origin path search accepts up to 1,024 characters. This example finds failed jobs created in the past day.
 
 ```python
 from datetime import datetime, timedelta, timezone
@@ -153,7 +152,9 @@ failed = client.search_ingestion_jobs(
     start_time_after=datetime.now(timezone.utc) - timedelta(days=1),
 )
 for job in failed:
-    print(job.ingest_type, job.origin_files, job.nominal_url)
+    print(job.ingest_type, job.nominal_url)
 ```
 
-A job's `status` doesn't change until you call `job.refresh()`.
+Call {py:meth}`job.list_origin_files() <nominal.core.IngestionJob.list_origin_files>` to fetch the current input paths as a tuple. To process a large job one path at a time, use {py:meth}`job.iter_origin_files() <nominal.core.IngestionJob.iter_origin_files>`. Both preserve recorded order and duplicate paths.
+
+The deprecated `job.origin_files` property calls `job.list_origin_files()` on every read. If you need to reuse the same paths, keep the returned tuple.
