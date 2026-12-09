@@ -14,11 +14,11 @@ Tests cover:
   - Resumption from a complete state: a fully-recorded state causes the runner to do nothing
 
 Run with:
-    uv run pytest tests/e2e/migration/ \
+    uv run pytest python/tests/e2e/migration/ \
         --source-profile=<prod> --dest-profile=<staging> -v
 
 Run the dataset-owner impersonation check with:
-    uv run pytest tests/e2e/migration/test_migration.py \
+    uv run pytest python/tests/e2e/migration/test_migration.py \
         -k dataset_owner_with_impersonation \
         --source-profile=<source> --dest-profile=<destination> \
         --impersonation-dest-user-rid=<destination-user-rid> \

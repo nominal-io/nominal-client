@@ -24,6 +24,14 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Check for tracked files in the old Python directories
+        run: |
+          old_paths=$(git ls-files -- nominal/ packages/ tests/ docs/)
+          if [[ -n "$old_paths" ]]; then
+            echo "::error::Move these files to the corresponding directories under python/."
+            printf '%s\n' "$old_paths"
+            exit 1
+          fi
       - name: Install uv
         uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:

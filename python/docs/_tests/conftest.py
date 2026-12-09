@@ -9,10 +9,10 @@ import pytest
 
 @pytest.fixture
 def build_docs(tmp_path: Path):
-    docs = tmp_path / "docs"
+    docs = tmp_path / "python/docs"
     source = docs / "src"
     (source / "reference").mkdir(parents=True)
-    justfile = Path(__file__).resolve().parents[2] / "justfile"
+    justfile = Path(__file__).resolve().parents[3] / "justfile"
 
     def build(builder: str = "dirhtml") -> subprocess.CompletedProcess[str]:
         output = docs / "_build" / builder
