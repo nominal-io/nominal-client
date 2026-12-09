@@ -4,13 +4,15 @@ import concurrent.futures
 import logging
 import threading
 import time
+from abc import abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
 from types import TracebackType
 from typing import Any, Callable, Generic, Mapping, Self, Sequence, Type, TypeAlias
 
-from nominal.core._stream.write_stream_base import StreamType, WriteStreamBase
+from nominal.core._stream.write_stream_base import ScalarWriteStream, StreamType, WriteStreamBase
+from nominal.core.log import LogPoint
 from nominal.ts import IntegralNanosecondsUTC, _SecondsNanos
 
 logger = logging.getLogger(__name__)
@@ -170,8 +172,18 @@ DataStream: TypeAlias = WriteStreamBase[ScalarType]
 DataItem: TypeAlias = BatchItem[StreamValueType]
 """Individual item of timeseries data to stream to Nominal (scalars or arrays)."""
 
-LogStream: TypeAlias = WriteStreamBase[str]
-"""Stream type for asynchronously sending log data to the Nominal backend."""
+
+class LogStream(ScalarWriteStream[str]):
+    """Stream timestamped log messages and their per-entry arguments to a dataset."""
+
+    @abstractmethod
+    def flush(self, wait: bool = True, timeout: float | None = None) -> None:
+        """Flush buffered entries. The Rust writer always waits. Python also supports a timed wait."""
+
+    @abstractmethod
+    def _write_log_batch(self, channel: str, logs: Sequence[LogPoint]) -> None:
+        """Deliver one batch synchronously for the deprecated Dataset.write_logs method."""
+
 
 LogItem: TypeAlias = BatchItem[str]
 """Individual item of log data to stream to Nominal."""

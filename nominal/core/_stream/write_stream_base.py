@@ -10,7 +10,9 @@ from nominal.ts import IntegralNanosecondsUTC
 StreamType = TypeVar("StreamType")
 
 
-class WriteStreamBase(abc.ABC, Generic[StreamType]):
+class ScalarWriteStream(abc.ABC, Generic[StreamType]):
+    """Common enqueue and lifecycle operations for scalar data and log messages."""
+
     @abc.abstractmethod
     def __enter__(self) -> Self:
         """Create the stream as a context manager."""
@@ -91,6 +93,19 @@ class WriteStreamBase(abc.ABC, Generic[StreamType]):
             self.enqueue(channel, timestamp, value, tags)
 
     @abc.abstractmethod
+    def close(self, wait: bool = True) -> None:
+        """Close the stream.
+        Stops any process timeout threads, and flushes any remaining batches.
+
+        Args:
+            wait: If true, block until stream is closed.
+        """
+
+
+class WriteStreamBase(ScalarWriteStream[StreamType]):
+    """A data stream also accepts array and struct points."""
+
+    @abc.abstractmethod
     def enqueue_float_array(
         self,
         channel_name: str,
@@ -145,13 +160,4 @@ class WriteStreamBase(abc.ABC, Generic[StreamType]):
             tags: Key-value tags associated with the data being uploaded.
 
                 **Note:** This *must* include all `required_tags` configured for the dataset.
-        """
-
-    @abc.abstractmethod
-    def close(self, wait: bool = True) -> None:
-        """Close the stream.
-        Stops any process timeout threads, and flushes any remaining batches.
-
-        Args:
-            wait: If true, block until stream is closed.
         """

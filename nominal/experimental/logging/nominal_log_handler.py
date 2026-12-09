@@ -34,7 +34,7 @@ class NominalLogHandler(logging.Handler):
         """Initializes the handler.
 
         Args:
-            dataset: The dataset object with a `write_logs` method.
+            dataset: The dataset that receives the log entries.
             log_channel: The channel within the dataset to send logs to
             max_batch_size: The maximum number of records to hold in the queue before flushing.
             flush_interval: The maximum time to wait before flushing the queue.

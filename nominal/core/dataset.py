@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
 from io import TextIOBase
+from itertools import chain
 from pathlib import Path
 from typing import BinaryIO, Iterable, Iterator, Literal, Mapping, Protocol, Self, Sequence, TypeAlias, overload
 
@@ -14,15 +15,16 @@ from nominal_api import (
     datasource_api,
     ingest_api,
     scout_video_api,
+    storage_writer_api,
 )
+from typing_extensions import deprecated
 
 from nominal._utils import batched
 from nominal._utils.deprecation_tools import warn_on_deprecated_argument
 from nominal.core import _display
 from nominal.core._clientsbunch import ProtoWriteService
-from nominal.core._stream.batch_processor import process_log_batch
-from nominal.core._stream.factory import create_dataset_stream
-from nominal.core._stream.write_stream import DataStream, LogStream, WriteStream
+from nominal.core._stream.factory import create_dataset_stream, create_log_stream
+from nominal.core._stream.write_stream import DataStream, LogStream
 from nominal.core._types import PathLike
 from nominal.core._utils.api_tools import HasRid, RefreshableGrpcMixin
 from nominal.core._utils.api_types import NominalProperties
@@ -41,7 +43,7 @@ from nominal.core.containerized_extractor import ContainerizedExtractor, _get_co
 from nominal.core.dataset_file import DatasetFile, _get_dataset_file
 from nominal.core.filetype import FileType, FileTypes
 from nominal.core.ingestion_job import IngestionJob, _get_submitted_ingestion_job, _iter_ingest_job_files
-from nominal.core.log import LogPoint, _write_logs
+from nominal.core.log import LogPoint
 from nominal.core.marking import MarkableMixin, Marking
 from nominal.core.retention import (
     RetentionExemption,
@@ -55,7 +57,6 @@ from nominal.core.video_dataset_file import VideoDatasetFile, _dataset_file_from
 from nominal.exceptions import NominalIngestError, NominalVideoTimestampModeError
 from nominal.protos.authentication.users.v1 import users_pb2_grpc
 from nominal.protos.authorization.roles.v1 import roles_pb2_grpc
-from nominal.protos.channel_writer.v1 import nominal_channel_writer_pb2_grpc
 from nominal.protos.channelmetadata.v1 import channel_metadata_pb2
 from nominal.protos.datasets.v1 import dataset_files_pb2, datasets_pb2, datasets_pb2_grpc
 from nominal.protos.seriesmetadata.v1 import series_metadata_pb2, series_metadata_pb2_grpc
@@ -111,7 +112,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         @property
         def units(self) -> units_pb2_grpc.UnitsServiceStub: ...
         @property
-        def storage_writer(self) -> nominal_channel_writer_pb2_grpc.NominalChannelWriterServiceStub: ...
+        def storage_writer(self) -> storage_writer_api.NominalChannelWriterService: ...
         @property
         def proto_write(self) -> ProtoWriteService: ...
         @property
@@ -1565,67 +1566,38 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         self,
         batch_size: int = 50_000,
         max_wait: timedelta = timedelta(seconds=1),
+        implementation: Literal["rust", "python"] | None = None,
     ) -> LogStream:
-        """Stream to asynchronously write log data to a dataset.
+        """Open a log stream. Enqueue immediately or use it as a context manager.
 
         Args:
-            batch_size: Number of records to upload at a time to Nominal.
-
-                **Note:** Raising this may improve performance in high latency scenarios.
-            max_wait: Maximum number of seconds to allow data to be locally buffered
-                before streaming to Nominal.
+            batch_size: Maximum number of entries to buffer per batch.
+            max_wait: Maximum buffering delay.
+            implementation: Defaults to Rust when the native wheel is available and the client uses
+                standard TLS and headers. Select `"python"` for the Python writer. Explicit Rust
+                selection requires a supported wheel and compatible client configuration.
 
         Returns:
-            Write stream object configured to send logs to nominal. This may be used as a context manager
-            (so that resources are automatically released upon exiting the context), or if not used as a context
-            manager, should be explicitly `close()`-ed once no longer needed.
+            An open stream. Context exit or `close()` waits for buffered writes. The Rust stream
+            raises on delivery failure. The Python background worker logs delivery failures.
         """
-        return WriteStream.create(
-            batch_size=batch_size,
-            max_wait=max_wait,
-            process_batch=lambda batch: process_log_batch(batch, self.rid, storage_writer=self._clients.storage_writer),
-        )
+        return create_log_stream(self.rid, self._clients, batch_size, max_wait, implementation)
 
+    @deprecated("Dataset.write_logs is deprecated. Use Dataset.get_log_stream() and enqueue each log entry.")
     def write_logs(self, logs: Iterable[LogPoint], channel_name: str = "logs", batch_size: int = 1000) -> None:
-        r"""Stream logs to the datasource.
+        """Send log entries synchronously, waiting for each batch before consuming the next.
 
-        This method executes synchronously, i.e. it blocks until all logs are sent to the API.
-        Logs are sent in batches. The logs can be any iterable of LogPoints, including a generator.
-
-        Args:
-            logs: LogPoints to stream to Nominal.
-            channel_name: Name of the channel to stream logs to.
-            batch_size: Number of logs to send to the API at a time.
-
-        Raises:
-            NominalError: If a log batch cannot be written. Earlier batches may already have been written.
-
-        Example:
-            ```python
-            from typing import Iterable
-
-            from nominal.core import LogPoint
-
-            def parse_logs_from_file(file_path: str) -> Iterable[LogPoint]:
-                # 2025-04-08T14:26:28.679052Z [INFO] Sent ACTUATE_MOTOR command
-                with open(file_path, "r") as f:
-                    for line in f:
-                        timestamp, level, message = line.removesuffix("\n").split(maxsplit=2)
-                        yield LogPoint.create(timestamp, message, {"level": level.removeprefix("[").removesuffix("]")})
-
-            dataset = client.get_dataset("dataset_rid")
-            logs = parse_logs_from_file("logs.txt")
-            dataset.write_logs(logs)
-            ```
-
+        Deprecated:
+            Use `get_log_stream()` as a context manager and call
+            `stream.enqueue(channel_name, point.timestamp, point.message, point.args)`.
         """
-        _write_logs(
-            client=self._clients.storage_writer,
-            data_source_rid=self.rid,
-            logs=logs,
-            channel_name=channel_name,
-            batch_size=batch_size,
-        )
+        batches = iter(batched(logs, batch_size))
+        first_batch = next(batches, None)
+        if first_batch is None:
+            return
+        with self.get_log_stream(batch_size=batch_size) as stream:
+            for batch in chain((first_batch,), batches):
+                stream._write_log_batch(channel_name, batch)
 
     def get_channel(self, name: str) -> Channel:
         for channel in self.get_channels(names=[name]):
