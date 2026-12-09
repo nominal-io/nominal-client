@@ -38,6 +38,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_MAX_RIDS_PER_INGEST_JOB_FILTER = 1000
+_MAX_TAGS_PER_FILE_FILTER = 100
+
 
 class AssetMatch(Enum):
     """How a set of asset rids should be matched when searching for events.
@@ -299,23 +302,26 @@ def create_search_ingest_jobs_query(
         max_children=100,
     )
     filters: list[ingest_jobs_pb2.IngestJobFilter] = []
-    max_rids = 1000
     unique_datasets = dict.fromkeys(dataset_rids)
     unique_creators = dict.fromkeys(creator_rids)
     for rids in (unique_datasets, unique_creators):
-        if len(rids) > max_rids:
-            logger.warning("Splitting %d distinct ingest-job search RIDs into groups of up to %d.", len(rids), max_rids)
+        if len(rids) > _MAX_RIDS_PER_INGEST_JOB_FILTER:
+            logger.warning(
+                "Splitting %d distinct ingest-job search RIDs into groups of up to %d.",
+                len(rids),
+                _MAX_RIDS_PER_INGEST_JOB_FILTER,
+            )
 
     if unique_datasets:
         datasets = [
             ingest_jobs_pb2.IngestJobFilter(dataset_rids=ingest_jobs_pb2.IngestJobDatasetRidsFilter(dataset_rids=batch))
-            for batch in batched(unique_datasets, max_rids)
+            for batch in batched(unique_datasets, _MAX_RIDS_PER_INGEST_JOB_FILTER)
         ]
         filters.append(groups.join(QueryOperator.OR, datasets))
     if unique_creators:
         creators = [
             ingest_jobs_pb2.IngestJobFilter(created_by=ingest_jobs_pb2.IngestJobCreatorRidsFilter(user_rids=batch))
-            for batch in batched(unique_creators, max_rids)
+            for batch in batched(unique_creators, _MAX_RIDS_PER_INGEST_JOB_FILTER)
         ]
         filters.append(groups.join(QueryOperator.OR, creators))
     if statuses:
@@ -382,10 +388,11 @@ def create_search_dataset_files_query(
     if not file_tags:
         return range_query
     clauses = [range_query] if start is not None or end is not None else []
-    max_tags = 100
-    if len(file_tags) > max_tags:
-        logger.warning("Splitting %d dataset-file search tags into groups of up to %d.", len(file_tags), max_tags)
-    for group in batched(file_tags.items(), max_tags):
+    if len(file_tags) > _MAX_TAGS_PER_FILE_FILTER:
+        logger.warning(
+            "Splitting %d dataset-file search tags into groups of up to %d.", len(file_tags), _MAX_TAGS_PER_FILE_FILTER
+        )
+    for group in batched(file_tags.items(), _MAX_TAGS_PER_FILE_FILTER):
         clauses.append(
             dataset_files_pb2.DatasetFileQuery(additional_file_tags=dataset_files_pb2.FileTagFilter(tags=dict(group)))
         )
