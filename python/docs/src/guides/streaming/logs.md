@@ -48,14 +48,14 @@ with dataset.get_log_stream() as stream:
 For a log stream, `tags` are the entry's arguments.
 One stream can write to several log channels.
 
-The stream logs upload failures rather than raising them, so check the client's logs.
-To send synchronously and raise on errors, use {py:meth}`~nominal.core.Dataset.write_logs`:
+The client uses the Rust log writer from `nominal-streaming` when the wheel is available.
+Select `implementation="rust"` to require it or `implementation="python"` to use the Python writer.
+Clients with extra headers or a custom CA bundle default to Python so every request uses their configuration.
 
-```python
-dataset.write_logs(parse_logs("engine.log"), channel_name="engine_logs")
-```
-
-Both can send some batches before one fails, so a retry may duplicate entries.
+The Rust writer waits for delivery on `flush()` and `close()` and raises on failure.
+Select the Python writer for nonblocking or timed flushes. Its background worker logs upload failures.
+A retry after partial delivery may duplicate entries.
+{py:meth}`~nominal.core.Dataset.write_logs` is deprecated. Use the stream shown above for new code.
 
 ## View the logs
 

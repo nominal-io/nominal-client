@@ -5,14 +5,54 @@ import warnings
 from datetime import timedelta
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
+import certifi
+
+from nominal.core._stream.batch_processor import PythonLogStream, process_log_batch
 from nominal.core._stream.batch_processor_proto import process_batch
-from nominal.core._stream.write_stream import DataStream, WriteStream
+from nominal.core._stream.write_stream import DataStream, LogStream, WriteStream
 from nominal.core._types import PathLike
 
 if TYPE_CHECKING:
     from nominal.core.dataset import Dataset
 
 logger = logging.getLogger(__name__)
+
+
+def create_log_stream(
+    dataset_rid: str,
+    clients: Dataset._Clients,
+    batch_size: int,
+    max_wait: timedelta,
+    implementation: Literal["rust", "python"] | None,
+) -> LogStream:
+    """Open the requested log writer with the dataset's client configuration."""
+    if implementation not in (None, "rust", "python"):
+        raise ValueError(f"Unknown log stream implementation: {implementation!r}")
+    if clients.header_provider is not None or clients.trust_store_path not in (None, certifi.where()):
+        # The native wheel accepts a token and base URL, but no extra headers or CA bundle.
+        if implementation == "rust":
+            raise ValueError("Use implementation='python' for custom request headers or TLS trust stores.")
+        implementation = "python"
+
+    if implementation != "python":
+        try:
+            from nominal.core._stream.rust_log_stream import RustLogStream
+        except ImportError as exc:
+            if implementation == "rust":
+                raise ImportError(
+                    "implementation='rust' requires nominal-streaming. Install it with: pip install nominal-streaming"
+                ) from exc
+            logger.info("nominal-streaming is unavailable. Using the Python log stream.")
+        else:
+            return RustLogStream(clients, dataset_rid, batch_size, max_wait)
+
+    return PythonLogStream.create(
+        batch_size=batch_size,
+        max_wait=max_wait,
+        process_batch=lambda batch: process_log_batch(
+            batch, dataset_rid, auth_header=clients.auth_header, storage_writer=clients.storage_writer
+        ),
+    )
 
 
 def create_dataset_stream(
