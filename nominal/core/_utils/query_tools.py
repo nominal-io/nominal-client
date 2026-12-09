@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_MAX_QUERY_GROUP_CHILDREN = 100
 _MAX_RIDS_PER_INGEST_JOB_FILTER = 1000
 _MAX_TAGS_PER_FILE_FILTER = 100
 
@@ -302,7 +303,7 @@ def create_search_ingest_jobs_query(
     groups = QueryGroups.create(
         ingest_jobs_pb2.IngestJobFilter,
         lambda children: ingest_jobs_pb2.IngestJobFilterList(filters=children),
-        max_children=100,
+        max_children=_MAX_QUERY_GROUP_CHILDREN,
     )
     filters: list[ingest_jobs_pb2.IngestJobFilter] = []
     dataset_rids = dict.fromkeys(rid_from_instance_or_string(dataset) for dataset in datasets or ())
@@ -403,7 +404,7 @@ def create_search_dataset_files_query(
     return QueryGroups.create(
         dataset_files_pb2.DatasetFileQuery,
         lambda children: dataset_files_pb2.DatasetFileQueryList(queries=children),
-        max_children=100,
+        max_children=_MAX_QUERY_GROUP_CHILDREN,
     ).join(QueryOperator.AND, clauses)
 
 
@@ -418,7 +419,9 @@ def create_search_datasets_query(
     archive_status: ArchiveStatusFilter = ArchiveStatusFilter.NOT_ARCHIVED,
 ) -> datasets_pb2.DatasetQuery:
     groups = QueryGroups.create(
-        datasets_pb2.DatasetQuery, lambda children: datasets_pb2.DatasetQueryList(queries=children), max_children=100
+        datasets_pb2.DatasetQuery,
+        lambda children: datasets_pb2.DatasetQueryList(queries=children),
+        max_children=_MAX_QUERY_GROUP_CHILDREN,
     )
     queries = [_backfill_dataset_archive_query_clause(archive_status, groups)]
     if search_text is not None:
