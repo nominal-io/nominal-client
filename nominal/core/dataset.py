@@ -39,9 +39,9 @@ from nominal.core._utils.query_tools import create_search_dataset_files_query
 from nominal.core.bounds import Bounds
 from nominal.core.channel import BatchAddChannelsResult, Channel, ChannelDataType, CreateChannelRequest
 from nominal.core.containerized_extractor import ContainerizedExtractor, _get_containerized_extractor
-from nominal.core.dataset_file import DatasetFile, _get_dataset_file, _iter_ingest_job_files
+from nominal.core.dataset_file import DatasetFile, _get_dataset_file
 from nominal.core.filetype import FileType, FileTypes
-from nominal.core.ingestion_job import IngestionJob, _get_submitted_ingestion_job
+from nominal.core.ingestion_job import IngestionJob, _get_submitted_ingestion_job, _iter_ingest_job_files
 from nominal.core.log import LogPoint, _write_logs
 from nominal.core.marking import MarkableMixin, Marking
 from nominal.core.retention import (
@@ -52,7 +52,7 @@ from nominal.core.retention import (
 )
 from nominal.core.unit import UnitMapping, _error_on_invalid_units, _unit_symbol_from_unit_like
 from nominal.core.video import _build_video_file_timestamp_manifest
-from nominal.core.video_dataset_file import VideoDatasetFile
+from nominal.core.video_dataset_file import VideoDatasetFile, _dataset_file_from_proto
 from nominal.exceptions import NominalIngestError, NominalVideoTimestampModeError
 from nominal.protos.authentication.users.v1 import users_pb2_grpc
 from nominal.protos.authorization.roles.v1 import roles_pb2_grpc
@@ -316,7 +316,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
             # dispatched — so a video ingest's row is video-typed from the moment it exists. A non-video result
             # here means the id points at a genuinely non-video file, not a not-yet-populated one.
             raw = _get_dataset_file(self._clients, details.dataset_rid, details.dataset_file_id)
-            file = DatasetFile._from_proto(self._clients, raw)
+            file = _dataset_file_from_proto(self._clients, raw)
             if isinstance(file, VideoDatasetFile):
                 return file
             raise NominalIngestError(f"ingested file {details.dataset_file_id!r} is not a video dataset file")
@@ -1488,7 +1488,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         if successful_only:
             files = filter(lambda f: f.ingest_status.HasField("succeeded"), files)
         for file in files:
-            yield DatasetFile._from_proto(self._clients, file)
+            yield _dataset_file_from_proto(self._clients, file)
 
     def get_dataset_file(self, dataset_file_id: str) -> DatasetFile:
         """Retrieve the given dataset file by ID
@@ -1504,7 +1504,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         """
         try:
             raw_file = _get_dataset_file(self._clients, self.rid, dataset_file_id)
-            return DatasetFile._from_proto(self._clients, raw_file)
+            return _dataset_file_from_proto(self._clients, raw_file)
         except Exception as ex:
             raise FileNotFoundError(
                 f"Failed to retrieve dataset file {dataset_file_id} from dataset {self.rid}"
@@ -2021,7 +2021,7 @@ def _iter_search_dataset_files(
     query: dataset_files_pb2.DatasetFileQuery,
 ) -> Iterable[DatasetFile]:
     for raw_file in search_dataset_files_paginated(clients.dataset_files, dataset_rid, query):
-        yield DatasetFile._from_proto(clients, raw_file)
+        yield _dataset_file_from_proto(clients, raw_file)
 
 
 def _search_dataset_files(

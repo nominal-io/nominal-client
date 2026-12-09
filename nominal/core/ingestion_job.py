@@ -15,11 +15,12 @@ from nominal.core.bounds import Bounds
 from nominal.core.dataset_file import (
     DatasetFile,
     _deadline_from,
-    _iter_ingest_job_files,
     _poll_files_once,
     _sleep_until_next_poll,
 )
+from nominal.core.video_dataset_file import _dataset_file_from_proto
 from nominal.exceptions import NominalError, NominalIngestFailed, NominalIngestTimeout
+from nominal.protos.datasets.v1 import dataset_files_pb2
 from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2, ingest_jobs_pb2_grpc
 from nominal.ts import IntegralNanosecondsUTC
 
@@ -333,6 +334,17 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
                 raise self._timeout_error(pending)
 
         self._report_terminal_state(seen_file_ids)
+
+
+def _iter_ingest_job_files(clients: DatasetFile._Clients, job_rid: str) -> Iterable[DatasetFile]:
+    """Yield the visible dataset files produced by a job in service order."""
+
+    def request(page_token: str | None) -> dataset_files_pb2.ListIngestJobDatasetFilesRequest:
+        return dataset_files_pb2.ListIngestJobDatasetFilesRequest(ingest_job_rid=job_rid, page_token=page_token or "")
+
+    for page in paginate_grpc(clients.dataset_files.ListIngestJobDatasetFiles, request_factory=request):
+        for dataset_file in page.dataset_files:
+            yield _dataset_file_from_proto(clients, dataset_file)
 
 
 def _get_submitted_ingestion_job(clients: IngestionJob._Clients, rid: str) -> IngestionJob:

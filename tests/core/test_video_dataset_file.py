@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from nominal.core.dataset_file import DatasetFile, IngestStatus
-from nominal.core.video_dataset_file import VideoDatasetFile
+from nominal.core.video_dataset_file import VideoDatasetFile, _dataset_file_from_proto
 from nominal.protos.datasets.v1 import dataset_files_pb2 as files_pb
 from nominal.protos.ingest.v2 import video_ingest_pb2
 
@@ -42,9 +42,10 @@ def _catalog_file_bean(
     ids=["video-arm", "no-metadata"],
 )
 def test_dispatch_specializes_only_video_rows(bean: files_pb.DatasetFile, expected_type: type):
-    """Rows carrying video metadata specialize to the video wrapper."""
-    result = DatasetFile._from_proto(MagicMock(), bean)
-    assert type(result) is expected_type
+    """Mixed Catalog rows select a subtype, while explicit base construction always builds a plain file."""
+    clients = MagicMock()
+    assert type(_dataset_file_from_proto(clients, bean)) is expected_type
+    assert type(DatasetFile._from_proto(clients, bean)) is DatasetFile
 
 
 @pytest.mark.parametrize("segments", [None, SEGMENTS], ids=["absent", "present"])

@@ -136,7 +136,7 @@ class VideoDatasetFile(DatasetFile):
             raise ValueError(f"dataset file {dataset_file.id!r} has no video metadata")
         video_meta = dataset_file.metadata.video
         segment = video_meta.segments_summary if video_meta.HasField("segments_summary") else None
-        base = DatasetFile._from_common_fields(clients, dataset_file)
+        base = DatasetFile._from_proto(clients, dataset_file)
         return cls(
             id=base.id,
             dataset_rid=base.dataset_rid,
@@ -159,3 +159,10 @@ class VideoDatasetFile(DatasetFile):
             media_frame_rate=None if segment is None else segment.media_frame_rate,
             scale_factor=None if segment is None else segment.scale_factor,
         )
+
+
+def _dataset_file_from_proto(clients: DatasetFile._Clients, dataset_file: dataset_files_pb2.DatasetFile) -> DatasetFile:
+    """Select the SDK file type for a Catalog row that may contain video metadata."""
+    if dataset_file.metadata.HasField("video"):
+        return VideoDatasetFile._from_proto(clients, dataset_file)
+    return DatasetFile._from_proto(clients, dataset_file)
