@@ -83,7 +83,7 @@ def _catalog_parameter(declaration: _Parameter) -> dict[str, Any]:
         parameter["type"] = "double"
     default = declaration.default
     if isinstance(default, str):
-        parameter["default"] = default
+        parameter["default"] = str.__str__(default)
     elif "type" in parameter and isinstance(default, (int, float)):
         encoded = _extractor_argument_string(spec.name, default)
         if declaration.declared_type is float and not math.isfinite(float(encoded)):

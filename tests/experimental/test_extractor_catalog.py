@@ -3,9 +3,11 @@
 import json
 from dataclasses import asdict
 from datetime import UTC, datetime
+from enum import Enum
 from pathlib import Path
 
 import pytest
+import yaml
 
 from nominal import ts
 from nominal.experimental import extractor as ex
@@ -90,6 +92,15 @@ def test_catalog_parameter_types_and_defaults(options, expected):
     """Export built-in types and wire defaults without guessing custom converter result types."""
     (parameter,) = make_extractor(parameter=options).catalog_manifest(**IDENTITY)["parameters"]
     assert parameter == {"environment_variable": "STRIDE", "name": "stride", "description": "Sample stride", **expected}
+
+
+def test_string_enum_default_round_trips_through_catalog_yaml():
+    class Mode(str, Enum):
+        FAST = "fast"
+
+    extractor = make_extractor(parameter={"type": str, "default": Mode.FAST})
+    manifest = extractor.catalog_manifest(**IDENTITY)
+    assert yaml.safe_load(yaml.safe_dump(manifest))["parameters"][0]["default"] == "fast"
 
 
 def test_double_default_must_fit_a_finite_double():
