@@ -37,20 +37,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_DATASET_GROUPS = QueryGroups(
-    datasets_pb2.DatasetQuery, lambda children: datasets_pb2.DatasetQueryList(queries=children), max_children=100
-)
-_DATASET_FILE_GROUPS = QueryGroups(
-    dataset_files_pb2.DatasetFileQuery,
-    lambda children: dataset_files_pb2.DatasetFileQueryList(queries=children),
-    max_children=100,
-)
-_INGEST_JOB_GROUPS = QueryGroups(
-    ingest_jobs_pb2.IngestJobFilter,
-    lambda children: ingest_jobs_pb2.IngestJobFilterList(filters=children),
-    max_children=100,
-)
-
 
 class AssetMatch(Enum):
     """How a set of asset rids should be matched when searching for events.
@@ -99,7 +85,9 @@ def _numeric_equality(name: str, value: float) -> types_pb2.NumericPropertyPredi
     return types_pb2.NumericPropertyPredicate(name=name, operator=types_pb2.EQ, value=value)
 
 
-def _backfill_dataset_archive_query_clause(archive_status: ArchiveStatusFilter) -> datasets_pb2.DatasetQuery:
+def _backfill_dataset_archive_query_clause(
+    archive_status: ArchiveStatusFilter, groups: QueryGroups[datasets_pb2.DatasetQuery]
+) -> datasets_pb2.DatasetQuery:
     match archive_status:
         case ArchiveStatusFilter.NOT_ARCHIVED:
             return datasets_pb2.DatasetQuery(is_archived=False)
@@ -108,7 +96,7 @@ def _backfill_dataset_archive_query_clause(archive_status: ArchiveStatusFilter) 
         case ArchiveStatusFilter.ANY:
             # An explicit OR avoids relying on server defaults for an absent archive filter.
             states = [datasets_pb2.DatasetQuery(is_archived=True), datasets_pb2.DatasetQuery(is_archived=False)]
-            return _DATASET_GROUPS.join("or", states)
+            return groups.join("or", states)
     raise ValueError(f"Unexpected archive status for dataset search: {archive_status}")
 
 
@@ -308,19 +296,24 @@ def create_search_ingest_jobs_query(
     start_time_before: str | datetime | IntegralNanosecondsUTC | None = None,
     workspace_rid: str | None = None,
 ) -> ingest_jobs_pb2.IngestJobFilter | None:
+    groups = QueryGroups(
+        ingest_jobs_pb2.IngestJobFilter,
+        lambda children: ingest_jobs_pb2.IngestJobFilterList(filters=children),
+        max_children=100,
+    )
     filters: list[ingest_jobs_pb2.IngestJobFilter] = []
     if dataset_rids:
         datasets = [
             ingest_jobs_pb2.IngestJobFilter(dataset_rids=ingest_jobs_pb2.IngestJobDatasetRidsFilter(dataset_rids=batch))
             for batch in _ingest_job_rid_batches(dataset_rids)
         ]
-        filters.append(_INGEST_JOB_GROUPS.join("or", datasets))
+        filters.append(groups.join("or", datasets))
     if creator_rids:
         creators = [
             ingest_jobs_pb2.IngestJobFilter(created_by=ingest_jobs_pb2.IngestJobCreatorRidsFilter(user_rids=batch))
             for batch in _ingest_job_rid_batches(creator_rids)
         ]
-        filters.append(_INGEST_JOB_GROUPS.join("or", creators))
+        filters.append(groups.join("or", creators))
     if statuses:
         status_filter = ingest_jobs_pb2.IngestJobStatusFilter(
             statuses=[status._to_proto() for status in dict.fromkeys(statuses)]
@@ -337,7 +330,7 @@ def create_search_ingest_jobs_query(
         filters.append(ingest_jobs_pb2.IngestJobFilter(create_time_range=bounds))
     if workspace_rid is not None:
         filters.append(ingest_jobs_pb2.IngestJobFilter(workspace_rid=workspace_rid))
-    return _INGEST_JOB_GROUPS.join("and", filters) if filters else None
+    return groups.join("and", filters) if filters else None
 
 
 def create_search_checklists_query(
@@ -390,7 +383,11 @@ def create_search_dataset_files_query(
             dataset_files_pb2.DatasetFileQuery(additional_file_tags=dataset_files_pb2.FileTagFilter(tags=dict(group)))
         )
 
-    return _DATASET_FILE_GROUPS.join("and", clauses)
+    return QueryGroups(
+        dataset_files_pb2.DatasetFileQuery,
+        lambda children: dataset_files_pb2.DatasetFileQueryList(queries=children),
+        max_children=100,
+    ).join("and", clauses)
 
 
 def create_search_datasets_query(
@@ -403,7 +400,10 @@ def create_search_datasets_query(
     workspace_rid: str | None = None,
     archive_status: ArchiveStatusFilter = ArchiveStatusFilter.NOT_ARCHIVED,
 ) -> datasets_pb2.DatasetQuery:
-    queries = [_backfill_dataset_archive_query_clause(archive_status)]
+    groups = QueryGroups(
+        datasets_pb2.DatasetQuery, lambda children: datasets_pb2.DatasetQueryList(queries=children), max_children=100
+    )
+    queries = [_backfill_dataset_archive_query_clause(archive_status, groups)]
     if search_text is not None:
         queries.append(datasets_pb2.DatasetQuery(search_text=search_text))
     if exact_match is not None:
@@ -425,11 +425,11 @@ def create_search_datasets_query(
         queries.append(datasets_pb2.DatasetQuery(created_at_or_after=timestamp))
     if workspace_rid is not None:
         queries.append(datasets_pb2.DatasetQuery(workspace_rid=workspace_rid))
-    if len(queries) > _DATASET_GROUPS.max_children:
+    if len(queries) > groups.max_children:
         logger.warning(
-            "Splitting %d dataset search clauses into groups of up to %d.", len(queries), _DATASET_GROUPS.max_children
+            "Splitting %d dataset search clauses into groups of up to %d.", len(queries), groups.max_children
         )
-    return _DATASET_GROUPS.join("and", queries, wrap_single=True)
+    return groups.join("and", queries, wrap_single=True)
 
 
 def create_search_runs_query(  # noqa: PLR0912
