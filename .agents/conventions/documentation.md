@@ -4,7 +4,7 @@ These conventions apply to new and changed code. Read the affected implementatio
 callers alongside this guide; examples do not require unrelated code to be normalized.
 
 The site uses Sphinx autodoc and Napoleon for SDK docstrings, and MyST for Markdown pages.
-Read the [site setup](../../docs/AGENTS.md) and [renderer configuration](../../docs/conf.py)
+Read the [site setup](../../python/docs/AGENTS.md) and [renderer configuration](../../python/docs/conf.py)
 even when only SDK source files change. This guide owns authoring conventions; the site
 guide owns reference layout, navigation, and build setup.
 
@@ -38,17 +38,17 @@ guide owns reference layout, navigation, and build setup.
   backticks use the configured Python object role: resolvable objects become links,
   otherwise they render as code. Double backticks force literal code, such as parameter
   names and expressions. Choose by meaning; do not mechanically normalize the repository.
-  Markdown pages under `docs/src/` use MyST syntax directly.
+  Markdown pages under `python/docs/src/` use MyST syntax directly.
 - Put placeholders and literal expressions in supported inline code or fenced blocks;
   unescaped `<placeholder>` text can disappear as HTML. Preserve useful operators and
   examples rather than banning angle brackets.
 - Document public constants with attribute docstrings immediately after their assignments,
-  as in [nominal.ts](../../nominal/ts/__init__.py). Keep ordinary comments ordinary:
+  as in [nominal.ts](../../python/nominal/ts/__init__.py). Keep ordinary comments ordinary:
   do not turn them into `#:` documentation comments or add `:meta private:` markers.
   Reference visibility already follows existing dataclass `repr=False` metadata, and
   constructor signatures leave out `_`-prefixed fields.
 
-Example layout, using the behavior of [Channel.update](../../nominal/core/channel.py):
+Example layout, using the behavior of [Channel.update](../../python/nominal/core/channel.py):
 
 ````python
 """Replace channel metadata and refresh the local instance.
@@ -72,7 +72,7 @@ Example:
 
 - Prefer native Sphinx features and package exports over custom parsers, duplicated API
   catalogs, or manually synchronized member lists. Use the current
-  [reference setup](../../docs/AGENTS.md) for ordering and visibility; do not reorder SDK
+  [reference setup](../../python/docs/AGENTS.md) for ordering and visibility; do not reorder SDK
   definitions or change runtime metadata just to alter the rendered presentation.
 - When a docstring does not fit the supported conventions, first fix its structure while
   preserving its meaning and parameter-note placement. Use the existing fence extension

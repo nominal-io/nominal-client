@@ -7,7 +7,7 @@ callers alongside this guide; examples do not require unrelated code to be norma
 
 Start with the caller's workflow and the generated response type. Find a neighboring
 wrapper using the same transport and lifecycle; copy its responsibilities, not its whole
-shape. [Secret](../../nominal/core/secret.py) and [Attachment](../../nominal/core/attachment.py)
+shape. [Secret](../../python/nominal/core/secret.py) and [Attachment](../../python/nominal/core/attachment.py)
 are small gRPC examples. A value object without identity or remote state does not need
 service clients or refresh machinery.
 
@@ -17,20 +17,20 @@ service clients or refresh machinery.
    Avoid hidden network calls just to populate a field during conversion.
 2. **Convert in one place.** Put `_from_conjure` or `_from_proto` on the wrapper and reuse
    it from every construction path. For refreshable resources, use the appropriate mixin
-   described below. Preserve context the response omits; [ContainerImage](../../nominal/core/container_image.py)
+   described below. Preserve context the response omits; [ContainerImage](../../python/nominal/core/container_image.py)
    carries its workspace through conversion and refresh explicitly.
 3. **Wire only what is needed.** Declare the services used by the wrapper in its `_Clients`
    protocol. If the service is new to the SDK, add it to
-   [ClientsBunch](../../nominal/core/_clientsbunch.py) and its existing factory construction.
+   [ClientsBunch](../../python/nominal/core/_clientsbunch.py) and its existing factory construction.
    Reuse that transport setup so authentication, configuration, and retries stay centralized.
 4. **Make the object reachable.** Add the relevant client or parent-resource method and
-   export the public type from [nominal.core](../../nominal/core/__init__.py). Check existing
+   export the public type from [nominal.core](../../python/nominal/core/__init__.py). Check existing
    construction paths such as search, clone, and template creation when extending an object.
    Add only the entry points the feature needs, not a complete CRUD surface by habit.
 
 Document how callers obtain and use the object. Test the conversion or lifecycle behavior
 that could go wrong: field presence, units, context preservation, or refreshing the same
-instance. [Container image tests](../../tests/core/test_container_image.py) show these cases;
+instance. [Container image tests](../../python/tests/core/test_container_image.py) show these cases;
 there is no need to reproduce their entire suite for a smaller object.
 
 ## Adding an API route
@@ -53,7 +53,7 @@ Check the omission, empty-value, and failure contracts below before choosing def
 
 Describe caller-visible behavior in the docstring, including what completion means for
 asynchronous operations. Test meaningful SDK decisions rather than forwarding alone:
-[secret tests](../../tests/core/test_secret.py) cover omitted versus cleared fields,
+[secret tests](../../python/tests/core/test_secret.py) cover omitted versus cleared fields,
 error translation, and pagination. Follow the [test](testing.md) and
 [documentation](documentation.md) guides, and use the validation commands in `AGENTS.md`.
 
@@ -102,8 +102,8 @@ migrations. Keep supported imports, signatures, and behavior working during the 
 Private implementation details can be removed directly once their callers are updated.
 
 - Use `typing_extensions.deprecated` for whole APIs, following the existing decorators in
-  [VideoFile](../../nominal/core/video_file.py). For individual arguments, inspect the
-  [deprecation helpers](../../nominal/_utils/deprecation_tools.py) and choose one that fits
+  [VideoFile](../../python/nominal/core/video_file.py). For individual arguments, inspect the
+  [deprecation helpers](../../python/nominal/_utils/deprecation_tools.py) and choose one that fits
   the actual signature. Verify positional and keyword handling rather than assuming every
   helper supports every call shape. Preserve omitted-versus-explicit-value semantics.
 - Make warnings actionable: name the old API, the replacement, and any migration caveat.
@@ -120,7 +120,7 @@ Private implementation details can be removed directly once their callers are up
 - Test what the transition could break: old calls still work, the warning has the intended
   category/message and caller location, and replacement calls do not warn. Use focused
   cases rather than repeating the replacement's entire test suite. See
-  [warning tests](../../tests/test_deprecation_tools.py). Keep warning filters narrow;
+  [warning tests](../../python/tests/test_deprecation_tools.py). Keep warning filters narrow;
   do not silence warnings globally to make legacy tests pass.
 
 When removal is agreed, check public exports, aliases, examples, and callers together.
@@ -146,11 +146,11 @@ keeping coverage for the replacement's behavior.
   arguments and orchestration helpers private rather than exporting every backend operation.
   A cleanup must preserve established aliases and signatures unless explicitly deprecated.
 - Reuse `RefreshableConjureMixin`, `RefreshableGrpcMixin`, or `RefreshableMixin` in
-  `nominal/core/_utils/api_tools.py` as appropriate. Updates should refresh the same
+  `python/nominal/core/_utils/api_tools.py` as appropriate. Updates should refresh the same
   instance from the authoritative response through `_refresh_from_api`; do not add
   competing refresh helpers or call `update_dataclass` directly in update methods.
   Preserve context absent from transport responses, such as the object's workspace.
-  See `nominal/core/attachment.py` and `tests/core/test_container_image.py`.
+  See `python/nominal/core/attachment.py` and `python/tests/core/test_container_image.py`.
 - Reuse existing RID, timestamp, pagination, label, and property conversion helpers.
   Keep transport conversion in the owning wrapper and domain validation in its owning
   layer. Translate only exceptions that the layer owns; preserve unrelated exceptions
@@ -168,19 +168,19 @@ keeping coverage for the replacement's behavior.
 - Frozen wrappers are snapshots with a supported in-place refresh path, not deeply
   immutable values. Keep read-only mappings/sequences consistent with neighboring wrappers;
   do not expose mutable transport collections or assume a cached derived value survives
-  refresh. See [Attachment](../../nominal/core/attachment.py) and
-  [refresh helpers](../../nominal/core/_utils/api_tools.py).
+  refresh. See [Attachment](../../python/nominal/core/attachment.py) and
+  [refresh helpers](../../python/nominal/core/_utils/api_tools.py).
 - Workspace selection is centralized. A resource's existing workspace, an explicit selector,
   the client's default, and an all-workspaces search are different contracts. Reuse
-  [client selection](../../nominal/core/client.py) and
-  [resolution](../../nominal/core/_clientsbunch.py); do not resolve a default during every
+  [client selection](../../python/nominal/core/client.py) and
+  [resolution](../../python/nominal/core/_clientsbunch.py); do not resolve a default during every
   construction or replace a resource's workspace merely because the client has another one.
 - Protobuf presence is not truthiness: an absent field, zero, false, and an explicitly empty
   update can mean different things. Use the schema's `HasField`/`WhichOneof` semantics and
   existing update wrappers where applicable. Decide how unknown enum values behave at the
   specific boundary; read compatibility may differ from validating a new write. See
-  [container image conversion](../../nominal/core/container_image.py).
-- Timestamps and durations use different named aliases in [nominal.ts](../../nominal/ts/__init__.py),
+  [container image conversion](../../python/nominal/core/container_image.py).
+- Timestamps and durations use different named aliases in [nominal.ts](../../python/nominal/ts/__init__.py),
   but both are runtime integers. Preserve units, UTC/relative meaning, and nanosecond precision
   using the existing conversion helpers. Do not round-trip integral nanoseconds through float
   seconds or datetime when losslessness is required; retain correct negative-time normalization.

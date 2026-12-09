@@ -41,7 +41,7 @@ not optional background. Read only relevant routes; changes can need more than o
 | Write or review Python, imports, dependencies, or performance-sensitive code | [Python quality](.agents/conventions/python.md), affected `pyproject.toml` and callers |
 | Expose or deprecate an API, compose operations, or change public behavior, results, conversion, or failure semantics | [SDK contracts](.agents/conventions/sdk.md), relevant callers and neighboring wrappers |
 | Add/change nontrivial behavior, fix a regression, or author/review/prune tests | [Test policy](.agents/conventions/testing.md), existing coverage for the affected contract |
-| Change public docstrings, examples, or documentation rendering | [Documentation policy](.agents/conventions/documentation.md), [site setup](docs/AGENTS.md), [renderer configuration](docs/conf.py), `nominal-docs` skill |
+| Change public docstrings, examples, or documentation rendering | [Documentation policy](.agents/conventions/documentation.md), [site setup](python/docs/AGENTS.md), [renderer configuration](python/docs/conf.py), `nominal-docs` skill |
 | Upgrade `nominal-api`, `nominal-api-protos`, or `nominal-compute` | Pin all three to the same published version in one change. Follow the [API upgrade skill](.agents/skills/reviewing-nominal-api-bumps/SKILL.md) and affected contracts above. |
 | Review or simplify structure | [Structural review skill](.agents/skills/thermo-nuclear-code-quality-review/SKILL.md), plus affected contracts above |
 | Change AI instructions, review automation, or shared skills | [Guidance ownership](.agents/conventions/README.md) |
@@ -57,7 +57,7 @@ which behavior is intended; do not silently skip the policy or claim full confor
 These instructions guide implementation and local review as well as CI review. Start with
 `CONTRIBUTING.md` and `just --list` for setup and commands; do not maintain a second set of
 build commands here. The root package is `nominal`; extension distributions live in
-`packages/` and share the uv workspace.
+`python/packages/` and share the uv workspace.
 
 1. Before editing, inspect the working tree, relevant callers/tests, and a neighboring
    implementation. Identify the existing owner of the behavior and any public contract
