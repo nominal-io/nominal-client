@@ -296,21 +296,22 @@ class ContainerizedExtractor(HasRid, RefreshableGrpcMixin[containerized_extracto
         )
 
 
-def _normalize_containerized_arguments(arguments: Mapping[str, str | bool | int | float]) -> dict[str, str]:
-    """Copy extractor arguments into wire strings, rejecting non-finite floats."""
-    normalized: dict[str, str] = {}
-    for name, value in arguments.items():
-        if isinstance(value, str):
-            normalized[name] = value
-        elif isinstance(value, bool):
-            normalized[name] = "true" if value else "false"
-        elif isinstance(value, float):
-            if not math.isfinite(value):
-                raise ValueError(f"Extractor argument {name!r} must be finite, got {value!r}")
-            normalized[name] = repr(value)
-        else:
-            normalized[name] = str(value)
-    return normalized
+def _extractor_argument_string(name: str, value: str | bool | int | float) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"Extractor argument {name!r} must be finite, got {value!r}")
+        return float.__repr__(value)
+    return int.__repr__(value)
+
+
+def _normalize_containerized_arguments(arguments: Mapping[str, str | bool | int | float] | None) -> dict[str, str]:
+    if arguments is None:
+        return {}
+    return {name: _extractor_argument_string(name, value) for name, value in arguments.items()}
 
 
 def _create_containerized_extractor(

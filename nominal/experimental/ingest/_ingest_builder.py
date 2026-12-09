@@ -231,7 +231,7 @@ class _ContainerizedItem:
 
     extractor_rid: str
     sources: Mapping[str, _Source]
-    arguments: Mapping[str, str] | None
+    arguments: Mapping[str, str]
     timestamp_metadata: common_pb2.TimestampMetadata | None
     tags: Mapping[str, str]
 
@@ -885,7 +885,6 @@ class IngestBuilder:
         _validate_timestamp_pair(timestamp_column, timestamp_type)
         if not sources:
             raise ValueError("add_containerized requires at least one source")
-        normalized_arguments = None if arguments is None else _normalize_containerized_arguments(arguments)
         timestamp_meta = (
             common_pb2.TimestampMetadata(
                 column=timestamp_column, type=_to_typed_timestamp_type(timestamp_type)._to_proto()
@@ -900,7 +899,7 @@ class IngestBuilder:
                     name: _prepare_source(source, FileType.from_path(_source_path(source)))
                     for name, source in sources.items()
                 },
-                arguments=normalized_arguments,
+                arguments=_normalize_containerized_arguments(arguments),
                 timestamp_metadata=timestamp_meta,
                 tags=dict(tags or {}),
             )

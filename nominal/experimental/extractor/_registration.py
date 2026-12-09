@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import asdict
 from typing import Any, Mapping, TypedDict
@@ -14,8 +15,9 @@ from nominal.core.container_image import (
     FileExtractionParameter,
     FileOutputFormat,
 )
+from nominal.core.containerized_extractor import _extractor_argument_string
 from nominal.experimental.extractor._arguments import _Input, _Parameter
-from nominal.experimental.extractor._definition import _MISSING, _Definition
+from nominal.experimental.extractor._definition import _Definition
 from nominal.experimental.extractor._errors import _ErrorMapping
 
 
@@ -62,25 +64,32 @@ def _environment(variable: str) -> str:
     return variable
 
 
-def _catalog_type_and_default(declaration: _Parameter) -> dict[str, str]:
-    """Map built-in converters to catalog types and their defaults to wire strings."""
-    fields: dict[str, str] = {}
-    default = None if declaration.default is _MISSING else declaration.default
+def _catalog_parameter(declaration: _Parameter) -> dict[str, Any]:
+    spec = declaration.spec
+    parameter: dict[str, Any] = {
+        "environment_variable": _environment(spec.environment_variable),
+        "name": spec.name,
+        "required": spec.required,
+    }
+    if spec.description is not None:
+        if len(spec.description) > 512:
+            raise ValueError(f"catalog parameter {spec.name!r} description exceeds 512 characters")
+        parameter["description"] = spec.description
     if declaration.declared_type is bool:
-        fields["type"] = "boolean"
-        if default is not None:
-            fields["default"] = "true" if default else "false"
+        parameter["type"] = "boolean"
     elif declaration.declared_type is int:
-        fields["type"] = "integer"
-        if default is not None:
-            fields["default"] = str(default)
+        parameter["type"] = "integer"
     elif declaration.declared_type is float:
-        fields["type"] = "double"
-        if default is not None:
-            fields["default"] = repr(default)
-    elif isinstance(default, str):
-        fields["default"] = default
-    return fields
+        parameter["type"] = "double"
+    default = declaration.default
+    if isinstance(default, str):
+        parameter["default"] = default
+    elif "type" in parameter and isinstance(default, (int, float)):
+        encoded = _extractor_argument_string(spec.name, default)
+        if declaration.declared_type is float and not math.isfinite(float(encoded)):
+            raise ValueError(f"Default for {spec.name!r} must be a finite double")
+        parameter["default"] = encoded
+    return parameter
 
 
 def _catalog_manifest(
@@ -130,28 +139,15 @@ def _catalog_manifest(
                 "required": spec.required,
             }
         )
-    parameters = []
-    for declaration in (argument for argument in definition.arguments if isinstance(argument, _Parameter)):
-        parameter_spec = declaration.spec
-        parameter: dict[str, Any] = {
-            "environment_variable": _environment(parameter_spec.environment_variable),
-            "name": parameter_spec.name,
-            "required": parameter_spec.required,
-        }
-        if parameter_spec.description is not None:
-            if len(parameter_spec.description) > 512:
-                raise ValueError(f"catalog parameter {parameter_spec.name!r} description exceeds 512 characters")
-            parameter["description"] = parameter_spec.description
-        parameter.update(_catalog_type_and_default(declaration))
-        parameters.append(parameter)
-
     return {
         "id": id,
         "version": version,
         "display_name": display_name,
         "description": description,
         "inputs": inputs,
-        "parameters": parameters,
+        "parameters": [
+            _catalog_parameter(argument) for argument in definition.arguments if isinstance(argument, _Parameter)
+        ],
         "output_file_format": registration["output_format"].value,
         "default_timestamp_metadata": {"series_name": column, "timestamp_type": timestamp_type},
         "exit_code_mappings": [asdict(mapping) for mapping in registration["exit_code_mappings"]],

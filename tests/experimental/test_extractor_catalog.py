@@ -18,7 +18,7 @@ def make_extractor(**options):
         default_timestamp_column="time", default_timestamp_type=options.pop("timestamp", "epoch_seconds")
     )
     @ex.input("recording", envvar=options.pop("envvar", "SOURCE"), file_suffixes=options.pop("suffixes", ["csv"]))
-    @ex.parameter("stride", type=int, default=1, description="Sample stride")
+    @ex.parameter("stride", description="Sample stride", **options.pop("parameter", {"type": int, "default": 1}))
     @ex.error(
         ValueError,
         code=options.pop("code", "MALFORMED_INPUT"),
@@ -67,29 +67,35 @@ def test_catalog_export_is_pure_serializable_and_independent():
     assert convert.registration_kwargs()["inputs"][0].environment_variable == "SOURCE"
 
 
+class _VerboseFloat(float):
+    def __repr__(self) -> str:
+        return f"Scalar({float(self)})"
+
+
 @pytest.mark.parametrize(
     "options,expected",
     [
         ({"type": str, "default": "text"}, {"required": False, "default": "text"}),
         ({"type": bool, "default": False}, {"required": False, "type": "boolean", "default": "false"}),
         ({"type": int, "default": 0}, {"required": False, "type": "integer", "default": "0"}),
-        ({"type": float, "default": 1.25}, {"required": False, "type": "double", "default": "1.25"}),
+        ({"type": float, "default": _VerboseFloat(1.25)}, {"required": False, "type": "double", "default": "1.25"}),
+        ({"type": bool}, {"required": True, "type": "boolean"}),
+        ({"default": 1}, {"required": False, "type": "integer", "default": "1"}),
+        ({"type": str.strip, "default": "plain"}, {"required": False, "default": "plain"}),
         ({"type": len, "default": 0}, {"required": False}),
         ({"default": None}, {"required": False}),
     ],
 )
 def test_catalog_parameter_types_and_defaults(options, expected):
     """Export built-in types and wire defaults without guessing custom converter result types."""
+    (parameter,) = make_extractor(parameter=options).catalog_manifest(**IDENTITY)["parameters"]
+    assert parameter == {"environment_variable": "STRIDE", "name": "stride", "description": "Sample stride", **expected}
 
-    @ex.manifest_extractor(default_timestamp_column="time", default_timestamp_type="epoch_seconds")
-    @ex.input("recording", file_suffixes=["csv"])
-    @ex.parameter("value", **options)
-    def convert(ctx, recording, value):
-        raise AssertionError("export must not invoke the callback")
 
-    assert convert.catalog_manifest(**IDENTITY)["parameters"] == [
-        {"environment_variable": "VALUE", "name": "value", **expected}
-    ]
+def test_double_default_must_fit_a_finite_double():
+    extractor = make_extractor(parameter={"type": float, "default": 10**400})
+    with pytest.raises(ValueError, match="stride.*finite double"):
+        extractor.catalog_manifest(**IDENTITY)
 
 
 @pytest.mark.parametrize(

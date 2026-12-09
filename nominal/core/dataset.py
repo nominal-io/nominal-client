@@ -1264,7 +1264,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
             ValueError: An argument is a non-finite float.
         """
         _validate_timestamp_pair(timestamp_column, timestamp_type)
-        normalized_arguments = {} if arguments is None else _normalize_containerized_arguments(arguments)
+        normalized_arguments = _normalize_containerized_arguments(arguments)
 
         timestamp_metadata = None
         if timestamp_column is not None and timestamp_type is not None:
