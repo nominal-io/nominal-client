@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Callable, Generic, Sequence, TypeVar
+from typing import Callable, Generic, Self, Sequence, TypeVar
 
 from google.protobuf.message import Message
 
@@ -22,18 +22,18 @@ class QueryOperator(Enum):
 class QueryGroups(Generic[_Query]):
     """The query message, child-list wrapper, and group size declared by one protobuf schema."""
 
-    _query_type: type[_Query]
-    _child_list: Callable[[Sequence[_Query]], Message]
+    query_type: type[_Query]
+    child_list: Callable[[Sequence[_Query]], Message]
     max_children: int
 
-    @staticmethod
+    @classmethod
     def create(
-        query_type: type[_Query], child_list: Callable[[Sequence[_Query]], Message], *, max_children: int
-    ) -> QueryGroups[_Query]:
+        cls, query_type: type[_Query], child_list: Callable[[Sequence[_Query]], Message], *, max_children: int
+    ) -> Self:
         """Build a grouping configuration whose nesting can reduce the number of clauses."""
         if max_children < 2:
             raise ValueError("A nested query group must allow at least two children")
-        return QueryGroups(_query_type=query_type, _child_list=child_list, max_children=max_children)
+        return cls(query_type=query_type, child_list=child_list, max_children=max_children)
 
     def join(self, operator: QueryOperator, clauses: Sequence[_Query], *, wrap_single: bool = False) -> _Query:
         """Combine nonempty clauses in order, nesting the same operator at every level."""
@@ -44,8 +44,8 @@ class QueryGroups(Generic[_Query]):
 
         def group(children: Sequence[_Query]) -> _Query:
             # Protobuf names these fields 'and' and 'or', both reserved Python keywords.
-            fields: dict[str, Message] = {operator.value: self._child_list(children)}
-            return self._query_type(**fields)
+            fields: dict[str, Message] = {operator.value: self.child_list(children)}
+            return self.query_type(**fields)
 
         while len(clauses) > self.max_children:
             clauses = [group(batch) for batch in batched(clauses, self.max_children)]
