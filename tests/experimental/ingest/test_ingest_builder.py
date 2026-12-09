@@ -533,7 +533,7 @@ def test_submit_returns_job_before_reading_truncated_origins(
     assert job.status is IngestionJobStatus.QUEUED
     service.ListIngestJobOrigins.assert_not_called()
     service.ListIngestJobOrigins.return_value = ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["first", "last"])
-    assert job.origin_files == ("first", "last")
+    assert job.list_origin_files() == ("first", "last")
 
 
 def test_submit_reports_accepted_rid_when_job_lookup_fails(

@@ -1,6 +1,5 @@
 from unittest.mock import MagicMock, patch
 
-import grpc
 import pytest
 from nominal_api import scout_checks_api, scout_versioning_api
 
@@ -10,9 +9,8 @@ from nominal.core._utils.query_tools import (
     create_search_users_query,
 )
 from nominal.core.client import NominalClient, WorkspaceSearchType
-from nominal.core.ingestion_job import IngestionJob, IngestionJobStatus
+from nominal.core.ingestion_job import IngestionJobStatus
 from nominal.core.user import User
-from nominal.exceptions import NominalError
 from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.authentication.users.v1 import users_pb2
 from nominal.protos.datasets.v1 import datasets_pb2
@@ -220,102 +218,23 @@ def test_search_ingestion_jobs_matches_any_dataset_and_any_creator_across_batche
     assert [list(child.created_by.user_rids) for child in getattr(creators, "or").filters] == [rids[:1000], rids[1000:]]
 
 
-def test_search_ingestion_jobs_loads_paths_on_first_read_until_refresh() -> None:
-    """Reading one search result loads all its paths and leaves other results untouched."""
+def test_unfiltered_job_search_fetches_origins_only_for_the_requested_job() -> None:
     clients = MagicMock()
     service = clients.ingest_jobs
-    job = ingest_jobs_pb2.IngestJob(rid="job", status=ingest_jobs_pb2.INGEST_JOB_STATUS_IN_PROGRESS)
     service.SearchIngestJobs.return_value = ingest_jobs_pb2.SearchIngestJobsResponse(
-        ingest_jobs=[job, ingest_jobs_pb2.IngestJob(rid="other")]
+        ingest_jobs=[ingest_jobs_pb2.IngestJob(rid="job"), ingest_jobs_pb2.IngestJob(rid="other")]
     )
-    service.ListIngestJobOrigins.side_effect = [
-        ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["first", "first"], next_page_token="next"),
-        ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["last"]),
-    ]
-
-    result, _ = NominalClient(_clients=clients).search_ingestion_jobs(workspace=WorkspaceSearchType.ALL, search_text="")
+    jobs = NominalClient(_clients=clients).search_ingestion_jobs(workspace=WorkspaceSearchType.ALL, search_text="")
     assert not service.SearchIngestJobs.call_args.args[0].HasField("filter")
-    assert result.status is IngestionJobStatus.IN_PROGRESS
-    assert "origin_files" not in repr(result)
+    assert [job.rid for job in jobs] == ["job", "other"]
     service.ListIngestJobOrigins.assert_not_called()
-    paths = result.origin_files
-    assert paths == ("first", "first", "last")
-    assert result.origin_files is paths
-    assert [call.args[0] for call in service.ListIngestJobOrigins.call_args_list] == [
-        ingest_jobs_pb2.ListIngestJobOriginsRequest(ingest_job_rid="job"),
-        ingest_jobs_pb2.ListIngestJobOriginsRequest(ingest_job_rid="job", page_token="next"),
-    ]
-    service.GetIngestJob.assert_not_called()
 
-    job.status = ingest_jobs_pb2.INGEST_JOB_STATUS_COMPLETED
-    job.origins.paths.append("updated")
-    service.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(ingest_job=job)
-    assert result.refresh() is result
-    assert result.origin_files == ("updated",)
-    assert result.status is IngestionJobStatus.COMPLETED
-    assert service.ListIngestJobOrigins.call_count == 2
-
-
-@pytest.fixture
-def searched_job(mock_clients) -> IngestionJob:
-    """A search snapshot whose origin paths have not been read."""
-    mock_clients.ingest_jobs.SearchIngestJobs.return_value = ingest_jobs_pb2.SearchIngestJobsResponse(
-        ingest_jobs=[ingest_jobs_pb2.IngestJob(rid="job")]
+    service.ListIngestJobOrigins.return_value = ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["flight.csv"])
+    assert jobs[1].list_origin_files() == ("flight.csv",)
+    service.ListIngestJobOrigins.assert_called_once_with(
+        ingest_jobs_pb2.ListIngestJobOriginsRequest(ingest_job_rid="other")
     )
-    (job,) = NominalClient(_clients=mock_clients).search_ingestion_jobs(workspace=WorkspaceSearchType.ALL)
-    return job
-
-
-def test_search_job_origin_read_retries_failed_pages_and_caches_empty_results(
-    searched_job: IngestionJob, mock_clients, fake_rpc_error
-) -> None:
-    """A failed page leaves no partial cache; a successful empty listing is final until refresh."""
-    service = mock_clients.ingest_jobs
-    service.ListIngestJobOrigins.side_effect = [
-        ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["partial"], next_page_token="next"),
-        fake_rpc_error(grpc.StatusCode.UNAVAILABLE),
-        ingest_jobs_pb2.ListIngestJobOriginsResponse(),
-    ]
-
-    with pytest.raises(NominalError):
-        _ = searched_job.origin_files
-    assert searched_job.origin_files == ()
-    assert searched_job.origin_files == ()
-    assert [call.args[0].page_token for call in service.ListIngestJobOrigins.call_args_list] == ["", "next", ""]
-
-
-def test_job_equality_ignores_origin_files(searched_job: IngestionJob, mock_clients) -> None:
-    """Comparing search and get snapshots ignores both unloaded and differing paths."""
-    service = mock_clients.ingest_jobs
-    job = ingest_jobs_pb2.IngestJob(rid="job")
-    job.origins.paths.append("original")
-    service.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(ingest_job=job)
-    fetched_job = NominalClient(_clients=mock_clients).get_ingestion_job("job")
-
-    assert searched_job == fetched_job
-    service.ListIngestJobOrigins.assert_not_called()
-
-    service.ListIngestJobOrigins.return_value = ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["later"])
-    assert searched_job.origin_files != fetched_job.origin_files
-    assert searched_job == fetched_job
-    service.ListIngestJobOrigins.assert_called_once()
-
-
-def test_refresh_replaces_an_in_flight_search_origin_cache(searched_job: IngestionJob, mock_clients) -> None:
-    """Completion of an older path read cannot overwrite a newer authoritative snapshot."""
-    service = mock_clients.ingest_jobs
-    job = ingest_jobs_pb2.IngestJob(rid="job")
-    job.origins.paths.append("refreshed")
-    service.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(ingest_job=job)
-
-    def refresh_before_page_arrives(_request):
-        searched_job.refresh()
-        return ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["earlier"])
-
-    service.ListIngestJobOrigins.side_effect = refresh_before_page_arrives
-    assert searched_job.origin_files == ("earlier",)
-    assert searched_job.origin_files == ("refreshed",)
-    service.ListIngestJobOrigins.assert_called_once()
+    service.GetIngestJob.assert_not_called()
 
 
 def test_search_users_follows_pagination_cursors_and_ands_filters() -> None:

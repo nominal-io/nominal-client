@@ -98,7 +98,7 @@ from nominal.core.dataset_file import DatasetFile
 from nominal.core.elements import Symbol
 from nominal.core.event import Event, _create_event, _get_event, _get_events, _search_events
 from nominal.core.filetype import FileType, FileTypes
-from nominal.core.ingestion_job import IngestionJob, IngestionJobStatus, _get_ingest_job_with_origins
+from nominal.core.ingestion_job import IngestionJob, IngestionJobStatus, _get_ingest_job
 from nominal.core.integration import (
     Integration,
     OpsgenieRegion,
@@ -1545,7 +1545,7 @@ class NominalClient:
             NominalNotFoundError: The job does not exist or is not accessible.
             NominalError: The request fails.
         """
-        return IngestionJob._from_proto(self._clients, _get_ingest_job_with_origins(self._clients, rid))
+        return IngestionJob._from_proto(self._clients, _get_ingest_job(self._clients, rid))
 
     def search_ingestion_jobs(
         self,
@@ -1580,8 +1580,7 @@ class NominalClient:
             RID is given, that value is used directly.
 
         Returns:
-            All matching jobs, most recent first. Reading ``job.origin_files`` for the first time
-            fetches and caches that job's paths. Call `IngestionJob.refresh` to update them.
+            All matching jobs, most recent first. Call `IngestionJob.list_origin_files` to fetch a job's input paths.
 
         Raises:
             NominalInvalidArgumentError: A filter is invalid, including a search string over 1,024 characters.
@@ -1597,7 +1596,7 @@ class NominalClient:
             workspace_rid=self._workspace_rid_for_search(workspace),
         )
         return [
-            IngestionJob._from_proto(self._clients, job, origins_loaded=False)
+            IngestionJob._from_proto(self._clients, job)
             for job in search_ingest_jobs_paginated(self._clients.ingest_jobs, query)
         ]
 

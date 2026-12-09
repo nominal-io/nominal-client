@@ -155,6 +155,6 @@ for job in failed:
     print(job.ingest_type, job.nominal_url)
 ```
 
-On a search result, `job.origin_files` fetches the paths recorded at the time of its first read. It caches the tuple, including an empty tuple if the job has no paths. If a page fails to load, reading the field again retries the lookup. Call `job.refresh()` to update the paths and status together. A job retrieved with `client.get_ingestion_job()` already has its paths.
+Call {py:meth}`job.list_origin_files() <nominal.core.IngestionJob.list_origin_files>` to fetch the current input paths as a tuple. To process a large job one path at a time, use {py:meth}`job.iter_origin_files() <nominal.core.IngestionJob.iter_origin_files>`. Both preserve recorded order and duplicate paths.
 
-Printing a job and comparing two jobs both ignore origin paths. To compare the paths themselves, compare the two jobs’ `origin_files` properties.
+The deprecated `job.origin_files` property calls `job.list_origin_files()` on every read. If you need to reuse the same paths, keep the returned tuple.

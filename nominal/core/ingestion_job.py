@@ -4,9 +4,10 @@ import datetime
 import logging
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import AbstractSet, Collection, Iterable, Protocol, Self, Sequence
+from typing import AbstractSet, Collection, Iterable, Iterator, Protocol, Self, Sequence
 
-from nominal._utils.dataclass_tools import LazyField, update_dataclass
+from typing_extensions import deprecated
+
 from nominal.core._utils.api_tools import HasRid, RefreshableGrpcMixin
 from nominal.core._utils.frontend_urls import ingestion_job_url
 from nominal.core._utils.grpc_tools import translate_grpc_errors
@@ -97,7 +98,6 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
     status: IngestionJobStatus
     ingest_type: IngestType
     dataset_rid: str | None
-    _origin_files: tuple[str, ...] | LazyField[tuple[str, ...]] = field(repr=False, compare=False)
     produced_file_count: int | None
     created_by_rid: str | None
     created_at: IntegralNanosecondsUTC | None
@@ -109,18 +109,28 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         @property
         def ingest_jobs(self) -> ingest_jobs_pb2_grpc.IngestJobServiceStub: ...
 
-    @property
-    def origin_files(self) -> Sequence[str]:
-        """Return the job's origin paths in recorded order, including duplicates.
+    def iter_origin_files(self) -> Iterator[str]:
+        """Yield this job's input paths in recorded order, including duplicates.
 
-        Search results and newly submitted jobs with a truncated path list fetch the full
-        list on first read. A successful read caches the paths until you call `refresh()`.
-        A failed read raises `NominalError`. Read the property again to retry.
+        Iteration fetches each page as needed. If a request fails, iteration raises `NominalError`.
+        Call this method again to start from the first page.
         """
-        paths = self._origin_files
-        if isinstance(paths, LazyField):
-            return paths.get_or_init(lambda: _list_origin_files(self._clients, self.rid))
-        return paths
+
+        def request(page_token: str | None) -> ingest_jobs_pb2.ListIngestJobOriginsRequest:
+            return ingest_jobs_pb2.ListIngestJobOriginsRequest(ingest_job_rid=self.rid, page_token=page_token or "")
+
+        for page in paginate_grpc(self._clients.ingest_jobs.ListIngestJobOrigins, request_factory=request):
+            yield from page.paths
+
+    def list_origin_files(self) -> tuple[str, ...]:
+        """Fetch all input paths on each call, preserving recorded order and duplicates."""
+        return tuple(self.iter_origin_files())
+
+    @property
+    @deprecated("IngestionJob.origin_files is deprecated. Use list_origin_files() to fetch the current input paths.")
+    def origin_files(self) -> Sequence[str]:
+        """Fetch the current input paths. Use `list_origin_files` for new code."""
+        return self.list_origin_files()
 
     @property
     def nominal_url(self) -> str:
@@ -128,13 +138,12 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         return ingestion_job_url(self._clients, self.rid)
 
     @classmethod
-    def _from_proto(cls, clients: _Clients, job: ingest_jobs_pb2.IngestJob, *, origins_loaded: bool = True) -> Self:
+    def _from_proto(cls, clients: _Clients, job: ingest_jobs_pb2.IngestJob) -> Self:
         return cls(
             rid=job.rid,
             status=IngestionJobStatus._from_proto(job.status),
             ingest_type=IngestType._from_proto(job.type),
             dataset_rid=job.dataset_rid if job.HasField("dataset_rid") else None,
-            _origin_files=tuple(job.origins.paths) if origins_loaded else LazyField(),
             produced_file_count=job.produced_file_count,
             created_by_rid=job.created_by or None,
             created_at=job.create_time.ToNanoseconds() if job.HasField("create_time") else None,
@@ -144,7 +153,7 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         )
 
     def _get_latest_api(self) -> ingest_jobs_pb2.IngestJob:
-        return _get_ingest_job_with_origins(self._clients, self.rid)
+        return _get_ingest_job(self._clients, self.rid)
 
     def cancel(self) -> Self:
         """Cancel this ingest job and refresh this instance from the response.
@@ -153,20 +162,13 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         finish cancelling asynchronously. Cancelling an already-cancelled job succeeds.
 
         Raises:
-            NominalError: The cancellation request or a subsequent request for origin paths failed.
-                If cancellation succeeded, this instance reflects the returned status and available
-                origin paths. Call ``refresh()`` to retrieve the complete list.
+            NominalError: The cancellation request failed.
         """
         with translate_grpc_errors():
             response = self._clients.ingest_jobs.CancelIngestJob(
                 ingest_jobs_pb2.CancelIngestJobRequest(ingest_job_rid=self.rid)
             )
-        try:
-            _populate_complete_origins(self._clients, response.ingest_job)
-        finally:
-            # Cancellation already succeeded even if a later origin page failed.
-            self._refresh_from_api(response.ingest_job)
-        return self
+        return self._refresh_from_api(response.ingest_job)
 
     def dataset_files(self) -> Sequence[DatasetFile]:
         """Return the dataset files this ingest job has produced so far.
@@ -210,11 +212,7 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         the same file twice within that one pass.
         """
         if self.status in _RUNNING_JOB_STATUSES:
-            job = _get_ingest_job(self._clients, self.rid)
-            # A poll can return truncated origins. Keep the cached paths or pending lazy lookup.
-            update_dataclass(
-                self, self._refresh_to_self(job), fields=self.__dataclass_fields__.keys() - {"_origin_files"}
-            )
+            self.refresh()
         job_running = self.status in _RUNNING_JOB_STATUSES
 
         if job_running and self.produced_file_count == len(seen_file_ids):
@@ -278,7 +276,7 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         do not exist yet when this is called are still picked up — a containerized extractor registers
         its outputs only once its container has exited. `list(job.as_files_ingested())` blocks until
         the job is terminal and every file it produced has finished ingesting. Polling updates the
-        job's status and file count. To update its origin paths, call `refresh()`.
+        job's status and file count.
 
         Yielded files may have failed: a job can complete with some of its files FAILED, so check
         `ingest_status` on each yielded file if that matters. A job that was cancelled yields whatever
@@ -351,42 +349,16 @@ def _iter_ingest_job_files(clients: DatasetFile._Clients, job_rid: str) -> Itera
 
 
 def _get_submitted_ingestion_job(clients: IngestionJob._Clients, rid: str) -> IngestionJob:
-    """Fetch the accepted job's metadata, deferring any additional origin pages."""
+    """Fetch the accepted job's metadata, retaining its RID if the lookup fails."""
     try:
         job = _get_ingest_job(clients, rid)
     except NominalError as exc:
         exc.add_note(f"Ingest job {rid} was submitted. Retrieve it with get_ingestion_job({rid!r}).")
         raise
-    return IngestionJob._from_proto(clients, job, origins_loaded=not job.origins.truncated)
+    return IngestionJob._from_proto(clients, job)
 
 
 def _get_ingest_job(clients: IngestionJob._Clients, rid: str) -> ingest_jobs_pb2.IngestJob:
-    """Fetch the job metadata and inline origin paths in one request."""
+    """Fetch the job metadata by RID."""
     with translate_grpc_errors():
         return clients.ingest_jobs.GetIngestJob(ingest_jobs_pb2.GetIngestJobRequest(ingest_job_rid=rid)).ingest_job
-
-
-def _get_ingest_job_with_origins(clients: IngestionJob._Clients, rid: str) -> ingest_jobs_pb2.IngestJob:
-    """Fetch a job and complete its origin list for explicit lookup or refresh."""
-    job = _get_ingest_job(clients, rid)
-    _populate_complete_origins(clients, job)
-    return job
-
-
-def _populate_complete_origins(clients: IngestionJob._Clients, job: ingest_jobs_pb2.IngestJob) -> None:
-    """Read every origin page in recorded order before replacing a truncated list."""
-    if not job.origins.truncated:
-        return
-
-    job.origins.paths[:] = _list_origin_files(clients, job.rid)
-    job.origins.truncated = False
-
-
-def _list_origin_files(clients: IngestionJob._Clients, rid: str) -> tuple[str, ...]:
-    """Read all origin pages in recorded order, including duplicate paths."""
-
-    def request(page_token: str | None) -> ingest_jobs_pb2.ListIngestJobOriginsRequest:
-        return ingest_jobs_pb2.ListIngestJobOriginsRequest(ingest_job_rid=rid, page_token=page_token or "")
-
-    pages = paginate_grpc(clients.ingest_jobs.ListIngestJobOrigins, request_factory=request)
-    return tuple(path for page in pages for path in page.paths)
