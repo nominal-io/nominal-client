@@ -159,3 +159,10 @@ class VideoDatasetFile(DatasetFile):
             media_frame_rate=None if segment is None else segment.media_frame_rate,
             scale_factor=None if segment is None else segment.scale_factor,
         )
+
+
+def _dataset_file_from_proto(clients: DatasetFile._Clients, dataset_file: dataset_files_pb2.DatasetFile) -> DatasetFile:
+    """Select the SDK file type for a Catalog row that may contain video metadata."""
+    if dataset_file.metadata.HasField("video"):
+        return VideoDatasetFile._from_proto(clients, dataset_file)
+    return DatasetFile._from_proto(clients, dataset_file)

@@ -4,24 +4,26 @@ import datetime
 import logging
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import AbstractSet, Collection, Iterable, Protocol, Self, Sequence
+from typing import AbstractSet, Collection, Iterable, Iterator, Protocol, Self, Sequence
 
-from nominal_api import ingest_api
+from typing_extensions import deprecated
 
-from nominal.core._utils.api_tools import HasRid, RefreshableConjureMixin
+from nominal.core._utils.api_tools import HasRid, RefreshableGrpcMixin
 from nominal.core._utils.frontend_urls import ingestion_job_url
+from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core._utils.pagination_tools import paginate_grpc
 from nominal.core.bounds import Bounds
 from nominal.core.dataset_file import (
     DatasetFile,
-    _dataset_file_from_proto,
     _deadline_from,
     _poll_files_once,
     _sleep_until_next_poll,
 )
-from nominal.exceptions import NominalIngestFailed, NominalIngestTimeout
+from nominal.core.video_dataset_file import _dataset_file_from_proto
+from nominal.exceptions import NominalError, NominalIngestFailed, NominalIngestTimeout
 from nominal.protos.datasets.v1 import dataset_files_pb2
-from nominal.ts import IntegralNanosecondsUTC, _SecondsNanos
+from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2, ingest_jobs_pb2_grpc
+from nominal.ts import IntegralNanosecondsUTC
 
 logger = logging.getLogger(__name__)
 
@@ -43,49 +45,16 @@ class IngestionJobStatus(Enum):
     """Unknown or unrecognized status returned by a newer server."""
 
     @classmethod
-    def _from_conjure(cls, status: ingest_api.IngestJobStatus) -> IngestionJobStatus:
-        match status.name:
-            case "SUBMITTED":
-                result = cls.SUBMITTED
-            case "QUEUED":
-                result = cls.QUEUED
-            case "IN_PROGRESS":
-                result = cls.IN_PROGRESS
-            case "COMPLETED":
-                result = cls.COMPLETED
-            case "FAILED":
-                result = cls.FAILED
-            case "CANCELLED":
-                result = cls.CANCELLED
-            case "DELETION_IN_PROGRESS":
-                result = cls.DELETION_IN_PROGRESS
-            case "DELETED":
-                result = cls.DELETED
-            case _:
-                result = cls.UNKNOWN
-        return result
+    def _from_proto(cls, value: ingest_jobs_pb2.IngestJobStatus.ValueType) -> IngestionJobStatus:
+        try:
+            return cls(ingest_jobs_pb2.IngestJobStatus.Name(value).removeprefix("INGEST_JOB_STATUS_"))
+        except ValueError:
+            return cls.UNKNOWN
 
-    def _to_conjure(self) -> ingest_api.IngestJobStatus:
-        match self.name:
-            case "SUBMITTED":
-                result = ingest_api.IngestJobStatus.SUBMITTED
-            case "QUEUED":
-                result = ingest_api.IngestJobStatus.QUEUED
-            case "IN_PROGRESS":
-                result = ingest_api.IngestJobStatus.IN_PROGRESS
-            case "COMPLETED":
-                result = ingest_api.IngestJobStatus.COMPLETED
-            case "FAILED":
-                result = ingest_api.IngestJobStatus.FAILED
-            case "CANCELLED":
-                result = ingest_api.IngestJobStatus.CANCELLED
-            case "DELETION_IN_PROGRESS":
-                result = ingest_api.IngestJobStatus.DELETION_IN_PROGRESS
-            case "DELETED":
-                result = ingest_api.IngestJobStatus.DELETED
-            case _:
-                result = ingest_api.IngestJobStatus.UNKNOWN
-        return result
+    def _to_proto(self) -> ingest_jobs_pb2.IngestJobStatus.ValueType:
+        if self is IngestionJobStatus.UNKNOWN:
+            return ingest_jobs_pb2.INGEST_JOB_STATUS_UNSPECIFIED
+        return ingest_jobs_pb2.IngestJobStatus.Value(f"INGEST_JOB_STATUS_{self.name}")
 
 
 _RUNNING_JOB_STATUSES = frozenset(
@@ -114,46 +83,21 @@ class IngestType(Enum):
     """Unknown or unrecognized ingest type returned by a newer server."""
 
     @classmethod
-    def _from_conjure(cls, ingest_type: ingest_api.IngestType) -> IngestType:
-        match ingest_type.name:
-            case "TABULAR":
-                result = cls.TABULAR
-            case "MCAP":
-                result = cls.MCAP
-            case "DATAFLASH":
-                result = cls.DATAFLASH
-            case "JOURNAL_JSON":
-                result = cls.JOURNAL_JSON
-            case "CONTAINERIZED":
-                result = cls.CONTAINERIZED
-            case "VIDEO":
-                result = cls.VIDEO
-            case "AVRO_STREAM":
-                result = cls.AVRO_STREAM
-            case "POINT_CLOUD":
-                result = cls.POINT_CLOUD
-            case "MULTI":
-                result = cls.MULTI
-            case _:
-                result = cls.UNKNOWN
-        return result
-
-
-def _optional_iso_to_nanos(value: str | None) -> IntegralNanosecondsUTC | None:
-    if value is None:
-        return None
-    return _SecondsNanos.from_flexible(value).to_nanoseconds()
+    def _from_proto(cls, value: ingest_jobs_pb2.IngestJobType.ValueType) -> IngestType:
+        try:
+            return cls(ingest_jobs_pb2.IngestJobType.Name(value).removeprefix("INGEST_JOB_TYPE_"))
+        except ValueError:
+            return cls.UNKNOWN
 
 
 @dataclass(frozen=True)
-class IngestionJob(HasRid, RefreshableConjureMixin[ingest_api.IngestJob]):
+class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
     """A trackable record of one ingestion request moving through the async pipeline."""
 
     rid: str
     status: IngestionJobStatus
     ingest_type: IngestType
     dataset_rid: str | None
-    origin_files: Sequence[str]
     produced_file_count: int | None
     created_by_rid: str | None
     created_at: IntegralNanosecondsUTC | None
@@ -163,7 +107,30 @@ class IngestionJob(HasRid, RefreshableConjureMixin[ingest_api.IngestJob]):
 
     class _Clients(DatasetFile._Clients, Protocol):
         @property
-        def ingest_jobs(self) -> ingest_api.IngestJobService: ...
+        def ingest_jobs(self) -> ingest_jobs_pb2_grpc.IngestJobServiceStub: ...
+
+    def iter_origin_files(self) -> Iterator[str]:
+        """Yield this job's input paths in recorded order, including duplicates.
+
+        Iteration fetches each page as needed. If a request fails, iteration raises `NominalError`.
+        Call this method again to start from the first page.
+        """
+
+        def request(page_token: str | None) -> ingest_jobs_pb2.ListIngestJobOriginsRequest:
+            return ingest_jobs_pb2.ListIngestJobOriginsRequest(ingest_job_rid=self.rid, page_token=page_token or "")
+
+        for page in paginate_grpc(self._clients.ingest_jobs.ListIngestJobOrigins, request_factory=request):
+            yield from page.paths
+
+    def list_origin_files(self) -> tuple[str, ...]:
+        """Fetch all input paths on each call, preserving recorded order and duplicates."""
+        return tuple(self.iter_origin_files())
+
+    @property
+    @deprecated("IngestionJob.origin_files is deprecated. Use list_origin_files() to fetch the current input paths.")
+    def origin_files(self) -> Sequence[str]:
+        """Fetch the current input paths. Use `list_origin_files` for new code."""
+        return self.list_origin_files()
 
     @property
     def nominal_url(self) -> str:
@@ -171,43 +138,37 @@ class IngestionJob(HasRid, RefreshableConjureMixin[ingest_api.IngestJob]):
         return ingestion_job_url(self._clients, self.rid)
 
     @classmethod
-    def _from_conjure(cls, clients: _Clients, job: ingest_api.IngestJob) -> Self:
+    def _from_proto(cls, clients: _Clients, job: ingest_jobs_pb2.IngestJob) -> Self:
         return cls(
-            rid=job.ingest_job_rid,
-            status=IngestionJobStatus._from_conjure(job.status),
-            ingest_type=IngestType._from_conjure(job.ingest_type),
-            dataset_rid=job.dataset_rid,
-            origin_files=tuple(job.origin_files or ()),
+            rid=job.rid,
+            status=IngestionJobStatus._from_proto(job.status),
+            ingest_type=IngestType._from_proto(job.type),
+            dataset_rid=job.dataset_rid if job.HasField("dataset_rid") else None,
             produced_file_count=job.produced_file_count,
-            created_by_rid=job.created_by_rid,
-            created_at=_optional_iso_to_nanos(job.created_at),
-            start_time=_optional_iso_to_nanos(job.start_time),
-            end_time=_optional_iso_to_nanos(job.end_time),
+            created_by_rid=job.created_by or None,
+            created_at=job.create_time.ToNanoseconds() if job.HasField("create_time") else None,
+            start_time=job.start_time.ToNanoseconds() if job.HasField("start_time") else None,
+            end_time=job.end_time.ToNanoseconds() if job.HasField("end_time") else None,
             _clients=clients,
         )
 
-    def _get_latest_api(self) -> ingest_api.IngestJob:
-        return self._clients.ingest_jobs.get_ingest_job(self._clients.auth_header, self.rid)
+    def _get_latest_api(self) -> ingest_jobs_pb2.IngestJob:
+        return _get_ingestion_job_proto(self._clients, self.rid)
 
     def cancel(self) -> Self:
-        """Cancel this ingest job.
+        """Cancel this ingest job and refresh this instance from the response.
 
-        SUBMITTED/QUEUED jobs transition directly to CANCELLED; IN_PROGRESS jobs have their
-        underlying workflow cancelled. Cancelling a job already in a terminal state raises a
-        conjure IngestJobNotCancellable (CONFLICT) error from the server.
+        Submitted and queued jobs transition directly to CANCELLED. An in-progress job may
+        finish cancelling asynchronously. Cancelling an already-cancelled job succeeds.
+
+        Raises:
+            NominalError: The cancellation request failed.
         """
-        job = self._clients.ingest_jobs.cancel_ingest_job(self._clients.auth_header, self.rid)
-        return self._refresh_from_api(job)
-
-    def _iter_dataset_files(self) -> Iterable[DatasetFile]:
-        def request(page_token: str | None) -> dataset_files_pb2.ListIngestJobDatasetFilesRequest:
-            return dataset_files_pb2.ListIngestJobDatasetFilesRequest(
-                ingest_job_rid=self.rid, page_token=page_token or ""
+        with translate_grpc_errors():
+            response = self._clients.ingest_jobs.CancelIngestJob(
+                ingest_jobs_pb2.CancelIngestJobRequest(ingest_job_rid=self.rid)
             )
-
-        for page in paginate_grpc(self._clients.dataset_files.ListIngestJobDatasetFiles, request_factory=request):
-            for dataset_file in page.dataset_files:
-                yield _dataset_file_from_proto(self._clients, dataset_file)
+        return self._refresh_from_api(response.ingest_job)
 
     def dataset_files(self) -> Sequence[DatasetFile]:
         """Return the dataset files this ingest job has produced so far.
@@ -216,7 +177,7 @@ class IngestionJob(HasRid, RefreshableConjureMixin[ingest_api.IngestJob]):
         and one that produces its files in bulk has none to report until its work is done. To wait for
         the complete set, use `as_files_ingested()`.
         """
-        return list(self._iter_dataset_files())
+        return list(_iter_ingest_job_files(self._clients, self.rid))
 
     def file_bounds(self) -> Bounds | None:
         """Return the time range spanned by the dataset files this ingest job has produced so far.
@@ -228,7 +189,9 @@ class IngestionJob(HasRid, RefreshableConjureMixin[ingest_api.IngestJob]):
         Returns:
             The combined bounds, or None if no file has bounds yet.
         """
-        file_bounds = [file.bounds for file in self._iter_dataset_files() if file.bounds is not None]
+        file_bounds = [
+            file.bounds for file in _iter_ingest_job_files(self._clients, self.rid) if file.bounds is not None
+        ]
         if not file_bounds:
             return None
         return Bounds(
@@ -254,7 +217,9 @@ class IngestionJob(HasRid, RefreshableConjureMixin[ingest_api.IngestJob]):
 
         if job_running and self.produced_file_count == len(seen_file_ids):
             return True, []
-        new_files = {file.id: file for file in self._iter_dataset_files() if file.id not in seen_file_ids}
+        new_files = {
+            file.id: file for file in _iter_ingest_job_files(self._clients, self.rid) if file.id not in seen_file_ids
+        }
         return job_running, list(new_files.values())
 
     def _timeout_error(self, pending: Sequence[DatasetFile]) -> NominalIngestTimeout:
@@ -310,7 +275,8 @@ class IngestionJob(HasRid, RefreshableConjureMixin[ingest_api.IngestJob]):
         ingestion. The file list is re-read on each poll while the job is still running, so files that
         do not exist yet when this is called are still picked up — a containerized extractor registers
         its outputs only once its container has exited. `list(job.as_files_ingested())` blocks until
-        the job is terminal and every file it produced has finished ingesting.
+        the job is terminal and every file it produced has finished ingesting. Polling updates the
+        job's status and file count.
 
         Yielded files may have failed: a job can complete with some of its files FAILED, so check
         `ingest_status` on each yielded file if that matters. A job that was cancelled yields whatever
@@ -369,3 +335,33 @@ class IngestionJob(HasRid, RefreshableConjureMixin[ingest_api.IngestJob]):
                 raise self._timeout_error(pending)
 
         self._report_terminal_state(seen_file_ids)
+
+
+def _iter_ingest_job_files(clients: DatasetFile._Clients, job_rid: str) -> Iterable[DatasetFile]:
+    """Yield the visible dataset files produced by a job in service order."""
+
+    def request(page_token: str | None) -> dataset_files_pb2.ListIngestJobDatasetFilesRequest:
+        return dataset_files_pb2.ListIngestJobDatasetFilesRequest(ingest_job_rid=job_rid, page_token=page_token or "")
+
+    for page in paginate_grpc(clients.dataset_files.ListIngestJobDatasetFiles, request_factory=request):
+        for dataset_file in page.dataset_files:
+            yield _dataset_file_from_proto(clients, dataset_file)
+
+
+def _get_submitted_ingestion_job(clients: IngestionJob._Clients, rid: str) -> IngestionJob:
+    """Fetch the accepted job's metadata, retaining its RID if the lookup fails."""
+    try:
+        return _get_ingestion_job(clients, rid)
+    except NominalError as exc:
+        exc.add_note(f"Ingest job {rid} was submitted. Retrieve it with get_ingestion_job({rid!r}).")
+        raise
+
+
+def _get_ingestion_job(clients: IngestionJob._Clients, rid: str) -> IngestionJob:
+    return IngestionJob._from_proto(clients, _get_ingestion_job_proto(clients, rid))
+
+
+def _get_ingestion_job_proto(clients: IngestionJob._Clients, rid: str) -> ingest_jobs_pb2.IngestJob:
+    """Fetch the job metadata by RID."""
+    with translate_grpc_errors():
+        return clients.ingest_jobs.GetIngestJob(ingest_jobs_pb2.GetIngestJobRequest(ingest_job_rid=rid)).ingest_job

@@ -5,9 +5,9 @@ from google.protobuf.timestamp_pb2 import Timestamp
 
 from nominal.core import Dataset, wait_for_files_to_ingest
 from nominal.core.bounds import Bounds
-from nominal.core.dataset_file import DatasetFile, IngestStatus, _dataset_file_from_proto
+from nominal.core.dataset_file import DatasetFile, IngestStatus
 from nominal.core.retention import KeepForever
-from nominal.core.video_dataset_file import VideoDatasetFile
+from nominal.core.video_dataset_file import VideoDatasetFile, _dataset_file_from_proto
 from nominal.protos.datasets.v1 import dataset_files_pb2 as files_pb
 from nominal.protos.ingest.v2 import common_pb2
 from nominal.ts import Epoch
@@ -236,9 +236,7 @@ def test_dataset_file_search_warns_once_only_when_splitting_tags(tag_count, data
         files_pb.SearchDatasetFilesResponse(),
     ]
     dataset.search_files(file_tags={str(i): "value" for i in range(tag_count)})
-    expected = (
-        [] if tag_count == 100 else ["Splitting 201 dataset-file search tags into filters of up to 100 tags each."]
-    )
+    expected = [] if tag_count == 100 else ["Splitting 201 dataset-file search tags into groups of up to 100."]
     assert [record.getMessage() for record in caplog.records if record.levelname == "WARNING"] == expected
 
 
