@@ -16,6 +16,7 @@ from nominal_api import (
 from nominal._utils.iterator_tools import batched
 from nominal.core._checklist_types import Priority
 from nominal.core._event_types import EventType, SearchEventOriginType
+from nominal.core._utils.api_tools import rid_from_instance_or_string
 from nominal.core._utils.api_types import NominalProperties
 from nominal.core._utils.grpc_queries import QueryGroups, QueryOperator
 from nominal.core._utils.properties import check_property_value
@@ -33,7 +34,9 @@ from nominal.ts import IntegralNanosecondsUTC, _SecondsNanos
 
 if TYPE_CHECKING:
     from nominal.core.container_image import ContainerImageStatus
+    from nominal.core.dataset import Dataset
     from nominal.core.ingestion_job import IngestionJobStatus
+    from nominal.core.user import User
 
 
 logger = logging.getLogger(__name__)
@@ -288,8 +291,8 @@ def create_search_assets_query(
 
 def create_search_ingest_jobs_query(
     *,
-    dataset_rids: Sequence[str] = (),
-    creator_rids: Sequence[str] = (),
+    datasets: Sequence[Dataset | str] | None = None,
+    created_by: Sequence[User | str] | None = None,
     statuses: Sequence[IngestionJobStatus] | None = None,
     search_text: str | None = None,
     start_time_after: str | datetime | IntegralNanosecondsUTC | None = None,
@@ -302,9 +305,9 @@ def create_search_ingest_jobs_query(
         max_children=100,
     )
     filters: list[ingest_jobs_pb2.IngestJobFilter] = []
-    unique_datasets = dict.fromkeys(dataset_rids)
-    unique_creators = dict.fromkeys(creator_rids)
-    for rids in (unique_datasets, unique_creators):
+    dataset_rids = dict.fromkeys(rid_from_instance_or_string(dataset) for dataset in datasets or ())
+    creator_rids = dict.fromkeys(rid_from_instance_or_string(user) for user in created_by or ())
+    for rids in (dataset_rids, creator_rids):
         if len(rids) > _MAX_RIDS_PER_INGEST_JOB_FILTER:
             logger.warning(
                 "Splitting %d distinct ingest-job search RIDs into groups of up to %d.",
@@ -312,18 +315,18 @@ def create_search_ingest_jobs_query(
                 _MAX_RIDS_PER_INGEST_JOB_FILTER,
             )
 
-    if unique_datasets:
-        datasets = [
+    if dataset_rids:
+        dataset_filters = [
             ingest_jobs_pb2.IngestJobFilter(dataset_rids=ingest_jobs_pb2.IngestJobDatasetRidsFilter(dataset_rids=batch))
-            for batch in batched(unique_datasets, _MAX_RIDS_PER_INGEST_JOB_FILTER)
+            for batch in batched(dataset_rids, _MAX_RIDS_PER_INGEST_JOB_FILTER)
         ]
-        filters.append(groups.join(QueryOperator.OR, datasets))
-    if unique_creators:
-        creators = [
+        filters.append(groups.join(QueryOperator.OR, dataset_filters))
+    if creator_rids:
+        creator_filters = [
             ingest_jobs_pb2.IngestJobFilter(created_by=ingest_jobs_pb2.IngestJobCreatorRidsFilter(user_rids=batch))
-            for batch in batched(unique_creators, _MAX_RIDS_PER_INGEST_JOB_FILTER)
+            for batch in batched(creator_rids, _MAX_RIDS_PER_INGEST_JOB_FILTER)
         ]
-        filters.append(groups.join(QueryOperator.OR, creators))
+        filters.append(groups.join(QueryOperator.OR, creator_filters))
     if statuses:
         status_filter = ingest_jobs_pb2.IngestJobStatusFilter(
             statuses=[status._to_proto() for status in dict.fromkeys(statuses)]

@@ -1587,8 +1587,8 @@ class NominalClient:
             NominalError: The search request fails.
         """
         query = create_search_ingest_jobs_query(
-            dataset_rids=[rid_from_instance_or_string(dataset) for dataset in datasets or ()],
-            creator_rids=[rid_from_instance_or_string(user) for user in created_by or ()],
+            datasets=datasets,
+            created_by=created_by,
             statuses=statuses,
             search_text=search_text,
             start_time_after=start_time_after,
