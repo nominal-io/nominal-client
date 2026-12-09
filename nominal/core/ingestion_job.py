@@ -153,7 +153,7 @@ class IngestionJob(HasRid, RefreshableGrpcMixin[ingest_jobs_pb2.IngestJob]):
         )
 
     def _get_latest_api(self) -> ingest_jobs_pb2.IngestJob:
-        return _get_ingest_job(self._clients, self.rid)
+        return _get_ingestion_job_proto(self._clients, self.rid)
 
     def cancel(self) -> Self:
         """Cancel this ingest job and refresh this instance from the response.
@@ -351,14 +351,17 @@ def _iter_ingest_job_files(clients: DatasetFile._Clients, job_rid: str) -> Itera
 def _get_submitted_ingestion_job(clients: IngestionJob._Clients, rid: str) -> IngestionJob:
     """Fetch the accepted job's metadata, retaining its RID if the lookup fails."""
     try:
-        job = _get_ingest_job(clients, rid)
+        return _get_ingestion_job(clients, rid)
     except NominalError as exc:
         exc.add_note(f"Ingest job {rid} was submitted. Retrieve it with get_ingestion_job({rid!r}).")
         raise
-    return IngestionJob._from_proto(clients, job)
 
 
-def _get_ingest_job(clients: IngestionJob._Clients, rid: str) -> ingest_jobs_pb2.IngestJob:
+def _get_ingestion_job(clients: IngestionJob._Clients, rid: str) -> IngestionJob:
+    return IngestionJob._from_proto(clients, _get_ingestion_job_proto(clients, rid))
+
+
+def _get_ingestion_job_proto(clients: IngestionJob._Clients, rid: str) -> ingest_jobs_pb2.IngestJob:
     """Fetch the job metadata by RID."""
     with translate_grpc_errors():
         return clients.ingest_jobs.GetIngestJob(ingest_jobs_pb2.GetIngestJobRequest(ingest_job_rid=rid)).ingest_job
