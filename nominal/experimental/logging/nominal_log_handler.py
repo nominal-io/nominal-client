@@ -44,6 +44,8 @@ class NominalLogHandler(logging.Handler):
         self._log_stream = dataset.get_log_stream(
             batch_size=max_batch_size,
             max_wait=flush_interval,
+            # logging.shutdown() must keep draining other handlers if a background upload failed.
+            implementation="python",
         )
         self._log_channel = log_channel
         self._default_args = default_args or {}

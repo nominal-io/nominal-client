@@ -24,7 +24,7 @@ from nominal._utils.deprecation_tools import warn_on_deprecated_argument
 from nominal.core import _display
 from nominal.core._clientsbunch import ProtoWriteService
 from nominal.core._stream.factory import create_dataset_stream, create_log_stream
-from nominal.core._stream.write_stream import DataStream, LogStream
+from nominal.core._stream.write_stream import BatchItem, DataStream, LogStream
 from nominal.core._types import PathLike
 from nominal.core._utils.api_tools import HasRid, RefreshableGrpcMixin
 from nominal.core._utils.api_types import NominalProperties
@@ -1591,13 +1591,14 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
             Use `get_log_stream()` as a context manager and call
             `stream.enqueue(channel_name, point.timestamp, point.message, point.args)`.
         """
-        batches = iter(batched(logs, batch_size))
+        records = (BatchItem(channel_name, point.timestamp, point.message, point.args) for point in logs)
+        batches = iter(batched(records, batch_size))
         first_batch = next(batches, None)
         if first_batch is None:
             return
         with self.get_log_stream(batch_size=batch_size) as stream:
             for batch in chain((first_batch,), batches):
-                stream._write_log_batch(channel_name, batch)
+                stream._process_batch(batch)
 
     def get_channel(self, name: str) -> Channel:
         for channel in self.get_channels(names=[name]):

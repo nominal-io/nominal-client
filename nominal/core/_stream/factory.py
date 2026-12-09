@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Literal, TypeAlias
 
 import certifi
 
-from nominal.core._stream.batch_processor import PythonLogStream, process_log_batch
+from nominal.core._stream.batch_processor import process_log_batch
 from nominal.core._stream.batch_processor_proto import process_batch
 from nominal.core._stream.write_stream import DataStream, LogStream, WriteStream
 from nominal.core._types import PathLike
@@ -46,12 +46,10 @@ def create_log_stream(
         else:
             return RustLogStream(clients, dataset_rid, batch_size, max_wait)
 
-    return PythonLogStream.create(
+    return WriteStream[str].create(
         batch_size=batch_size,
         max_wait=max_wait,
-        process_batch=lambda batch: process_log_batch(
-            batch, dataset_rid, auth_header=clients.auth_header, storage_writer=clients.storage_writer
-        ),
+        process_batch=lambda batch: process_log_batch(batch, dataset_rid, clients.auth_header, clients.storage_writer),
     )
 
 

@@ -3,14 +3,15 @@ from __future__ import annotations
 import abc
 from datetime import datetime
 from types import TracebackType
-from typing import Any, Generic, Mapping, Self, Sequence, Type, TypeVar
+from typing import Any, Mapping, Protocol, Self, Sequence, Type, TypeVar
 
 from nominal.ts import IntegralNanosecondsUTC
 
 StreamType = TypeVar("StreamType")
+_ScalarT_contra = TypeVar("_ScalarT_contra", contravariant=True)
 
 
-class ScalarWriteStream(abc.ABC, Generic[StreamType]):
+class ScalarWriteStream(Protocol[_ScalarT_contra]):
     """Common enqueue and lifecycle operations for scalar data and log messages."""
 
     @abc.abstractmethod
@@ -28,7 +29,7 @@ class ScalarWriteStream(abc.ABC, Generic[StreamType]):
         self,
         channel_name: str,
         timestamp: str | datetime | IntegralNanosecondsUTC,
-        value: StreamType,
+        value: _ScalarT_contra,
         tags: Mapping[str, str] | None = None,
     ) -> None:
         """Write a single value to the stream
@@ -46,7 +47,7 @@ class ScalarWriteStream(abc.ABC, Generic[StreamType]):
         self,
         channel_name: str,
         timestamps: Sequence[str | datetime | IntegralNanosecondsUTC],
-        values: Sequence[StreamType],
+        values: Sequence[_ScalarT_contra],
         tags: Mapping[str, str] | None = None,
     ) -> None:
         """Add a sequence of messages to the queue to upload to Nominal.
@@ -74,7 +75,7 @@ class ScalarWriteStream(abc.ABC, Generic[StreamType]):
     def enqueue_from_dict(
         self,
         timestamp: str | datetime | IntegralNanosecondsUTC,
-        channel_values: Mapping[str, StreamType],
+        channel_values: Mapping[str, _ScalarT_contra],
         tags: Mapping[str, str] | None = None,
     ) -> None:
         """Write multiple channel values at a given timestamp using a flattened dictionary.
@@ -102,7 +103,7 @@ class ScalarWriteStream(abc.ABC, Generic[StreamType]):
         """
 
 
-class WriteStreamBase(ScalarWriteStream[StreamType]):
+class WriteStreamBase(ScalarWriteStream[StreamType], abc.ABC):
     """A data stream also accepts array and struct points."""
 
     @abc.abstractmethod

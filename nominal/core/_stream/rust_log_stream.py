@@ -7,8 +7,7 @@ from typing import Mapping, Self, Sequence
 from nominal_streaming import NominalLogStream
 
 from nominal.core._clientsbunch import HasScoutParams
-from nominal.core._stream.write_stream import LogStream
-from nominal.core.log import LogPoint
+from nominal.core._stream.write_stream import LogItem, LogStream
 from nominal.ts import IntegralNanosecondsUTC, _SecondsNanos
 
 
@@ -50,9 +49,9 @@ class RustLogStream(LogStream):
     ) -> None:
         self._stream.enqueue(channel_name, _SecondsNanos.from_flexible(timestamp).to_nanoseconds(), value, args=tags)
 
-    def _write_log_batch(self, channel: str, logs: Sequence[LogPoint]) -> None:
-        for log in logs:
-            self._stream.enqueue(channel, log.timestamp, log.message, args=log.args)
+    def _process_batch(self, batch: Sequence[LogItem]) -> None:
+        for item in batch:
+            self._stream.enqueue(item.channel_name, item.timestamp, item.value, args=item.tags)
         self._stream.flush()
 
     def flush(self, wait: bool = True, timeout: float | None = None) -> None:

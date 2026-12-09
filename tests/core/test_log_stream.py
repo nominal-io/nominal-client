@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 import sys
+import weakref
 from datetime import timedelta
 from unittest.mock import MagicMock, call
 
@@ -9,6 +11,7 @@ import pytest
 from nominal.core.dataset import Dataset
 from nominal.core.log import LogPoint
 from nominal.core.retention import KeepForever
+from nominal.experimental.logging.nominal_log_handler import NominalLogHandler
 
 
 @pytest.fixture
@@ -36,6 +39,7 @@ def mock_dataset(clients):
 
 @pytest.mark.parametrize("implementation", [None, "rust"])
 def test_native_log_stream(monkeypatch, mock_dataset, clients, implementation):
+    """Both automatic and explicit Rust selection open a stream ready for individual and batch enqueues."""
     wheel = pytest.importorskip("nominal_streaming")
     builder = MagicMock()
     monkeypatch.setattr(wheel.NominalLogStream, "create", builder)
@@ -63,6 +67,7 @@ def test_native_log_stream(monkeypatch, mock_dataset, clients, implementation):
 
 
 def test_missing_wheel_uses_python_unless_rust_is_requested(monkeypatch, mock_dataset, clients):
+    """Automatic selection retains the Python transport when the Rust wheel cannot be imported."""
     monkeypatch.setitem(sys.modules, "nominal.core._stream.rust_log_stream", None)
     with mock_dataset.get_log_stream() as stream:
         stream.enqueue("python", -1, "message", {"source": "test"})
@@ -77,6 +82,7 @@ def test_missing_wheel_uses_python_unless_rust_is_requested(monkeypatch, mock_da
 
 @pytest.mark.parametrize("setting", ["header_provider", "trust_store_path"])
 def test_configured_transport_is_preserved(mock_dataset, clients, setting):
+    """Clients with custom authentication or TLS settings keep their configured transport."""
     setattr(clients, setting, "configured")
     with mock_dataset.get_log_stream() as stream:
         stream.enqueue("logs", 0, "test")
@@ -87,13 +93,12 @@ def test_configured_transport_is_preserved(mock_dataset, clients, setting):
 
 @pytest.mark.parametrize("implementation", ["rust", "python"])
 def test_deprecated_writer_waits_for_each_batch(monkeypatch, mock_dataset, clients, implementation):
+    """A rejected synchronous upload stops the generator before it yields any of the next batch."""
     consumed = []
     if implementation == "rust":
         wheel = pytest.importorskip("nominal_streaming")
         native = MagicMock()
         monkeypatch.setattr(wheel.NominalLogStream, "open", lambda self: native)
-        clients.api_base_url = "https://example.com/api"
-        clients.auth_header = "Bearer test-token"
         endpoint = native.flush
     else:
         clients.header_provider = MagicMock()
@@ -121,6 +126,7 @@ def test_deprecated_writer_waits_for_each_batch(monkeypatch, mock_dataset, clien
 
 
 def test_python_writer_drains_final_partial_batch(mock_dataset, clients, monkeypatch):
+    """A final partial batch of generator values is delivered before the deprecated call returns."""
     monkeypatch.setitem(sys.modules, "nominal.core._stream.rust_log_stream", None)
     with pytest.warns(DeprecationWarning):
         mock_dataset.write_logs((LogPoint(i, str(i), {}) for i in range(3)), batch_size=2)
@@ -131,12 +137,21 @@ def test_python_writer_drains_final_partial_batch(mock_dataset, clients, monkeyp
 
 
 def test_explicit_python_writer_uses_the_sdk_client(mock_dataset, clients):
+    """The Python background writer groups messages by channel without reordering entries within a channel."""
     with mock_dataset.get_log_stream(implementation="python") as stream:
-        stream.enqueue("engine", 1, "ok")
-    clients.storage_writer.write_logs.assert_called_once()
+        stream.enqueue("engine", 1, "one", {"phase": "first"})
+        stream.enqueue("avionics", 2, "two")
+        stream.enqueue("engine", 3, "three", {"phase": "last"})
+    requests = [call.args[2] for call in clients.storage_writer.write_logs.call_args_list]
+    assert [request.channel for request in requests] == ["avionics", "engine"]
+    assert [(p.value.message, p.value.args) for p in requests[1].logs] == [
+        ("one", {"phase": "first"}),
+        ("three", {"phase": "last"}),
+    ]
 
 
 def test_empty_and_invalid_batch_sizes_do_not_open_a_stream(monkeypatch, mock_dataset):
+    """Empty input opens no resources and an invalid batch size still raises on empty input."""
     factory = MagicMock()
     monkeypatch.setattr(Dataset, "get_log_stream", factory)
     with pytest.warns(DeprecationWarning):
@@ -144,3 +159,14 @@ def test_empty_and_invalid_batch_sizes_do_not_open_a_stream(monkeypatch, mock_da
     with pytest.warns(DeprecationWarning), pytest.raises(ValueError):
         mock_dataset.write_logs([], batch_size=0)
     factory.assert_not_called()
+
+
+def test_logging_shutdown_drains_other_handlers_after_failed_upload(mock_dataset, clients, caplog):
+    """A rejected log upload cannot interrupt interpreter-wide logging shutdown."""
+    clients.storage_writer.write_logs.side_effect = RuntimeError("rejected")
+    handler = NominalLogHandler(mock_dataset)
+    other = MagicMock(spec=logging.Handler)
+    handler.emit(logging.makeLogRecord({"msg": "during shutdown", "levelname": "INFO"}))
+    logging.shutdown([weakref.ref(other), weakref.ref(handler)])
+    other.close.assert_called_once_with()
+    assert any(record.exc_info and str(record.exc_info[1]) == "rejected" for record in caplog.records)

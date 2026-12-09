@@ -55,7 +55,8 @@ Clients with extra headers or a custom CA bundle default to Python so every requ
 The Rust writer waits for delivery on `flush()` and `close()` and raises on failure.
 Select the Python writer for nonblocking or timed flushes. Its background worker logs upload failures.
 A retry after partial delivery may duplicate entries.
-{py:meth}`~nominal.core.Dataset.write_logs` is deprecated. Use the stream shown above for new code.
+{py:meth}`~nominal.core.Dataset.write_logs` is deprecated. It waits for each batch before consuming the next.
+Rejected uploads raise `RuntimeError` with Rust or `ConjureHTTPError` with Python. Use the stream shown above for new code.
 
 ## View the logs
 
