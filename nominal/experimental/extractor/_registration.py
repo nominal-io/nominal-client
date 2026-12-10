@@ -20,6 +20,8 @@ from nominal.experimental.extractor._arguments import _Input, _Parameter
 from nominal.experimental.extractor._definition import _Definition
 from nominal.experimental.extractor._errors import _ErrorMapping
 
+_MAX_PARAMETER_DESCRIPTION_LENGTH = 512
+
 
 class _RegistrationKwargs(TypedDict):
     """Describe the exact keyword arguments exported to register_image.
@@ -72,23 +74,27 @@ def _catalog_parameter(declaration: _Parameter) -> dict[str, Any]:
         "required": spec.required,
     }
     if spec.description is not None:
-        if len(spec.description) > 512:
-            raise ValueError(f"catalog parameter {spec.name!r} description exceeds 512 characters")
+        if len(spec.description) > _MAX_PARAMETER_DESCRIPTION_LENGTH:
+            raise ValueError(
+                f"catalog parameter {spec.name!r} description exceeds {_MAX_PARAMETER_DESCRIPTION_LENGTH} characters"
+            )
         parameter["description"] = spec.description
-    if declaration.declared_type is bool:
-        parameter["type"] = "boolean"
-    elif declaration.declared_type is int:
-        parameter["type"] = "integer"
-    elif declaration.declared_type is float:
-        parameter["type"] = "double"
-    default = declaration.default
-    if isinstance(default, str):
-        parameter["default"] = str.__str__(default)
-    elif "type" in parameter and isinstance(default, (int, float)):
-        encoded = _extractor_argument_string(spec.name, default)
-        if declaration.declared_type is float and not math.isfinite(float(encoded)):
-            raise ValueError(f"Default for {spec.name!r} must be a finite double")
-        parameter["default"] = encoded
+    declared_type = declaration.declared_type
+    match declared_type:
+        case _ if declared_type is bool:
+            parameter["type"] = "boolean"
+        case _ if declared_type is int:
+            parameter["type"] = "integer"
+        case _ if declared_type is float:
+            parameter["type"] = "double"
+    match declaration.default:
+        case str() as default:
+            parameter["default"] = str.__str__(default)
+        case int() | float() as default if "type" in parameter:
+            encoded = _extractor_argument_string(spec.name, default)
+            if declared_type is float and not math.isfinite(float(encoded)):
+                raise ValueError(f"Default for {spec.name!r} must be a finite double")
+            parameter["default"] = encoded
     return parameter
 
 

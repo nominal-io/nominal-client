@@ -28,7 +28,7 @@ from nominal.core import ContainerizedExtractor, Dataset, NominalClient
 from nominal.core._types import PathLike
 from nominal.core._utils.api_tools import rid_from_instance_or_string
 from nominal.core._utils.grpc_tools import translate_grpc_errors
-from nominal.core.containerized_extractor import _normalize_containerized_arguments
+from nominal.core.containerized_extractor import _ExtractorArgument, _normalize_containerized_arguments
 from nominal.core.filetype import FileType, FileTypes
 from nominal.core.ingestion_job import IngestionJob, _get_submitted_ingestion_job
 from nominal.core.run import Run
@@ -834,7 +834,7 @@ class IngestBuilder:
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike | DriveFileRevision],
         *,
-        arguments: Mapping[str, str | bool | int | float] | None = ...,
+        arguments: Mapping[str, _ExtractorArgument] | None = ...,
         tags: Mapping[str, str] | None = ...,
     ) -> Self: ...
     @overload
@@ -843,7 +843,7 @@ class IngestBuilder:
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike | DriveFileRevision],
         *,
-        arguments: Mapping[str, str | bool | int | float] | None = ...,
+        arguments: Mapping[str, _ExtractorArgument] | None = ...,
         timestamp_column: str,
         timestamp_type: _AnyTimestampType,
         tags: Mapping[str, str] | None = ...,
@@ -853,7 +853,7 @@ class IngestBuilder:
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike | DriveFileRevision],
         *,
-        arguments: Mapping[str, str | bool | int | float] | None = None,
+        arguments: Mapping[str, _ExtractorArgument] | None = None,
         timestamp_column: str | None = None,
         timestamp_type: _AnyTimestampType | None = None,
         tags: Mapping[str, str] | None = None,
