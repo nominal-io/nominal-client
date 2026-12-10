@@ -34,14 +34,35 @@ from nominal.core._utils.networking import HeaderProvider, raise_header_conflict
 from nominal.exceptions import (
     NominalAlreadyExistsError,
     NominalAuthenticationError,
+    NominalConflictError,
+    NominalDeadlineExceededError,
     NominalError,
     NominalFailedPreconditionError,
+    NominalInternalError,
     NominalInvalidArgumentError,
     NominalNotFoundError,
     NominalPermissionDeniedError,
+    NominalResourceExhaustedError,
+    NominalUnavailableError,
+    NominalUnknownError,
 )
 
 TStub_co = TypeVar("TStub_co", covariant=True)
+
+
+class GrpcChannelFactory(Protocol):
+    """Builds the channel a client binds its gRPC services to. `create_grpc_channel` is the default one."""
+
+    def __call__(
+        self,
+        *,
+        api_base_url: str,
+        service_config: ServiceConfiguration,
+        user_agent: str,
+        auth_header: str,
+        header_provider: HeaderProvider | None,
+        no_retry_methods: tuple[tuple[str, str], ...],
+    ) -> grpc.Channel: ...
 
 
 class GRPCStub(Protocol[TStub_co]):
@@ -325,7 +346,18 @@ _GRPC_STATUS_TO_EXCEPTION: dict[grpc.StatusCode, type[NominalError]] = {
     grpc.StatusCode.ALREADY_EXISTS: NominalAlreadyExistsError,
     grpc.StatusCode.INVALID_ARGUMENT: NominalInvalidArgumentError,
     grpc.StatusCode.FAILED_PRECONDITION: NominalFailedPreconditionError,
+    grpc.StatusCode.ABORTED: NominalConflictError,
+    grpc.StatusCode.UNAVAILABLE: NominalUnavailableError,
+    grpc.StatusCode.RESOURCE_EXHAUSTED: NominalResourceExhaustedError,
+    grpc.StatusCode.DEADLINE_EXCEEDED: NominalDeadlineExceededError,
+    grpc.StatusCode.INTERNAL: NominalInternalError,
+    grpc.StatusCode.UNKNOWN: NominalUnknownError,
 }
+
+
+def nominal_error(code: grpc.StatusCode, details: str | None) -> NominalError:
+    """Build the `NominalError` the SDK raises for a call that failed with this status."""
+    return _GRPC_STATUS_TO_EXCEPTION.get(code, NominalError)(f"{code}: {details}")
 
 
 @contextmanager
@@ -335,11 +367,9 @@ def translate_grpc_errors() -> Iterator[None]:
     Maps the common status codes to dedicated ``NominalError`` subclasses and falls back to the base
     ``NominalError`` otherwise, preserving the gRPC status code/details in the message and chaining the
     original error. Wrap gRPC calls with this so callers never see ``grpc.RpcError``. A call site needing
-    status-specific behavior may either catch the mapped subclass around this block, or ``except
-    grpc.RpcError`` itself inside the block (its handler runs first).
+    status-specific behavior catches the mapped subclass around this block.
     """
     try:
         yield
     except grpc.RpcError as e:
-        exc_type = _GRPC_STATUS_TO_EXCEPTION.get(e.code(), NominalError)
-        raise exc_type(f"{e.code()}: {e.details()}") from e
+        raise nominal_error(e.code(), e.details()) from e

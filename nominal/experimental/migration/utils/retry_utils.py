@@ -18,6 +18,9 @@ import grpc
 import requests
 import urllib3.exceptions
 
+from nominal.core._utils.grpc_tools import nominal_error
+from nominal.exceptions import NominalDeadlineExceededError, NominalResourceExhaustedError, NominalUnavailableError
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -33,11 +36,9 @@ DEFAULT_BACKOFF_CAP_SECONDS = 60.0
 # nominal/experimental/ingest/_multipart_uploader.py.
 _RETRYABLE_EXACT_STATUS_CODES = frozenset({408, 429})
 
-# The standard retryable gRPC statuses: server unreachable, quota/throttle exhausted, or the
+# The standard retryable API failures: server unreachable, quota/throttle exhausted, or the
 # deadline hit.
-_RETRYABLE_GRPC_STATUS_CODES = frozenset(
-    {grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED, grpc.StatusCode.RESOURCE_EXHAUSTED}
-)
+_RETRYABLE_API_ERRORS = (NominalUnavailableError, NominalDeadlineExceededError, NominalResourceExhaustedError)
 
 
 def is_transient_error(error: BaseException) -> bool:
@@ -68,10 +69,12 @@ def is_transient_error(error: BaseException) -> bool:
         ),
     ):
         return True
-    # gRPC legs surface either raw or as NominalError subclasses via translate_grpc_errors,
-    # which chains the original grpc.RpcError — classify by its status.
+    # API calls surface as NominalError subclasses, or as a raw grpc.RpcError that classifies
+    # like its translation.
     if isinstance(error, grpc.RpcError):
-        return error.code() in _RETRYABLE_GRPC_STATUS_CODES
+        error = nominal_error(error.code(), None)
+    if isinstance(error, _RETRYABLE_API_ERRORS):
+        return True
     # Wrapper shapes: multipart upload failures arrive as an ExceptionGroup of per-attempt
     # errors (the group itself has no __cause__), and each member — like translate_grpc_errors'
     # output — chains the real failure via __cause__. Classify by what's underneath.

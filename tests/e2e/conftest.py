@@ -41,7 +41,7 @@ import pytest
 from nominal.core import NominalClient
 from nominal.core.dataset import Dataset
 from nominal.core.dataset_file import DatasetFile, IngestStatus
-from nominal.experimental.grpc_hacks import with_http_shim
+from nominal.experimental.http_transcoding import with_http_shim
 from tests.e2e import POLL_INTERVAL, DefaultBackedDatasets, create_legacy_dataset
 from tests.e2e.credentials import with_temporary_api_key
 
