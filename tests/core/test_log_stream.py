@@ -161,12 +161,42 @@ def test_empty_and_invalid_batch_sizes_do_not_open_a_stream(monkeypatch, mock_da
     factory.assert_not_called()
 
 
-def test_logging_shutdown_drains_other_handlers_after_failed_upload(mock_dataset, clients, caplog):
+def test_logging_shutdown_drains_python_fallback(mock_dataset, clients, caplog):
     """A rejected log upload cannot interrupt interpreter-wide logging shutdown."""
+    clients.header_provider = MagicMock()
     clients.storage_writer.write_logs.side_effect = RuntimeError("rejected")
     handler = NominalLogHandler(mock_dataset)
     other = MagicMock(spec=logging.Handler)
-    handler.emit(logging.makeLogRecord({"msg": "during shutdown", "levelname": "INFO"}))
-    logging.shutdown([weakref.ref(other), weakref.ref(handler)])
+    root = logging.getLogger()
+    root.addHandler(handler)
+    try:
+        root.warning("during shutdown")
+        logging.shutdown([weakref.ref(other), weakref.ref(handler)])
+    finally:
+        root.removeHandler(handler)
+    clients.storage_writer.write_logs.assert_called_once()
     other.close.assert_called_once_with()
     assert any(record.exc_info and str(record.exc_info[1]) == "rejected" for record in caplog.records)
+
+
+@pytest.mark.parametrize("report_errors", [True, False])
+def test_logging_shutdown_handles_native_delivery_failure(mock_dataset, monkeypatch, capsys, report_errors):
+    """Native delivery failures follow logging's diagnostics policy and allow other handlers to close."""
+    wheel = pytest.importorskip("nominal_streaming")
+    native = MagicMock()
+    native.close.side_effect = RuntimeError("delivery rejected")
+    monkeypatch.setattr(wheel.NominalLogStream, "open", lambda self: native)
+    monkeypatch.setattr(logging, "raiseExceptions", report_errors)
+    handler = NominalLogHandler(mock_dataset)
+    other = MagicMock(spec=logging.Handler)
+    logger = logging.Logger("engine")
+    logger.addHandler(handler)
+    logger.info("send this")
+    logging.shutdown([weakref.ref(other), weakref.ref(handler)])
+    handler.close()
+
+    native.enqueue.assert_called_once()
+    native.close.assert_called_once_with(wait=True)
+    other.close.assert_called_once_with()
+    stderr = capsys.readouterr().err
+    assert ("delivery rejected" in stderr) is report_errors
