@@ -13,7 +13,7 @@ import grpc
 import pytest
 
 from nominal import ts
-from nominal.core import IngestionJobStatus, NominalClient
+from nominal.core import ExtractorArgument, IngestionJobStatus, NominalClient
 from nominal.core.filetype import FileType
 from nominal.exceptions import NominalError, NominalIngestError, NominalIngestUploadFailed
 from nominal.experimental.drives import DownloadAvailability, DriveFileRevision, DriveFileState
@@ -598,7 +598,7 @@ def test_containerized_sources_and_arguments(
 ) -> None:
     """Keep named local and remote inputs, and snapshot typed arguments before submission."""
     local = write_file("local.csv", 1)
-    arguments: dict[str, str | bool | int | float] = {
+    arguments: dict[str, ExtractorArgument] = {
         "text": " FALSE 001 ",
         "enabled": False,
         "count": 0,

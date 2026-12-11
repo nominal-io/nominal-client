@@ -848,9 +848,11 @@ The catalog omits input display metadata. Explicit and inferred parameter conver
 | `bool` | `boolean` | `"true"` or `"false"` |
 | `int` | `integer` | Base-10 integer string |
 | `float` | `double` | Finite numeric string from `repr(default)` |
-| `str` or a custom converter | Omitted (string) | String defaults unchanged; other defaults omitted |
+| `str` or `Choice` | Omitted (string) | String default unchanged |
+| Other converters | Omitted (string) | Omitted |
 
-Missing/`None` defaults are omitted.
+Missing and `None` defaults are omitted. An exported default can contain up to 255 Unicode code points.
+Custom converters receive supplied strings and can transform them, so their Python defaults stay local to the extractor.
 
 Export validates the catalog's narrower contract and raises `ValueError` for unsupported declarations:
 

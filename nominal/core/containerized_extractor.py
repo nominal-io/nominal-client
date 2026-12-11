@@ -42,7 +42,8 @@ from nominal.protos.registry.v2 import registry_pb2
 from nominal.protos.uploads.v1 import uploads_pb2_grpc
 from nominal.ts import IntegralNanosecondsUTC
 
-_ExtractorArgument: TypeAlias = str | bool | int | float
+ExtractorArgument: TypeAlias = str | bool | int | float
+"""A Python scalar accepted as a containerized extractor ingest argument."""
 
 
 @dataclass(frozen=True)
@@ -298,7 +299,7 @@ class ContainerizedExtractor(HasRid, RefreshableGrpcMixin[containerized_extracto
         )
 
 
-def _extractor_argument_string(name: str, value: _ExtractorArgument) -> str:
+def _extractor_argument_string(name: str, value: ExtractorArgument) -> str:
     match value:
         case str():
             return value
@@ -312,7 +313,7 @@ def _extractor_argument_string(name: str, value: _ExtractorArgument) -> str:
             return int.__repr__(value)
 
 
-def _normalize_containerized_arguments(arguments: Mapping[str, _ExtractorArgument] | None) -> dict[str, str]:
+def _normalize_containerized_arguments(arguments: Mapping[str, ExtractorArgument] | None) -> dict[str, str]:
     if arguments is None:
         return {}
     return {name: _extractor_argument_string(name, value) for name, value in arguments.items()}

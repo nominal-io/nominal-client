@@ -40,7 +40,7 @@ from nominal.core.bounds import Bounds
 from nominal.core.channel import BatchAddChannelsResult, Channel, ChannelDataType, CreateChannelRequest
 from nominal.core.containerized_extractor import (
     ContainerizedExtractor,
-    _ExtractorArgument,
+    ExtractorArgument,
     _get_containerized_extractor,
     _normalize_containerized_arguments,
 )
@@ -1199,7 +1199,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike],
         *,
-        arguments: Mapping[str, _ExtractorArgument] | None = None,
+        arguments: Mapping[str, ExtractorArgument] | None = None,
         tags: Mapping[str, str] | None = None,
     ) -> IngestionJob: ...
     @overload
@@ -1208,7 +1208,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike],
         *,
-        arguments: Mapping[str, _ExtractorArgument] | None = None,
+        arguments: Mapping[str, ExtractorArgument] | None = None,
         tags: Mapping[str, str] | None = None,
         timestamp_column: str,
         timestamp_type: _AnyTimestampType,
@@ -1218,7 +1218,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike],
         *,
-        arguments: Mapping[str, _ExtractorArgument] | None = None,
+        arguments: Mapping[str, ExtractorArgument] | None = None,
         tags: Mapping[str, str] | None = None,
         timestamp_column: str | None = None,
         timestamp_type: _AnyTimestampType | None = None,

@@ -19,7 +19,9 @@ from nominal.core.containerized_extractor import _extractor_argument_string
 from nominal.experimental.extractor._arguments import _Input, _Parameter
 from nominal.experimental.extractor._definition import _Definition
 from nominal.experimental.extractor._errors import _ErrorMapping
+from nominal.experimental.extractor.types import Choice
 
+_MAX_PARAMETER_DEFAULT_LENGTH = 255
 _MAX_PARAMETER_DESCRIPTION_LENGTH = 512
 
 
@@ -88,13 +90,18 @@ def _catalog_parameter(declaration: _Parameter) -> dict[str, Any]:
         case _ if declared_type is float:
             parameter["type"] = "double"
     match declaration.default:
-        case str() as default:
-            parameter["default"] = str.__str__(default)
+        case str() as default if declared_type is str or type(declared_type) is Choice:
+            encoded = str.__str__(default)
         case int() | float() as default if "type" in parameter:
             encoded = _extractor_argument_string(spec.name, default)
             if declared_type is float and not math.isfinite(float(encoded)):
                 raise ValueError(f"Default for {spec.name!r} must be a finite double")
-            parameter["default"] = encoded
+        case _:
+            return parameter
+
+    if len(encoded) > _MAX_PARAMETER_DEFAULT_LENGTH:
+        raise ValueError(f"catalog parameter {spec.name!r} default exceeds {_MAX_PARAMETER_DEFAULT_LENGTH} characters")
+    parameter["default"] = encoded
     return parameter
 
 

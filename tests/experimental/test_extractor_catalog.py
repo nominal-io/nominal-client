@@ -83,7 +83,9 @@ class _VerboseFloat(float):
         ({"type": float, "default": _VerboseFloat(1.25)}, {"required": False, "type": "double", "default": "1.25"}),
         ({"type": bool}, {"required": True, "type": "boolean"}),
         ({"default": 1}, {"required": False, "type": "integer", "default": "1"}),
-        ({"type": str.strip, "default": "plain"}, {"required": False, "default": "plain"}),
+        ({"type": str.strip, "default": " sample "}, {"required": False}),
+        ({"type": ex.Choice(["fast"]), "default": "fast"}, {"required": False, "default": "fast"}),
+        ({"default": "🛰" * 255}, {"required": False, "default": "🛰" * 255}),
         ({"type": len, "default": 0}, {"required": False}),
         ({"default": None}, {"required": False}),
     ],
@@ -101,6 +103,14 @@ def test_string_enum_default_round_trips_through_catalog_yaml():
     extractor = make_extractor(parameter={"type": str, "default": Mode.FAST})
     manifest = extractor.catalog_manifest(**IDENTITY)
     assert yaml.safe_load(yaml.safe_dump(manifest))["parameters"][0]["default"] == "fast"
+
+
+@pytest.mark.parametrize("default", ["🛰" * 256, 10**255], ids=["unicode-string", "integer"])
+def test_catalog_rejects_oversized_encoded_defaults(default):
+    """Catalog export enforces the 255-code-point limit after encoding the default."""
+    extractor = make_extractor(parameter={"default": default})
+    with pytest.raises(ValueError, match="stride.*255"):
+        extractor.catalog_manifest(**IDENTITY)
 
 
 def test_double_default_must_fit_a_finite_double():

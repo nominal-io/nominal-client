@@ -6,7 +6,7 @@ import abc
 from typing import BinaryIO, Iterable, Mapping, overload
 
 from nominal.core._types import PathLike
-from nominal.core.containerized_extractor import ContainerizedExtractor, _ExtractorArgument
+from nominal.core.containerized_extractor import ContainerizedExtractor, ExtractorArgument
 from nominal.core.dataset import Dataset
 from nominal.core.dataset_file import DatasetFile
 from nominal.core.filetype import FileType
@@ -204,7 +204,7 @@ class _DatasetScopeIngestMixin(abc.ABC):
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike],
         *,
-        arguments: Mapping[str, _ExtractorArgument] | None = None,
+        arguments: Mapping[str, ExtractorArgument] | None = None,
         tags: Mapping[str, str] | None = None,
     ) -> IngestionJob: ...
     @overload
@@ -214,7 +214,7 @@ class _DatasetScopeIngestMixin(abc.ABC):
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike],
         *,
-        arguments: Mapping[str, _ExtractorArgument] | None = None,
+        arguments: Mapping[str, ExtractorArgument] | None = None,
         tags: Mapping[str, str] | None = None,
         timestamp_column: str,
         timestamp_type: _AnyTimestampType,
@@ -225,7 +225,7 @@ class _DatasetScopeIngestMixin(abc.ABC):
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike],
         *,
-        arguments: Mapping[str, _ExtractorArgument] | None = None,
+        arguments: Mapping[str, ExtractorArgument] | None = None,
         tags: Mapping[str, str] | None = None,
         timestamp_column: str | None = None,
         timestamp_type: _AnyTimestampType | None = None,

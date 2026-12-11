@@ -17,6 +17,8 @@ the [ingestion builder](ingest.md#channel-units-and-csv-rows).
 boolean, integer, and finite float arguments. Booleans become `"true"`/`"false"`; numbers
 use `str`/`repr`, and strings are unchanged. Non-finite floats raise `ValueError` before upload.
 
+Use {py:data}`nominal.core.ExtractorArgument` to annotate values in an extractor argument mapping.
+
 ## API Reference
 
 ### Decorators
