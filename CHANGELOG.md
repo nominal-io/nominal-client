@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.190.0](https://github.com/nominal-io/nominal-client/compare/v1.189.0...v1.190.0) (2026-12-11)
+
+
+### Features
+
+* **extractors:** typed parameters // catalog types and typed ingest arguments ([#1273](https://github.com/nominal-io/nominal-client/issues/1273)) ([37339fd](https://github.com/nominal-io/nominal-client/commit/37339fd8ceacc7eda40fa3abb46798fe61d2bd77))
+* migrate ingest job reads, search, and cancellation to gRPC ([#1245](https://github.com/nominal-io/nominal-client/issues/1245)) ([0d2ef83](https://github.com/nominal-io/nominal-client/commit/0d2ef8382bcc37bd458c540a21a81d24f64ef004))
+* stream the files of a generative app version ([#1382](https://github.com/nominal-io/nominal-client/issues/1382)) ([703bdda](https://github.com/nominal-io/nominal-client/commit/703bddafe3384179e8613e90488aae8702b7622d))
+
 ## [1.189.0](https://github.com/nominal-io/nominal-client/compare/v1.188.0...v1.189.0) (2026-12-07)
 
 
