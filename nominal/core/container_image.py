@@ -14,8 +14,8 @@ import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 from decimal import Decimal
-from enum import Enum
-from typing import Iterable, Literal, Mapping, Protocol, Self, Sequence, assert_never
+from enum import Enum, StrEnum
+from typing import Iterable, Mapping, Protocol, Self, Sequence, assert_never
 
 from nominal import ts
 from nominal.core._clientsbunch import HasScoutParams
@@ -173,6 +173,41 @@ class FileExtractionInput:
         )
 
 
+class ExtractorParameterKind(StrEnum):
+    """Scalar types supported by the container image registry."""
+
+    STRING = "string"
+    BOOLEAN = "boolean"
+    INTEGER = "integer"
+    DOUBLE = "double"
+    ENUM = "enum"
+
+
+def _parameter_choices(choices: Iterable[str]) -> tuple[str, ...]:
+    """Freeze a nonempty collection of unique choice strings."""
+    if isinstance(choices, str):
+        raise TypeError("choices must be a collection of strings")
+    values = tuple(choices)
+    if not values or any(not isinstance(value, str) for value in values):
+        raise ValueError("choices must contain strings and must not be empty")
+    if len(set(values)) != len(values):
+        raise ValueError("choices must be unique")
+    return values
+
+
+def _double_bound(bound: int | float | None) -> float | None:
+    """Encode an inclusive bound without changing which values pass preflight."""
+    if bound is None:
+        return None
+    try:
+        value = float(bound)
+    except OverflowError:
+        raise ValueError("Double parameter bounds must be exactly representable as finite doubles") from None
+    if isinstance(bound, bool) or not math.isfinite(value) or value != bound:
+        raise ValueError("Double parameter bounds must be exactly representable as finite doubles")
+    return value
+
+
 def _parse_boolean_argument(value: str) -> bool | None:
     if value.lower() in ("true", "1", "yes", "on"):
         return True
@@ -181,8 +216,8 @@ def _parse_boolean_argument(value: str) -> bool | None:
     return None
 
 
-def _parse_numeric_argument(kind: Literal["integer", "double"], name: str, value: str) -> Decimal | float:
-    if kind == "integer":
+def _parse_numeric_argument(kind: ExtractorParameterKind, name: str, value: str) -> Decimal | float:
+    if kind is ExtractorParameterKind.INTEGER:
         # The registry accepts arbitrary-precision decimal integers. int(text) has a digit limit.
         text = value.strip()
         if re.fullmatch(r"[+-]?\d+(?:_\d+)*", text) is None:
@@ -210,7 +245,7 @@ class FileExtractionParameter:
     required: bool = False
     """Whether an ingest must provide this parameter to run the extractor."""
 
-    type: Literal["string", "boolean", "integer", "double", "enum"] | None = None
+    type: ExtractorParameterKind | None = None
     """Registered wire type. An absent type accepts arbitrary text."""
     minimum: int | float | None = None
     """Inclusive lower bound for a numeric parameter."""
@@ -219,19 +254,28 @@ class FileExtractionParameter:
     values: Sequence[str] = ()
     """Allowed case-sensitive strings for an enum parameter."""
 
+    def __post_init__(self) -> None:
+        """Normalize registry type names and snapshot the declared enum choices."""
+        if self.type is not None:
+            object.__setattr__(self, "type", ExtractorParameterKind(self.type))
+        if self.type is ExtractorParameterKind.ENUM:
+            object.__setattr__(self, "values", _parameter_choices(self.values))
+
     def _type_proto(self) -> registry_pb2.ParameterType | None:
-        if self.type != "enum" and self.values:
+        if self.type is not ExtractorParameterKind.ENUM and self.values:
             raise ValueError("Only enum extractor parameters accept values")
-        if self.type not in ("integer", "double") and (self.minimum is not None or self.maximum is not None):
+        if self.type not in (ExtractorParameterKind.INTEGER, ExtractorParameterKind.DOUBLE) and (
+            self.minimum is not None or self.maximum is not None
+        ):
             raise ValueError("Only numeric extractor parameters accept bounds")
         match self.type:
             case None:
                 return None
-            case "string":
+            case ExtractorParameterKind.STRING:
                 return registry_pb2.ParameterType(string=registry_pb2.StringParameterType())
-            case "boolean":
+            case ExtractorParameterKind.BOOLEAN:
                 return registry_pb2.ParameterType(boolean=registry_pb2.BooleanParameterType())
-            case "integer":
+            case ExtractorParameterKind.INTEGER:
                 if self.minimum is not None and (not isinstance(self.minimum, int) or isinstance(self.minimum, bool)):
                     raise ValueError("Integer parameter minimum must be an integer")
                 if self.maximum is not None and (not isinstance(self.maximum, int) or isinstance(self.maximum, bool)):
@@ -239,14 +283,16 @@ class FileExtractionParameter:
                 return registry_pb2.ParameterType(
                     integer=registry_pb2.IntegerParameterType(minimum=self.minimum, maximum=self.maximum)
                 )
-            case "double":
+            case ExtractorParameterKind.DOUBLE:
                 return registry_pb2.ParameterType(
-                    double=registry_pb2.DoubleParameterType(minimum=self.minimum, maximum=self.maximum)
+                    double=registry_pb2.DoubleParameterType(
+                        minimum=_double_bound(self.minimum), maximum=_double_bound(self.maximum)
+                    )
                 )
-            case "enum":
+            case ExtractorParameterKind.ENUM:
                 return registry_pb2.ParameterType(enum=registry_pb2.EnumParameterType(values=self.values))
-            case _:
-                raise ValueError(f"Unknown extractor parameter type {self.type!r}")
+            case _ as unreachable:
+                assert_never(unreachable)
 
     def _to_proto(self) -> registry_pb2.FileExtractionParameter:
         return registry_pb2.FileExtractionParameter(
@@ -266,7 +312,7 @@ class FileExtractionParameter:
             environment_variable=msg.environment_variable,
             description=msg.description if msg.HasField("description") else None,
             required=msg.required,
-            type=kind,
+            type=ExtractorParameterKind(kind) if kind is not None else None,
             minimum=bounds.minimum if bounds.HasField("minimum") else None,
             maximum=bounds.maximum if bounds.HasField("maximum") else None,
             values=tuple(msg.type.enum.values),
@@ -277,16 +323,16 @@ class FileExtractionParameter:
             return
         name = self.environment_variable
         match self.type:
-            case "integer" | "double":
+            case ExtractorParameterKind.INTEGER | ExtractorParameterKind.DOUBLE:
                 number = _parse_numeric_argument(self.type, name, value)
                 if self.minimum is not None and number < self.minimum:
                     raise ValueError(f"Extractor argument {name!r} must be at least {self.minimum}")
                 if self.maximum is not None and number > self.maximum:
                     raise ValueError(f"Extractor argument {name!r} must be at most {self.maximum}")
-            case "boolean":
+            case ExtractorParameterKind.BOOLEAN:
                 if _parse_boolean_argument(value) is None:
                     raise ValueError(f"Extractor argument {name!r} must be a boolean")
-            case "enum":
+            case ExtractorParameterKind.ENUM:
                 if value not in self.values:
                     raise ValueError(f"Extractor argument {name!r} must be one of the registered choices")
 

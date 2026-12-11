@@ -10,6 +10,7 @@ from nominal.core._utils.query_tools import create_search_container_images_query
 from nominal.core.container_image import (
     ContainerImage,
     ContainerImageStatus,
+    ExtractorParameterKind,
     FileExtractionParameter,
     FileOutputFormat,
     _get_container_image,
@@ -195,12 +196,21 @@ def test_enum_from_proto_falls_back_to_unspecified_on_unknown_value() -> None:
 @pytest.mark.parametrize(
     "spec,valid,invalid",
     [
-        (FileExtractionParameter("Count", "ARG", type="integer", minimum=0), "+0", "-1"),
-        pytest.param(FileExtractionParameter("Count", "ARG", type="integer"), "9" * 5000, "1.0", id="large-integer"),
-        (FileExtractionParameter("Gain", "ARG", type="double", maximum=0.5), "5e-1", "0.51"),
-        (FileExtractionParameter("Gain", "ARG", type="double"), "-0.5", "nan"),
-        (FileExtractionParameter("Flag", "ARG", type="boolean"), "YeS", "enabled"),
-        (FileExtractionParameter("Mode", "ARG", type="enum", values=("fast", "slow")), "fast", "FAST"),
+        (FileExtractionParameter("Count", "ARG", type=ExtractorParameterKind.INTEGER, minimum=0), "+0", "-1"),
+        pytest.param(
+            FileExtractionParameter("Count", "ARG", type=ExtractorParameterKind.INTEGER),
+            "9" * 5000,
+            "1.0",
+            id="large-integer",
+        ),
+        (FileExtractionParameter("Gain", "ARG", type=ExtractorParameterKind.DOUBLE, maximum=0.5), "5e-1", "0.51"),
+        (FileExtractionParameter("Gain", "ARG", type=ExtractorParameterKind.DOUBLE), "-0.5", "nan"),
+        (FileExtractionParameter("Flag", "ARG", type=ExtractorParameterKind.BOOLEAN), "YeS", "enabled"),
+        (
+            FileExtractionParameter("Mode", "ARG", type=ExtractorParameterKind.ENUM, values=("fast", "slow")),
+            "fast",
+            "FAST",
+        ),
     ],
 )
 def test_registered_argument_checks_wire_values(spec, valid, invalid):

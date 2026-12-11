@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Callable, ParamSpec
+from typing import Callable, ParamSpec, Self
 
-from nominal.core.container_image import FileExtractionInput, FileExtractionParameter
+from nominal.core.container_image import ExtractorParameterKind, FileExtractionInput, FileExtractionParameter
 from nominal.exceptions import ExtractorError
 from nominal.experimental.extractor._definition import _MISSING, _declare, _DeclaredCallback
 from nominal.experimental.extractor.context import ExtractorContext
-from nominal.experimental.extractor.types import BadParameter
+from nominal.experimental.extractor.types import BadParameter, Choice, FloatRange, IntRange, _boolean
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +55,61 @@ class _Parameter:
     converter: Callable[[str], object]
     default: object
     declared_type: Callable[[str], object]
+
+    @classmethod
+    def from_declaration(
+        cls,
+        argument: str,
+        name: str,
+        variable: str,
+        description: str | None,
+        declared_type: Callable[[str], object],
+        default: object,
+    ) -> Self:
+        """Build the registration spec and runtime converter from one declaration."""
+        has_default = default is not _MISSING and default is not None
+        converter = declared_type
+        if not callable(converter):
+            raise TypeError("parameter type must be callable")
+        if converter is int:
+            converter = IntRange()
+        elif converter is float:
+            converter = FloatRange()
+
+        kind = None
+        minimum: int | float | None = None
+        maximum: int | float | None = None
+        choices: tuple[str, ...] = ()
+        if isinstance(converter, (Choice, IntRange, FloatRange)):
+            if has_default:
+                converter._validate(default)
+            # A subclass may override conversion, so only publish exact built-in contracts.
+            if type(converter) is Choice:
+                kind, choices = ExtractorParameterKind.ENUM, converter.choices
+            elif type(converter) is IntRange:
+                kind, minimum, maximum = ExtractorParameterKind.INTEGER, converter.min, converter.max
+            elif type(converter) is FloatRange:
+                kind, minimum, maximum = ExtractorParameterKind.DOUBLE, converter.min, converter.max
+        elif converter is str:
+            if has_default and not isinstance(default, str):
+                raise TypeError("string parameter default must be a string")
+            kind = ExtractorParameterKind.STRING
+        elif converter is bool:
+            if has_default and not isinstance(default, bool):
+                raise TypeError("boolean parameter default must be a boolean")
+            kind, converter = ExtractorParameterKind.BOOLEAN, _boolean
+
+        spec = FileExtractionParameter(
+            name=name,
+            environment_variable=variable,
+            description=description,
+            required=default is _MISSING,
+            type=kind,
+            minimum=minimum,
+            maximum=maximum,
+            values=choices,
+        )
+        return cls(argument, spec, converter, default, declared_type)
 
     def resolve(self, ctx: ExtractorContext) -> object:
         raw = ctx._resolve_param(self.spec.environment_variable, envvar_only=True)

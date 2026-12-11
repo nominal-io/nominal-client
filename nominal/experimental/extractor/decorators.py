@@ -8,17 +8,15 @@ both to invoke your callback and to describe the image for registration.
 from __future__ import annotations
 
 import builtins
-from dataclasses import replace
-from typing import Callable, Literal, Sequence, overload
+from typing import Callable, Sequence, overload
 
 from nominal import ts
-from nominal.core.container_image import FileExtractionInput, FileExtractionParameter, FileOutputFormat
+from nominal.core.container_image import FileExtractionInput, FileOutputFormat
 from nominal.experimental.extractor._arguments import _Input, _Parameter
 from nominal.experimental.extractor._definition import _MISSING, _Missing, _names
 from nominal.experimental.extractor._errors import _ErrorMapping
 from nominal.experimental.extractor.context import ManifestExtractorContext, SingleFileExtractorContext
 from nominal.experimental.extractor.runner import Extractor
-from nominal.experimental.extractor.types import Choice, FloatRange, IntRange, _parameter_converter
 
 
 def input(
@@ -123,38 +121,11 @@ def parameter(
         inferred = builtins.type(default)
         type = inferred if inferred in (str, int, float, bool) else str
     try:
-        converter = _parameter_converter(type, None if default is _MISSING else default)
+        return _Parameter.from_declaration(argument, display, variable, description, type, default)
     except TypeError as error:
         raise TypeError(f"invalid declaration for parameter {argument!r}: {error}") from None
     except ValueError as error:
         raise ValueError(f"invalid default for parameter {argument!r}: {error}") from None
-    spec = FileExtractionParameter(
-        name=display, environment_variable=variable, description=description, required=default is _MISSING
-    )
-    return _Parameter(argument, _typed_parameter_spec(spec, type), converter, default, type)
-
-
-def _typed_parameter_spec(spec: FileExtractionParameter, converter: Callable[[str], object]) -> FileExtractionParameter:
-    """Publish known converters without running user code or guessing a subclass's behavior."""
-    kind: Literal["string", "boolean", "integer", "double"]
-    match converter:
-        case _ if converter is str:
-            kind = "string"
-        case _ if converter is bool:
-            kind = "boolean"
-        case _ if converter is int:
-            kind = "integer"
-        case _ if converter is float:
-            kind = "double"
-        case Choice() if builtins.type(converter) is Choice:
-            return replace(spec, type="enum", values=converter.choices)
-        case IntRange() if builtins.type(converter) is IntRange:
-            return replace(spec, type="integer", minimum=converter.min, maximum=converter.max)
-        case FloatRange() if builtins.type(converter) is FloatRange:
-            return replace(spec, type="double", minimum=converter.min, maximum=converter.max)
-        case _:
-            return spec
-    return replace(spec, type=kind)
 
 
 def error(
