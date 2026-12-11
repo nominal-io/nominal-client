@@ -50,13 +50,15 @@ One stream can write to several log channels.
 
 The client uses the Rust log writer from `nominal-streaming` when the wheel is available.
 Select `implementation="rust"` to require it or `implementation="python"` to use the Python writer.
-Clients with extra headers or a custom CA bundle default to Python so every request uses their configuration.
+The client selects Python for extra headers, a custom CA bundle, or a proxy that applies to the API URL.
+It also selects Python for a nonpositive batch size or buffering delay.
 
 The Rust writer waits for delivery on `flush()` and `close()` and raises on failure.
-Select the Python writer for nonblocking or timed flushes. Its background worker logs upload failures.
+Call `flush(wait=True)` to wait explicitly. A nonblocking or timed flush on Rust warns and waits for delivery.
+Select the Python writer when you need a nonblocking or timed flush. Its background worker logs upload failures.
 A retry after partial delivery may duplicate entries.
 {py:meth}`~nominal.core.Dataset.write_logs` is deprecated. It waits for each batch before consuming the next.
-Rejected uploads raise `RuntimeError` with Rust or `ConjureHTTPError` with Python. Use the stream shown above for new code.
+It uses the existing Python writer and raises `ConjureHTTPError` on rejected uploads.
 
 ## View the logs
 
