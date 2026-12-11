@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 from decimal import Decimal
-from enum import Enum, StrEnum
+from enum import Enum
 from typing import Iterable, Mapping, Protocol, Self, Sequence, assert_never
 
 from nominal import ts
@@ -173,7 +173,7 @@ class FileExtractionInput:
         )
 
 
-class ExtractorParameterKind(StrEnum):
+class ExtractorParameterKind(Enum):
     """Scalar types supported by the container image registry."""
 
     STRING = "string"
