@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+from contextlib import nullcontext
 from types import TracebackType
 from typing import Mapping, Type
 
@@ -73,23 +74,20 @@ class NominalLogHandler(logging.Handler):
 
     def close(self) -> None:
         """Drain buffered logs and report delivery failures through the logging error handler."""
-        self.acquire()
-        try:
-            stream, self._log_stream = self._log_stream, None
-        finally:
-            self.release()
+        with self.lock or nullcontext():
+            if self._log_stream is None:
+                return
+            stream = self._log_stream
+            self._log_stream = None
 
+        super().close()
         try:
-            if stream is not None:
-                stream.close()
+            stream.close()
         except RuntimeError:
-            self.handleError(
-                logging.LogRecord(
-                    __name__, logging.ERROR, __file__, 0, "Failed to deliver buffered Nominal logs", (), None
-                )
+            record = logging.LogRecord(
+                __name__, logging.ERROR, __file__, 0, "Failed to deliver buffered Nominal logs", (), None
             )
-        finally:
-            super().close()
+            self.handleError(record)
 
     def __exit__(
         self, exc_type: Type[BaseException] | None, exc_value: BaseException | None, traceback: TracebackType | None

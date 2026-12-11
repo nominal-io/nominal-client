@@ -200,3 +200,19 @@ def test_logging_shutdown_handles_native_delivery_failure(mock_dataset, monkeypa
     other.close.assert_called_once_with()
     stderr = capsys.readouterr().err
     assert ("delivery rejected" in stderr) is report_errors
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="Public handler lookup requires Python 3.12")
+def test_repeated_close_preserves_replacement_handler(mock_dataset, clients):
+    """Closing a retired handler again leaves its named replacement registered."""
+    clients.header_provider = MagicMock()
+    handler = NominalLogHandler(mock_dataset)
+    handler.name = "nominal-test-replacement"
+    handler.close()
+    replacement = logging.NullHandler()
+    replacement.name = handler.name
+    try:
+        handler.close()
+        assert logging.getHandlerByName(replacement.name) is replacement
+    finally:
+        replacement.close()
