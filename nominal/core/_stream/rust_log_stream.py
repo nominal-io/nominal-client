@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import warnings
 from datetime import datetime, timedelta
 from types import TracebackType
-from typing import Mapping, Self, Sequence
+from typing import Mapping, Self
 
 from nominal_streaming import NominalLogStream
 
 from nominal.core._clientsbunch import HasScoutParams
-from nominal.core._stream.write_stream import LogItem, LogStream
+from nominal.core._stream.write_stream import LogStream
 from nominal.ts import IntegralNanosecondsUTC, _SecondsNanos
 
 
@@ -49,15 +50,15 @@ class RustLogStream(LogStream):
     ) -> None:
         self._stream.enqueue(channel_name, _SecondsNanos.from_flexible(timestamp).to_nanoseconds(), value, args=tags)
 
-    def _process_batch(self, batch: Sequence[LogItem]) -> None:
-        for item in batch:
-            self._stream.enqueue(item.channel_name, item.timestamp, item.value, args=item.tags)
-        self._stream.flush()
-
-    def flush(self, wait: bool = True, timeout: float | None = None) -> None:
-        """Drain native uploads. The Rust writer always waits and has no caller-supplied deadline."""
-        if wait and timeout is not None:
-            raise ValueError("Use implementation='python' for a timed flush.")
+    def flush(self, wait: bool = False, timeout: float | None = None) -> None:
+        """Wait for delivery of buffered entries."""
+        if not wait or timeout is not None:
+            warnings.warn(
+                "Rust log streams always wait for delivery. "
+                "Use implementation='python' for nonblocking or timed flushes.",
+                UserWarning,
+                stacklevel=2,
+            )
         self._stream.flush()
 
     def close(self, wait: bool = True) -> None:

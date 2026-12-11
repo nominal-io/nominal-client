@@ -6,6 +6,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
 import certifi
+from requests.utils import get_environ_proxies, select_proxy
 
 from nominal.core._stream.batch_processor import process_log_batch
 from nominal.core._stream.batch_processor_proto import process_batch
@@ -28,10 +29,17 @@ def create_log_stream(
     """Open the requested log writer with the dataset's client configuration."""
     if implementation not in (None, "rust", "python"):
         raise ValueError(f"Unknown log stream implementation: {implementation!r}")
-    if clients.header_provider is not None or clients.trust_store_path not in (None, certifi.where()):
-        # The native wheel accepts a token and base URL, but no extra headers or CA bundle.
+    if implementation != "python" and (
+        batch_size <= 0
+        or max_wait <= timedelta(0)
+        or clients.header_provider is not None
+        or clients.trust_store_path not in (None, certifi.where())
+        or select_proxy(clients.api_base_url, get_environ_proxies(clients.api_base_url))
+    ):
         if implementation == "rust":
-            raise ValueError("Use implementation='python' for custom request headers or TLS trust stores.")
+            raise ValueError(
+                "Use implementation='python' for a proxy, custom headers or CA bundle, or nonpositive batch limits."
+            )
         implementation = "python"
 
     if implementation != "python":

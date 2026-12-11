@@ -5,7 +5,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
 from io import TextIOBase
-from itertools import chain
 from pathlib import Path
 from typing import BinaryIO, Iterable, Iterator, Literal, Mapping, Protocol, Self, Sequence, TypeAlias, overload
 
@@ -23,6 +22,7 @@ from nominal._utils import batched
 from nominal._utils.deprecation_tools import warn_on_deprecated_argument
 from nominal.core import _display
 from nominal.core._clientsbunch import ProtoWriteService
+from nominal.core._stream.batch_processor import process_log_batch
 from nominal.core._stream.factory import create_dataset_stream, create_log_stream
 from nominal.core._stream.write_stream import BatchItem, DataStream, LogStream
 from nominal.core._types import PathLike
@@ -1573,9 +1573,9 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         Args:
             batch_size: Maximum number of entries to buffer per batch.
             max_wait: Maximum buffering delay.
-            implementation: Defaults to Rust when the native wheel is available and the client uses
-                standard TLS and headers. Select `"python"` for the Python writer. Explicit Rust
-                selection requires a supported wheel and compatible client configuration.
+            implementation: Defaults to Rust when the native wheel is available. A proxy for the API URL,
+                custom headers or CA bundle, or a nonpositive batch size or delay selects Python.
+                Explicit Rust selection requires a supported wheel and compatible settings.
 
         Returns:
             An open stream. Context exit or `close()` waits for buffered writes. The Rust stream
@@ -1587,18 +1587,13 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
     def write_logs(self, logs: Iterable[LogPoint], channel_name: str = "logs", batch_size: int = 1000) -> None:
         """Send log entries synchronously, waiting for each batch before consuming the next.
 
-        Deprecated:
-            Use `get_log_stream()` as a context manager and call
+        Note:
+            This method is deprecated. Use :meth:`get_log_stream` as a context manager and call
             `stream.enqueue(channel_name, point.timestamp, point.message, point.args)`.
         """
         records = (BatchItem(channel_name, point.timestamp, point.message, point.args) for point in logs)
-        batches = iter(batched(records, batch_size))
-        first_batch = next(batches, None)
-        if first_batch is None:
-            return
-        with self.get_log_stream(batch_size=batch_size) as stream:
-            for batch in chain((first_batch,), batches):
-                stream._process_batch(batch)
+        for batch in batched(records, batch_size):
+            process_log_batch(batch, self.rid, self._clients.auth_header, self._clients.storage_writer)
 
     def get_channel(self, name: str) -> Channel:
         for channel in self.get_channels(names=[name]):

@@ -7,6 +7,8 @@ from datetime import timedelta
 from unittest.mock import MagicMock, call
 
 import pytest
+from conjure_python_client import ConjureHTTPError
+from requests import HTTPError, Response
 
 from nominal.core.dataset import Dataset
 from nominal.core.log import LogPoint
@@ -15,7 +17,8 @@ from nominal.experimental.logging.nominal_log_handler import NominalLogHandler
 
 
 @pytest.fixture
-def clients(mock_clients):
+def clients(mock_clients, monkeypatch):
+    monkeypatch.setenv("no_proxy", "example.com")
     mock_clients.header_provider = None
     mock_clients.trust_store_path = None
     mock_clients.api_base_url = "https://example.com/api"
@@ -91,19 +94,52 @@ def test_configured_transport_is_preserved(mock_dataset, clients, setting):
         mock_dataset.get_log_stream(implementation="rust")
 
 
-@pytest.mark.parametrize("implementation", ["rust", "python"])
-def test_deprecated_writer_waits_for_each_batch(monkeypatch, mock_dataset, clients, implementation):
-    """A rejected synchronous upload stops the generator before it yields any of the next batch."""
+def test_log_stream_honors_proxy_and_no_proxy(mock_dataset, clients, monkeypatch):
+    """Automatic streams use Python for proxied uploads and can use Rust when the host is exempt."""
+    monkeypatch.setenv("https_proxy", "http://proxy.example.com")
+    monkeypatch.setenv("no_proxy", "other.example.com")
+    with mock_dataset.get_log_stream() as stream:
+        stream.enqueue("logs", 0, "through proxy")
+    clients.storage_writer.write_logs.assert_called_once()
+    with pytest.raises(ValueError, match="proxy"):
+        mock_dataset.get_log_stream(implementation="rust")
+
+    wheel = pytest.importorskip("nominal_streaming")
+    native = MagicMock()
+    monkeypatch.setattr(wheel.NominalLogStream, "open", lambda self: native)
+    monkeypatch.setenv("no_proxy", "example.com")
+    with mock_dataset.get_log_stream() as stream:
+        stream.enqueue("logs", 0, "direct")
+    native.enqueue.assert_called_once_with("logs", 0, "direct", args=None)
+
+
+@pytest.mark.parametrize("settings", [{"max_wait": timedelta(0)}, {"batch_size": 0}])
+def test_nonpositive_batch_limits_preserve_python_stream(mock_dataset, clients, settings):
+    """Existing immediate-flush configurations still send their queued log entries."""
+    with mock_dataset.get_log_stream(**settings) as stream:
+        stream.enqueue("logs", 0, "immediate")
+    clients.storage_writer.write_logs.assert_called_once()
+    with pytest.raises(ValueError, match="batch limits"):
+        mock_dataset.get_log_stream(implementation="rust", **settings)
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"wait": False}, {"wait": True, "timeout": 5}])
+def test_native_flush_warns_and_drains_for_unsupported_options(mock_dataset, monkeypatch, kwargs):
+    """Legacy nonblocking and timed flush calls still drain, with a warning at the call site."""
+    wheel = pytest.importorskip("nominal_streaming")
+    native = MagicMock()
+    monkeypatch.setattr(wheel.NominalLogStream, "open", lambda self: native)
+    with mock_dataset.get_log_stream() as stream, pytest.warns(UserWarning, match="always wait") as warnings:
+        stream.flush(**kwargs)
+    assert warnings[0].filename == __file__
+    native.flush.assert_called_once_with()
+
+
+def test_deprecated_writer_waits_for_each_batch(mock_dataset, clients):
+    """Rejected synchronous uploads propagate the Conjure error before consuming the next batch."""
     consumed = []
-    if implementation == "rust":
-        wheel = pytest.importorskip("nominal_streaming")
-        native = MagicMock()
-        monkeypatch.setattr(wheel.NominalLogStream, "open", lambda self: native)
-        endpoint = native.flush
-    else:
-        clients.header_provider = MagicMock()
-        endpoint = clients.storage_writer.write_logs
-    endpoint.side_effect = [None, RuntimeError("rejected")]
+    error = ConjureHTTPError(HTTPError("rejected", response=Response()))
+    clients.storage_writer.write_logs.side_effect = [None, error]
 
     def logs():
         for i in range(5):
@@ -112,22 +148,18 @@ def test_deprecated_writer_waits_for_each_batch(monkeypatch, mock_dataset, clien
 
     with (
         pytest.warns(DeprecationWarning, match="get_log_stream") as warnings,
-        pytest.raises(RuntimeError, match="rejected"),
+        pytest.raises(ConjureHTTPError) as caught,
     ):
         mock_dataset.write_logs(logs(), "engine", 2)
     assert len(warnings) == 1
     assert warnings[0].filename == __file__
     assert consumed == [0, 1, 2, 3]
-    assert endpoint.call_count == 2
-    if implementation == "rust":
-        assert native.enqueue.call_args_list == [call("engine", i, str(i), args={"index": str(i)}) for i in consumed]
-    else:
-        assert [r.args[2].channel for r in endpoint.call_args_list] == ["engine", "engine"]
+    assert caught.value is error
+    assert [r.args[2].channel for r in clients.storage_writer.write_logs.call_args_list] == ["engine", "engine"]
 
 
-def test_python_writer_drains_final_partial_batch(mock_dataset, clients, monkeypatch):
+def test_deprecated_writer_drains_final_partial_batch(mock_dataset, clients):
     """A final partial batch of generator values is delivered before the deprecated call returns."""
-    monkeypatch.setitem(sys.modules, "nominal.core._stream.rust_log_stream", None)
     with pytest.warns(DeprecationWarning):
         mock_dataset.write_logs((LogPoint(i, str(i), {}) for i in range(3)), batch_size=2)
     assert [[p.value.message for p in c.args[2].logs] for c in clients.storage_writer.write_logs.call_args_list] == [
@@ -148,17 +180,6 @@ def test_explicit_python_writer_uses_the_sdk_client(mock_dataset, clients):
         ("one", {"phase": "first"}),
         ("three", {"phase": "last"}),
     ]
-
-
-def test_empty_and_invalid_batch_sizes_do_not_open_a_stream(monkeypatch, mock_dataset):
-    """Empty input opens no resources and an invalid batch size still raises on empty input."""
-    factory = MagicMock()
-    monkeypatch.setattr(Dataset, "get_log_stream", factory)
-    with pytest.warns(DeprecationWarning):
-        mock_dataset.write_logs([])
-    with pytest.warns(DeprecationWarning), pytest.raises(ValueError):
-        mock_dataset.write_logs([], batch_size=0)
-    factory.assert_not_called()
 
 
 def test_logging_shutdown_drains_python_fallback(mock_dataset, clients, caplog):

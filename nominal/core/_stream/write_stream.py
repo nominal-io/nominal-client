@@ -174,12 +174,8 @@ DataItem: TypeAlias = BatchItem[StreamValueType]
 class LogStream(ScalarWriteStream[str], Protocol):
     """Stream timestamped log messages and their per-entry arguments to a dataset."""
 
-    def flush(self, wait: bool = True, timeout: float | None = None) -> None:
-        """Flush buffered entries. The Rust writer always waits. Python also supports a timed wait."""
-        ...
-
-    def _process_batch(self, batch: Sequence[LogItem], /) -> None:
-        """Deliver a batch synchronously, propagating the first upload failure."""
+    def flush(self, wait: bool = False, timeout: float | None = None) -> None:
+        """Flush buffered entries. Rust warns when asked for a nonblocking or timed flush and waits for delivery."""
         ...
 
 
