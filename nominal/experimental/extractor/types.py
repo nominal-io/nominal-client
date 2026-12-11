@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
+
+from nominal.core.container_image import _parameter_choices, _parse_boolean_argument
 
 
 class BadParameter(ValueError):
@@ -22,14 +24,7 @@ class Choice:
 
     def __init__(self, choices: Iterable[str]) -> None:
         """Snapshot the allowed strings so subsequent collection changes have no effect."""
-        if isinstance(choices, str):
-            raise TypeError("choices must be a collection of strings")
-        values = tuple(choices)
-        if not values or any(not isinstance(value, str) for value in values):
-            raise ValueError("choices must contain strings and must not be empty")
-        if len(set(values)) != len(values):
-            raise ValueError("choices must be unique")
-        object.__setattr__(self, "choices", values)
+        object.__setattr__(self, "choices", _parameter_choices(choices))
 
     def _validate(self, value: object) -> None:
         if not isinstance(value, str) or value not in self.choices:
@@ -117,30 +112,7 @@ def _validate_number(value: object) -> None:
 
 
 def _boolean(value: str) -> bool:
-    if value.lower() in ("true", "1", "yes", "on"):
-        return True
-    if value.lower() in ("false", "0", "no", "off"):
-        return False
-    raise BadParameter("must be a boolean")
-
-
-def _parameter_converter(converter: Callable[[str], object], default: object) -> Callable[[str], object]:
-    """Select conversion policy once and validate an already-converted default.
-
-    None means no concrete default. Arbitrary callable converters
-    keep ownership of their result types and are never invoked for defaults.
-    """
-    if not callable(converter):
-        raise TypeError("parameter type must be callable")
-    if converter is int:
-        converter = IntRange()
-    elif converter is float:
-        converter = FloatRange()
-    if default is not None:
-        if isinstance(converter, (Choice, IntRange, FloatRange)):
-            converter._validate(default)
-        elif converter is str and not isinstance(default, str):
-            raise TypeError("string parameter default must be a string")
-        elif converter is bool and not isinstance(default, bool):
-            raise TypeError("boolean parameter default must be a boolean")
-    return _boolean if converter is bool else converter
+    parsed = _parse_boolean_argument(value)
+    if parsed is None:
+        raise BadParameter("must be a boolean")
+    return parsed

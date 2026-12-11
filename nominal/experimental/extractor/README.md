@@ -172,8 +172,8 @@ All declared arguments resolve before user code runs. Binding failures raise `Ex
 and participate in the same error mappings as extraction failures.
 
 When registered `_NOMINAL_*` metadata is present, it is authoritative. Local runs without it
-resolve directly from the supplied environment. Parameter types and defaults are enforced by
-this runtime; the registration API currently stores neither as structured fields.
+resolve directly from the supplied environment. The extractor applies Python converters and defaults
+when binding arguments. Direct registration also publishes the wire types of known converters.
 
 ### Declaration reference
 
@@ -762,7 +762,7 @@ Notes worth knowing before you hit them:
 | Declaration | `register_image` argument |
 |---|---|
 | `@input` | `inputs`: `FileExtractionInput` objects with name, environment variable, description, suffixes, and requiredness |
-| `@parameter` | `parameters`: `FileExtractionParameter` objects with name, environment variable, description, and requiredness |
+| `@parameter` | `parameters`: `FileExtractionParameter` objects with name, environment variable, description, requiredness, and supported wire type |
 | `@error` | `exit_code_mappings`: `ExitCodeMapping` objects with exit code, canonical code, static message, and retryability |
 | Outer extractor decorator | `output_format`, `default_timestamp_column`, and `default_timestamp_type` |
 
@@ -772,7 +772,9 @@ required for generation; omitting them is allowed for runtime-only declarations.
 extractors also require an explicit output format for generation. The helper raises `ValueError`
 when these registration settings are incomplete.
 
-Direct SDK registration omits parameter types/defaults; catalog export includes them as described below.
+Direct registration preserves the types of `str`, `bool`, `int`, and `float` parameters,
+including types inferred from defaults. `IntRange` and `FloatRange` publish their inclusive bounds.
+`Choice` publishes its case-sensitive values. Custom converters, including subclasses of the built-in constraints, keep their validation in the extractor. Python defaults are applied in the container.
 Error mappings supply both runtime reporting and registered exit-code fallbacks.
 The helper does not build or upload an image, choose its tag, create an extractor, or
 activate it. Keep those deployment decisions in registration code, as above.

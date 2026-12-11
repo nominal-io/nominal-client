@@ -10,6 +10,8 @@ from nominal.core._utils.query_tools import create_search_container_images_query
 from nominal.core.container_image import (
     ContainerImage,
     ContainerImageStatus,
+    ExtractorParameterKind,
+    FileExtractionParameter,
     FileOutputFormat,
     _get_container_image,
     _search_container_images,
@@ -189,3 +191,31 @@ def test_enum_from_proto_falls_back_to_unspecified_on_unknown_value() -> None:
     """A value a newer server might return (unknown to this SDK) decodes to UNSPECIFIED, not a crash."""
     assert FileOutputFormat._from_proto(999) is FileOutputFormat.UNSPECIFIED
     assert ContainerImageStatus._from_proto(999) is ContainerImageStatus.UNSPECIFIED
+
+
+@pytest.mark.parametrize(
+    "spec,valid,invalid",
+    [
+        (FileExtractionParameter("Count", "ARG", type=ExtractorParameterKind.INTEGER, minimum=0), "+0", "-1"),
+        pytest.param(
+            FileExtractionParameter("Count", "ARG", type=ExtractorParameterKind.INTEGER),
+            "9" * 5000,
+            "1.0",
+            id="large-integer",
+        ),
+        (FileExtractionParameter("Gain", "ARG", type=ExtractorParameterKind.DOUBLE, maximum=0.5), "5e-1", "0.51"),
+        (FileExtractionParameter("Gain", "ARG", type=ExtractorParameterKind.DOUBLE), "-0.5", "nan"),
+        (FileExtractionParameter("Flag", "ARG", type=ExtractorParameterKind.BOOLEAN), "YeS", "enabled"),
+        (
+            FileExtractionParameter("Mode", "ARG", type=ExtractorParameterKind.ENUM, values=("fast", "slow")),
+            "fast",
+            "FAST",
+        ),
+    ],
+)
+def test_registered_argument_checks_wire_values(spec, valid, invalid):
+    """Validate scalar spellings, inclusive numeric bounds and case-sensitive choices."""
+    spec._validate_argument(valid)
+    spec._validate_argument("")
+    with pytest.raises(ValueError, match="ARG"):
+        spec._validate_argument(invalid)

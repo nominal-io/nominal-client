@@ -474,7 +474,7 @@ def _parse_contract_items(raw: Any, item_type: type[_ContractItemT], field_name:
     for item in raw:
         try:
             parsed = item_type(**item)
-        except TypeError as ex:
+        except (TypeError, ValueError) as ex:
             raise click.BadParameter(f"invalid `{field_name}` entry {item!r}: {ex}") from ex
         if not parsed.name or not parsed.environment_variable:
             raise click.BadParameter(

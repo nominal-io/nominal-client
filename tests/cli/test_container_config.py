@@ -6,6 +6,7 @@ import click
 import pytest
 
 from nominal.cli.container import _parse_config
+from nominal.core import ExtractorParameterKind
 from nominal.core.container_image import FileExtractionInput, FileExtractionParameter, FileOutputFormat
 
 
@@ -108,3 +109,22 @@ def test_non_registerable_output_format_is_rejected() -> None:
     """Formats the backend cannot ingest via containerized extraction are rejected up-front."""
     with pytest.raises(click.BadParameter, match="not registerable"):
         _parse_config({"output_format": "json_l"})
+
+
+@pytest.mark.parametrize("values", ["FAST", [], ["fast", "fast"], ["fast", 1]])
+def test_config_rejects_malformed_enum_choices(values: Any) -> None:
+    """Malformed JSON must fail before the CLI can upload the image."""
+    with pytest.raises(click.BadParameter, match="choices"):
+        _parse_config(
+            {"parameters": [{"name": "Mode", "environment_variable": "MODE", "type": "enum", "values": values}]}
+        )
+
+
+def test_config_snapshots_enum_choices() -> None:
+    values = ["FAST", "SLOW"]
+    [parameter] = _parse_config(
+        {"parameters": [{"name": "Mode", "environment_variable": "MODE", "type": "enum", "values": values}]}
+    ).parameters
+    values.clear()
+    assert parameter.type is ExtractorParameterKind.ENUM
+    assert list(parameter._to_proto().type.enum.values) == ["FAST", "SLOW"]

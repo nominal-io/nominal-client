@@ -5,8 +5,10 @@ from unittest.mock import patch
 
 import pytest
 
+from nominal.core import ExtractorParameterKind
 from nominal.core.container_image import FileExtractionInput, FileExtractionParameter, FileOutputFormat
 from nominal.experimental import extractor as ex
+from nominal.protos.registry.v2 import registry_pb2
 
 
 def test_registration_is_pure_and_ordered():
@@ -121,3 +123,45 @@ def test_explicit_single_file_format_and_error_mapping(tmp_path):
             termination_log_path=tmp_path / "termination",
         )
     assert error.value.code == 65
+
+
+@pytest.mark.parametrize(
+    "converter,expected",
+    [
+        (bool, registry_pb2.ParameterType(boolean=registry_pb2.BooleanParameterType())),
+        (int, registry_pb2.ParameterType(integer=registry_pb2.IntegerParameterType())),
+        (float, registry_pb2.ParameterType(double=registry_pb2.DoubleParameterType())),
+        (str, registry_pb2.ParameterType(string=registry_pb2.StringParameterType())),
+        (
+            ex.IntRange(min=0, max=3),
+            registry_pb2.ParameterType(integer=registry_pb2.IntegerParameterType(minimum=0, maximum=3)),
+        ),
+        (ex.FloatRange(min=2**54), registry_pb2.ParameterType(double=registry_pb2.DoubleParameterType(minimum=2**54))),
+        (ex.FloatRange(max=1.5), registry_pb2.ParameterType(double=registry_pb2.DoubleParameterType(maximum=1.5))),
+        (ex.Choice(["a", "b"]), registry_pb2.ParameterType(enum=registry_pb2.EnumParameterType(values=["a", "b"]))),
+    ],
+)
+def test_registration_preserves_parameter_contract(converter, expected):
+    """Persist decorator types and constraints and reconstruct the same contract on image lookup."""
+
+    @ex.manifest_extractor(default_timestamp_column="time", default_timestamp_type="epoch_seconds")
+    @ex.parameter("value", type=converter)
+    def extract(ctx, value):
+        pass
+
+    [parameter] = extract.registration_kwargs()["parameters"]
+    msg = parameter._to_proto()
+    assert msg.type == expected
+    restored = FileExtractionParameter._from_proto(msg)
+    assert restored == parameter
+    assert restored.type is ExtractorParameterKind(expected.WhichOneof("kind"))
+
+
+def test_custom_range_subclass_keeps_its_own_conversion_contract():
+    class CustomRange(ex.IntRange):
+        def __call__(self, raw: str) -> int:
+            return len(raw)
+
+    declaration = ex.parameter("value", type=CustomRange())
+    assert declaration.spec.type is None
+    assert declaration.converter("four") == 4

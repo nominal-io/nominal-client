@@ -269,6 +269,26 @@ def test_register_image_without_resources_sends_no_overrides(tmp_path: Path) -> 
     assert image.resources == core.ContainerResources()
 
 
+@pytest.mark.parametrize("bounds", [{"minimum": 2**53 + 1}, {"maximum": -(2**53 + 1)}])
+def test_register_image_rejects_lossy_double_bounds_before_upload(tmp_path: Path, bounds: dict[str, int]) -> None:
+    """A registered bound must preserve exactly which values the extractor accepts."""
+    clients = _clients()
+    extractor, tarball = _registrable_extractor(clients, tmp_path)
+    parameter = core.FileExtractionParameter("Gain", "GAIN", type=core.ExtractorParameterKind.DOUBLE, **bounds)
+    with pytest.raises(ValueError, match="exactly representable"):
+        extractor.register_image(
+            tarball,
+            tag="v1",
+            inputs=[],
+            parameters=[parameter],
+            output_format=core.FileOutputFormat.PARQUET,
+            default_timestamp_column="ts",
+            default_timestamp_type="iso_8601",
+        )
+    clients.upload.CreateMultipartUpload.assert_not_called()
+    clients.registry.CreateImage.assert_not_called()
+
+
 def test_register_image_rejects_unserializable_resources_before_uploading(tmp_path: Path) -> None:
     """A resource value protobuf cannot encode fails registration before any tarball bytes are uploaded."""
     clients = _clients()
