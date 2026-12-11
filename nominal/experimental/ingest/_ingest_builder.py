@@ -28,6 +28,7 @@ from nominal.core import ContainerizedExtractor, Dataset, NominalClient
 from nominal.core._types import PathLike
 from nominal.core._utils.api_tools import rid_from_instance_or_string
 from nominal.core._utils.grpc_tools import translate_grpc_errors
+from nominal.core.containerized_extractor import ExtractorArgument, _normalize_containerized_arguments
 from nominal.core.filetype import FileType, FileTypes
 from nominal.core.ingestion_job import IngestionJob, _get_submitted_ingestion_job
 from nominal.core.run import Run
@@ -230,7 +231,7 @@ class _ContainerizedItem:
 
     extractor_rid: str
     sources: Mapping[str, _Source]
-    arguments: Mapping[str, str] | None
+    arguments: Mapping[str, str]
     timestamp_metadata: common_pb2.TimestampMetadata | None
     tags: Mapping[str, str]
 
@@ -833,7 +834,7 @@ class IngestBuilder:
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike | DriveFileRevision],
         *,
-        arguments: Mapping[str, str] | None = ...,
+        arguments: Mapping[str, ExtractorArgument] | None = ...,
         tags: Mapping[str, str] | None = ...,
     ) -> Self: ...
     @overload
@@ -842,7 +843,7 @@ class IngestBuilder:
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike | DriveFileRevision],
         *,
-        arguments: Mapping[str, str] | None = ...,
+        arguments: Mapping[str, ExtractorArgument] | None = ...,
         timestamp_column: str,
         timestamp_type: _AnyTimestampType,
         tags: Mapping[str, str] | None = ...,
@@ -852,7 +853,7 @@ class IngestBuilder:
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike | DriveFileRevision],
         *,
-        arguments: Mapping[str, str] | None = None,
+        arguments: Mapping[str, ExtractorArgument] | None = None,
         timestamp_column: str | None = None,
         timestamp_type: _AnyTimestampType | None = None,
         tags: Mapping[str, str] | None = None,
@@ -867,7 +868,8 @@ class IngestBuilder:
             extractor: The containerized extractor to run, as a `ContainerizedExtractor` or its RID.
             sources: Mapping of each registered extractor input name to a local file or Drive revision.
                 The names must match the extractor's registered inputs exactly.
-            arguments: Key-value input arguments passed to the extractor.
+            arguments: Input arguments; strings are unchanged, booleans use lowercase, numbers use
+                ``str``/``repr``. Values are copied when registered; floats must be finite.
             timestamp_column: Column, applied uniformly to the extractor's output files, holding
                 each row's timestamp.
             timestamp_type: Type of the timestamp data in `timestamp_column`, e.g. 'epoch_seconds'.
@@ -877,8 +879,8 @@ class IngestBuilder:
             This builder, for chaining.
 
         Raises:
-            ValueError: if `sources` is empty, or if only one of `timestamp_column` /
-                `timestamp_type` is given.
+            ValueError: If an argument is a non-finite float, ``sources`` is empty, or only one of
+                ``timestamp_column`` and ``timestamp_type`` is given.
         """
         _validate_timestamp_pair(timestamp_column, timestamp_type)
         if not sources:
@@ -897,8 +899,7 @@ class IngestBuilder:
                     name: _prepare_source(source, FileType.from_path(_source_path(source)))
                     for name, source in sources.items()
                 },
-                # Copied so a caller mutating their dict after registration cannot alter the request.
-                arguments=None if arguments is None else dict(arguments),
+                arguments=_normalize_containerized_arguments(arguments),
                 timestamp_metadata=timestamp_meta,
                 tags=dict(tags or {}),
             )

@@ -6,7 +6,7 @@ import abc
 from typing import BinaryIO, Iterable, Mapping, overload
 
 from nominal.core._types import PathLike
-from nominal.core.containerized_extractor import ContainerizedExtractor
+from nominal.core.containerized_extractor import ContainerizedExtractor, ExtractorArgument
 from nominal.core.dataset import Dataset
 from nominal.core.dataset_file import DatasetFile
 from nominal.core.filetype import FileType
@@ -204,7 +204,7 @@ class _DatasetScopeIngestMixin(abc.ABC):
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike],
         *,
-        arguments: Mapping[str, str] | None = None,
+        arguments: Mapping[str, ExtractorArgument] | None = None,
         tags: Mapping[str, str] | None = None,
     ) -> IngestionJob: ...
     @overload
@@ -214,7 +214,7 @@ class _DatasetScopeIngestMixin(abc.ABC):
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike],
         *,
-        arguments: Mapping[str, str] | None = None,
+        arguments: Mapping[str, ExtractorArgument] | None = None,
         tags: Mapping[str, str] | None = None,
         timestamp_column: str,
         timestamp_type: _AnyTimestampType,
@@ -225,7 +225,7 @@ class _DatasetScopeIngestMixin(abc.ABC):
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike],
         *,
-        arguments: Mapping[str, str] | None = None,
+        arguments: Mapping[str, ExtractorArgument] | None = None,
         tags: Mapping[str, str] | None = None,
         timestamp_column: str | None = None,
         timestamp_type: _AnyTimestampType | None = None,
@@ -243,7 +243,7 @@ class _DatasetScopeIngestMixin(abc.ABC):
 
         Raises:
             NominalNotFoundError: If no readable dataset has this data scope name.
-            ValueError: If only one of ``timestamp_column`` and ``timestamp_type`` is given.
+            ValueError: Only one timestamp setting is given, or an argument is a non-finite float.
         """
         _validate_timestamp_pair(timestamp_column, timestamp_type)
 

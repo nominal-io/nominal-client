@@ -13,7 +13,7 @@ import grpc
 import pytest
 
 from nominal import ts
-from nominal.core import IngestionJobStatus, NominalClient
+from nominal.core import ExtractorArgument, IngestionJobStatus, NominalClient
 from nominal.core.filetype import FileType
 from nominal.exceptions import NominalError, NominalIngestError, NominalIngestUploadFailed
 from nominal.experimental.drives import DownloadAvailability, DriveFileRevision, DriveFileState
@@ -593,18 +593,31 @@ def test_mixed_sources_preserve_upload_failure_policy(
     assert fake.enqueued == [local]
 
 
-def test_mixed_containerized_sources(
+def test_containerized_sources_and_arguments(
     drive_revision: DriveFileRevision, write_file: WriteFile, client: NominalClient
 ) -> None:
-    """Named extractor inputs retain their local or remote source without changing input names."""
+    """Keep named local and remote inputs, and snapshot typed arguments before submission."""
     local = write_file("local.csv", 1)
+    arguments: dict[str, ExtractorArgument] = {
+        "text": " FALSE 001 ",
+        "enabled": False,
+        "count": 0,
+        "scale": 1.25,
+    }
     builder = IngestBuilder(client, "dataset").add_containerized(
-        "extractor", {"remote": drive_revision, "local": local}
+        "extractor", {"remote": drive_revision, "local": local}, arguments=arguments
     )
+    arguments.clear()
     fake = FakeUploader({})
     with patch.object(MultipartUploader, "create", autospec=True, return_value=fake):
         builder.submit()
     (request,) = client._clients.ingest_v2.Ingest.call_args.args
+    assert dict(request.items[0].containerized.arguments) == {
+        "text": " FALSE 001 ",
+        "enabled": "false",
+        "count": "0",
+        "scale": "1.25",
+    }
     sources = request.items[0].containerized.sources
     assert sources["remote"].file_store.file_revision_rid == drive_revision.rid
     assert sources["local"].s3.path == "s3://bucket/local.csv"

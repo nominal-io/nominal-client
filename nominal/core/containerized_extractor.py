@@ -8,9 +8,10 @@ exactly one of which is active.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Mapping, Protocol, Self, Sequence
+from typing import Iterable, Mapping, Protocol, Self, Sequence, TypeAlias
 
 from nominal import ts
 from nominal.core._utils.api_tools import (
@@ -40,6 +41,9 @@ from nominal.protos.ingest.v2 import containerized_extractor_pb2, containerized_
 from nominal.protos.registry.v2 import registry_pb2
 from nominal.protos.uploads.v1 import uploads_pb2_grpc
 from nominal.ts import IntegralNanosecondsUTC
+
+ExtractorArgument: TypeAlias = str | bool | int | float
+"""A Python scalar accepted as a containerized extractor ingest argument."""
 
 
 @dataclass(frozen=True)
@@ -293,6 +297,26 @@ class ContainerizedExtractor(HasRid, RefreshableGrpcMixin[containerized_extracto
             _workspace_rid=msg.workspace_rid,
             _clients=clients,
         )
+
+
+def _extractor_argument_string(name: str, value: ExtractorArgument) -> str:
+    match value:
+        case str():
+            return value
+        case bool():
+            return "true" if value else "false"
+        case float():
+            if not math.isfinite(value):
+                raise ValueError(f"Extractor argument {name!r} must be finite, got {value!r}")
+            return float.__repr__(value)
+        case _:
+            return int.__repr__(value)
+
+
+def _normalize_containerized_arguments(arguments: Mapping[str, ExtractorArgument] | None) -> dict[str, str]:
+    if arguments is None:
+        return {}
+    return {name: _extractor_argument_string(name, value) for name, value in arguments.items()}
 
 
 def _create_containerized_extractor(

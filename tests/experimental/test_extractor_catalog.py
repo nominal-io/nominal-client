@@ -3,9 +3,11 @@
 import json
 from dataclasses import asdict
 from datetime import UTC, datetime
+from enum import Enum
 from pathlib import Path
 
 import pytest
+import yaml
 
 from nominal import ts
 from nominal.experimental import extractor as ex
@@ -18,7 +20,7 @@ def make_extractor(**options):
         default_timestamp_column="time", default_timestamp_type=options.pop("timestamp", "epoch_seconds")
     )
     @ex.input("recording", envvar=options.pop("envvar", "SOURCE"), file_suffixes=options.pop("suffixes", ["csv"]))
-    @ex.parameter("stride", type=int, default=1, description="Sample stride")
+    @ex.parameter("stride", description="Sample stride", **options.pop("parameter", {"type": int, "default": 1}))
     @ex.error(
         ValueError,
         code=options.pop("code", "MALFORMED_INPUT"),
@@ -39,7 +41,14 @@ def test_catalog_export_is_pure_serializable_and_independent():
         **IDENTITY,
         "inputs": [{"environment_variable": "SOURCE", "file_filters": [{"suffix": "csv"}], "required": True}],
         "parameters": [
-            {"environment_variable": "STRIDE", "name": "stride", "description": "Sample stride", "required": False}
+            {
+                "environment_variable": "STRIDE",
+                "name": "stride",
+                "description": "Sample stride",
+                "required": False,
+                "type": "integer",
+                "default": "1",
+            }
         ],
         "output_file_format": "MANIFEST",
         "default_timestamp_metadata": {
@@ -58,6 +67,56 @@ def test_catalog_export_is_pure_serializable_and_independent():
     actual["inputs"].clear()
     assert convert.catalog_manifest(**IDENTITY) == expected
     assert convert.registration_kwargs()["inputs"][0].environment_variable == "SOURCE"
+
+
+class _VerboseFloat(float):
+    def __repr__(self) -> str:
+        return f"Scalar({float(self)})"
+
+
+@pytest.mark.parametrize(
+    "options,expected",
+    [
+        ({"type": str, "default": "text"}, {"required": False, "default": "text"}),
+        ({"type": bool, "default": False}, {"required": False, "type": "boolean", "default": "false"}),
+        ({"type": int, "default": 0}, {"required": False, "type": "integer", "default": "0"}),
+        ({"type": float, "default": _VerboseFloat(1.25)}, {"required": False, "type": "double", "default": "1.25"}),
+        ({"type": bool}, {"required": True, "type": "boolean"}),
+        ({"default": 1}, {"required": False, "type": "integer", "default": "1"}),
+        ({"type": str.strip, "default": " sample "}, {"required": False}),
+        ({"type": ex.Choice(["fast"]), "default": "fast"}, {"required": False, "default": "fast"}),
+        ({"default": "🛰" * 255}, {"required": False, "default": "🛰" * 255}),
+        ({"type": len, "default": 0}, {"required": False}),
+        ({"default": None}, {"required": False}),
+    ],
+)
+def test_catalog_parameter_types_and_defaults(options, expected):
+    """Export built-in types and wire defaults without guessing custom converter result types."""
+    (parameter,) = make_extractor(parameter=options).catalog_manifest(**IDENTITY)["parameters"]
+    assert parameter == {"environment_variable": "STRIDE", "name": "stride", "description": "Sample stride", **expected}
+
+
+def test_string_enum_default_round_trips_through_catalog_yaml():
+    class Mode(str, Enum):
+        FAST = "fast"
+
+    extractor = make_extractor(parameter={"type": str, "default": Mode.FAST})
+    manifest = extractor.catalog_manifest(**IDENTITY)
+    assert yaml.safe_load(yaml.safe_dump(manifest))["parameters"][0]["default"] == "fast"
+
+
+@pytest.mark.parametrize("default", ["🛰" * 256, 10**255], ids=["unicode-string", "integer"])
+def test_catalog_rejects_oversized_encoded_defaults(default):
+    """Catalog export enforces the 255-code-point limit after encoding the default."""
+    extractor = make_extractor(parameter={"default": default})
+    with pytest.raises(ValueError, match="stride.*255"):
+        extractor.catalog_manifest(**IDENTITY)
+
+
+def test_double_default_must_fit_a_finite_double():
+    extractor = make_extractor(parameter={"type": float, "default": 10**400})
+    with pytest.raises(ValueError, match="stride.*finite double"):
+        extractor.catalog_manifest(**IDENTITY)
 
 
 @pytest.mark.parametrize(
