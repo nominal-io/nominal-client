@@ -25,18 +25,19 @@ RPC raises `TranscodeError` when it is called. Field binding follows what the ba
 repeated -> repeated key). A field with no query-string form, such as a map, raises `TranscodeError`. When
 a method has ``additional_bindings``, the first route that can carry the request is used.
 
-A gateway that predates nested query parameters ignores them without an error, so a request that sets one
-must only be sent to a gateway that binds them.
+A gateway that predates nested query parameters silently ignores them. Routes that require a nested query
+parameter are eligible only when the caller explicitly enables gateway support.
 
 A response enum value the installed protos do not know is dropped, where a gRPC channel keeps its number.
 """
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from types import TracebackType
@@ -45,7 +46,7 @@ from urllib.parse import quote
 
 import grpc
 import requests
-from conjure_python_client import ServiceConfiguration
+from conjure_python_client import ConjureHTTPError, ServiceConfiguration
 from conjure_python_client._http.requests_client import RetryWithJitter
 
 # Importing annotations_pb2 registers the google.api.http extension on MethodOptions.
@@ -199,7 +200,7 @@ def _query_params(
     return params
 
 
-def _bind(rule: HttpRule, full_method: str, request: Message) -> _HttpRequest:
+def _bind(rule: HttpRule, full_method: str, request: Message, *, supports_nested_query_params: bool) -> _HttpRequest:
     """Bind a request message to one route.
 
     Raises:
@@ -228,19 +229,13 @@ def _bind(rule: HttpRule, full_method: str, request: Message) -> _HttpRequest:
             )
     else:
         params = _query_params(full_method, request.DESCRIPTOR, as_dict)
+        for name, _ in params:
+            if "." in name and not supports_nested_query_params:
+                raise TranscodeError(
+                    f"{full_method}: older gateways ignore the nested query parameter {name!r}. "
+                    "Use supports_nested_query_params=True only after verifying gateway support."
+                )
     return _HttpRequest(verb.upper(), path, params, body)
-
-
-def _bind_first(rules: list[HttpRule], full_method: str, request: Message) -> _HttpRequest:
-    """Bind the request to the first route that can carry it, or raise what the primary route was missing."""
-    refusal: TranscodeError | None = None
-    for rule in rules:
-        try:
-            return _bind(rule, full_method, request)
-        except TranscodeError as e:
-            refusal = refusal or e
-    assert refusal is not None  # there is always a primary route
-    raise refusal
 
 
 def _carries_request_stream(method_desc: MethodDescriptor) -> bool:
@@ -327,7 +322,11 @@ def _api_error(method_desc: MethodDescriptor, resp: requests.Response) -> Nomina
         error_code,
         resp.text[:200],
     )
-    return nominal_error(status, f"HTTP {resp.status_code}: {resp.text[:500]}")
+    failure = nominal_error(status, f"HTTP {resp.status_code}: {resp.text[:500]}")
+    if isinstance(error.get("errorName"), str):
+        # Keep the full gateway error for callers that handle a service's declared errors.
+        failure.__cause__ = ConjureHTTPError(requests.HTTPError(f"HTTP {resp.status_code}", response=resp))
+    return failure
 
 
 # ---- Transport ----------------------------------------------------------------------------------------
@@ -380,6 +379,23 @@ def _refuse_streaming(method: str) -> Callable[..., NoReturn]:
     return call
 
 
+class _HttpResponseStream(Iterator[Message]):
+    """A lazy response iterator that releases the HTTP response when the caller cancels the RPC."""
+
+    def __init__(self, messages: Generator[Message, None, None]) -> None:
+        self._messages = messages
+
+    def __next__(self) -> Message:
+        return next(self._messages)
+
+    def cancel(self) -> bool:
+        """Close between reads. An HTTP read already blocking in another thread cannot be interrupted."""
+        if inspect.getgeneratorstate(self._messages) in (inspect.GEN_CLOSED, inspect.GEN_RUNNING):
+            return False
+        self._messages.close()
+        return True
+
+
 class _HttpRpc:
     """The transcoding replacement for a stub's MultiCallable.
 
@@ -407,8 +423,22 @@ class _HttpRpc:
         )
         self._raw_response_field = _raw_response_field(method_desc)
 
+    def _bind_request(self, request: Message) -> _HttpRequest:
+        """Use the first route that can carry every field on this gateway."""
+        full_method = self._method_desc.full_name
+        refusal: TranscodeError | None = None
+        for rule in self._rules:
+            try:
+                return _bind(
+                    rule, full_method, request, supports_nested_query_params=self._channel.supports_nested_query_params
+                )
+            except TranscodeError as e:
+                refusal = refusal or e
+        assert refusal is not None  # there is always a primary route
+        raise refusal
+
     def __call__(self, request: Message, **_: Any) -> Message:
-        http_request = _bind_first(self._rules, self._method_desc.full_name, request)
+        http_request = self._bind_request(request)
         return self._parse(self._send(http_request, "application/json"))
 
     def send_stream(self, request_iterator: Iterable[Message], **_: Any) -> Message:
@@ -423,7 +453,10 @@ class _HttpRpc:
         http_request = _HttpRequest(verb.upper(), getattr(rule, verb), [], "".join(f"{line}\n" for line in lines))
         return self._parse(self._send(http_request, "application/x-ndjson"))
 
-    def receive_stream(self, request: Message, **_: Any) -> Iterator[Message]:
+    def receive_stream(self, request: Message, **_: Any) -> _HttpResponseStream:
+        return _HttpResponseStream(self._response_messages(request))
+
+    def _response_messages(self, request: Message) -> Generator[Message, None, None]:
         """Send a server-streaming call whose response stream the gateway writes as raw bytes.
 
         Each chunk of bytes is yielded as a response message carrying it, so joining the chunks gives the
@@ -431,7 +464,7 @@ class _HttpRpc:
         what the gateway sends as headers: the content type of a ``google.api.HttpBody``, or a query id.
         """
         assert self._raw_response_field is not None  # the channel binds this only to routes that have one
-        http_request = _bind_first(self._rules, self._method_desc.full_name, request)
+        http_request = self._bind_request(request)
         with self._send(http_request, "application/json", stream=True) as resp:
             # What the gateway moves from the first gRPC message into response headers.
             first_only: dict[str, str] = {}
@@ -448,13 +481,15 @@ class _HttpRpc:
         logger.debug("transcode %s -> %s %s", self._method_desc.full_name, http_request.verb, http_request.path)
         resp = self._channel.send(self._session, http_request, content_type, stream=stream)
         if resp.status_code >= 300:
-            raise _api_error(self._method_desc, resp)
+            with _transport_errors(), resp:
+                raise _api_error(self._method_desc, resp)
         return resp
 
     def _parse(self, resp: requests.Response) -> Message:
         message = self._response_cls()
         text = resp.text.strip()
-        if not text:
+        # The gateway returns no content when a named response field is absent.
+        if resp.status_code == 204 and self._response_body_json_name is not None and not text:
             return message
         try:
             if self._response_body_json_name is not None:
@@ -481,6 +516,9 @@ def _transport_errors() -> Iterator[None]:
         yield
     # A connect timeout is both kinds; it counts as unreachable, since no request was sent.
     except (requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as e:
+        # Requests wraps urllib3's read timeout in ConnectionError when consuming the response body.
+        if e.args and isinstance(e.args[0], ReadTimeoutError):
+            raise nominal_error(grpc.StatusCode.DEADLINE_EXCEEDED, str(e)) from e
         raise nominal_error(grpc.StatusCode.UNAVAILABLE, str(e)) from e
     except requests.Timeout as e:
         raise nominal_error(grpc.StatusCode.DEADLINE_EXCEEDED, str(e)) from e
@@ -502,6 +540,7 @@ class HttpTranscodeChannel(grpc.Channel):
         auth_header: str,
         header_provider: HeaderProvider | None = None,
         no_retry_methods: tuple[tuple[str, str], ...] = (),
+        supports_nested_query_params: bool = False,
     ) -> None:
         """Build the transcoding channel.
 
@@ -516,12 +555,14 @@ class HttpTranscodeChannel(grpc.Channel):
                 ``HeaderConflictError`` if it returns ``authorization`` or ``user-agent``.
             no_retry_methods: (service, method) pairs whose requests are never retried, as on the gRPC
                 channel.
+            supports_nested_query_params: Whether this gateway binds dotted query parameters.
 
         Raises:
             NominalConfigError: If the API URL is malformed, contains user information, or uses HTTP
                 without a literal loopback address.
         """
         validate_api_base_url(api_base_url)
+        self.supports_nested_query_params = supports_nested_query_params
         self._base_url = api_base_url.rstrip("/")
         self._pool = descriptor_pool.Default()  # type: ignore[no-untyped-call]
         self._headers = {"authorization": auth_header, "User-Agent": user_agent}

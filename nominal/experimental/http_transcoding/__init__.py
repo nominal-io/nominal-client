@@ -20,6 +20,7 @@ channel yields. This API may change or be removed.
 from __future__ import annotations
 
 import dataclasses
+from functools import partial
 
 from nominal.core.client import NominalClient
 from nominal.experimental.http_transcoding._transcode import HttpTranscodeChannel, TranscodeError
@@ -30,7 +31,7 @@ __all__ = [
 ]
 
 
-def with_http_shim(client: NominalClient) -> NominalClient:
+def with_http_shim(client: NominalClient, *, supports_nested_query_params: bool = False) -> NominalClient:
     """Return a copy of ``client`` whose gRPC services speak HTTP/JSON transcoding.
 
     The copy is built from the client's own configuration, so it keeps the client's auth, TLS, retry
@@ -38,6 +39,10 @@ def with_http_shim(client: NominalClient) -> NominalClient:
 
     Args:
         client: The client to copy, e.g. from `NominalClient.from_profile`.
+        supports_nested_query_params: Enable dotted query parameters such as the folder path in a drive
+            listing. Set this only after verifying the gateway honors them. Older gateways silently ignore
+            them and can return a drive-wide listing. By default a call raises `TranscodeError` if every
+            available route requires a dotted query parameter or otherwise cannot carry the request.
 
     Returns:
         A copy of ``client`` with its gRPC services routed over HTTP transcoding.
@@ -49,4 +54,5 @@ def with_http_shim(client: NominalClient) -> NominalClient:
     Note:
         This API may change or be removed.
     """
-    return dataclasses.replace(client, _clients=client._clients.rebuild(grpc_channel_factory=HttpTranscodeChannel))
+    factory = partial(HttpTranscodeChannel, supports_nested_query_params=supports_nested_query_params)
+    return dataclasses.replace(client, _clients=client._clients.rebuild(grpc_channel_factory=factory))

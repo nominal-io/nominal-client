@@ -22,6 +22,7 @@ import requests
 from conjure_python_client import ServiceConfiguration, SslConfiguration
 from google.api import http_pb2  # type: ignore[import-untyped]
 from requests.adapters import BaseAdapter
+from urllib3.exceptions import ReadTimeoutError
 
 from nominal.core._utils.ai_agent import AI_AGENT_HEADER, ai_agent_header_value
 from nominal.core._utils.grpc_tools import translate_grpc_errors
@@ -158,14 +159,34 @@ def test_empty_repeated_named_body_sends_json_array() -> None:
     assert json.loads(session.request.call_args.kwargs["data"]) == []
 
 
-def test_nested_query_field_is_sent_by_its_field_path() -> None:
-    """A message field on a body-less route is sent as query parameters named by field path."""
+def test_nested_query_is_refused_before_an_older_gateway_can_list_the_root() -> None:
+    """The default shim cannot return a drive-wide listing for a folder-scoped request."""
+    entries = [{"directory": {"path": {"path": folder}}} for folder in ("left", "right")]
+    root = _response(text=json.dumps({"entries": entries}))
+    session = MagicMock(spec=requests.Session, request=MagicMock(return_value=root))
+    stub = files_pb2_grpc.FilesServiceStub(_channel(session))
+    for folder in ("left", "right"):
+        request = files_pb2.ListFilesRequest(
+            drive_rid="ri.drive.1", parent_path=file_store_pb2.LogicalPath(path=folder)
+        )
+        with pytest.raises(TranscodeError, match=r"parentPath.path.*supports_nested_query_params"):
+            stub.ListFiles(request)
+    session.request.assert_not_called()
+
+
+def test_nested_fields_use_an_additional_body_binding_when_available() -> None:
+    """A body binding carries the folder on gateways without dotted query support."""
     session = MagicMock(spec=requests.Session, request=MagicMock(return_value=_response()))
     stub = files_pb2_grpc.FilesServiceStub(_channel(session))
+    stub.ListFiles._rules.append(http_pb2.HttpRule(post="/list", body="*"))
     stub.ListFiles(
-        files_pb2.ListFilesRequest(drive_rid="ri.drive.1", parent_path=file_store_pb2.LogicalPath(path="/logs"))
+        files_pb2.ListFilesRequest(drive_rid="ri.drive.1", parent_path=file_store_pb2.LogicalPath(path="logs"))
     )
-    assert session.request.call_args.kwargs["params"] == [("parentPath.path", "/logs")]
+    assert session.request.call_args.args == ("POST", f"{_BASE_URL}/list")
+    assert json.loads(session.request.call_args.kwargs["data"]) == {
+        "driveRid": "ri.drive.1",
+        "parentPath": {"path": "logs"},
+    }
 
 
 def test_message_with_no_fields_set_cannot_travel_in_the_query() -> None:
@@ -346,6 +367,23 @@ def test_non_json_success_body_raises_transcode_error() -> None:
         stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
 
 
+@pytest.mark.parametrize(("status", "text"), [(200, ""), (200, " \n"), (204, "")])
+def test_whole_message_response_requires_json(status: int, text: str) -> None:
+    """A missing whole-message response is a transcoding failure."""
+    session = MagicMock(spec=requests.Session, request=MagicMock(return_value=_response(status=status, text=text)))
+    stub = workspaces_pb2_grpc.WorkspaceServiceStub(_channel(session))
+    with pytest.raises(TranscodeError, match=f"HTTP {status}"):
+        stub.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
+
+
+def test_no_content_leaves_named_response_field_unset() -> None:
+    """The gateway sends 204 when the named response field is absent."""
+    session = MagicMock(spec=requests.Session, request=MagicMock(return_value=_response(status=204, text="")))
+    stub = markings_pb2_grpc.MarkingServiceStub(_channel(session))
+    response = stub.GetMarking(markings_pb2.GetMarkingRequest(rid="ri.m.1"))
+    assert not response.HasField("marking")
+
+
 def test_remote_plaintext_url_is_rejected() -> None:
     """A plaintext URL for a remote host is refused, as on the gRPC channel, so the token never goes in clear."""
     with pytest.raises(NominalConfigError):
@@ -456,6 +494,20 @@ def test_server_streaming_rpc_yields_the_raw_response_bytes() -> None:
     assert adapter.requests[0].url == f"{_BASE_URL}/sql/v1/query"
 
 
+def test_cancelling_a_partially_read_stream_closes_its_response() -> None:
+    raw = io.BytesIO(b"partially read body")
+    response = requests.Response()
+    response.status_code = 200
+    response.raw = raw
+    stub = sql_pb2_grpc.SqlServiceStub(_channel(MagicMock(request=MagicMock(return_value=response))))
+    call = stub.Query(sql_pb2.SqlServiceQueryRequest(query="SELECT 1"))
+    assert next(call).payload
+    assert not raw.closed
+    assert call.cancel()
+    assert raw.closed
+    assert not call.cancel()
+
+
 def test_server_streaming_http_body_rpc_yields_its_data() -> None:
     """A google.api.HttpBody response stream yields the body's bytes, with its content type on the first message."""
     adapter = _RecordingAdapter(headers={"content-type": "text/csv"}, body=b"a,b\n1,2\n")
@@ -479,6 +531,23 @@ def test_server_streaming_failure_raises_its_sdk_error_when_iterated() -> None:
     with pytest.raises(NominalError) as exc_info:
         next(responses)
     assert type(exc_info.value) is NominalInvalidArgumentError
+
+
+@pytest.mark.parametrize("status", [200, 400])
+def test_stream_body_timeout_raises_deadline_exceeded_and_closes_response(status: int) -> None:
+    """A timeout reading either the payload or the gateway error closes the stream and raises an SDK deadline."""
+    response = requests.Response()
+    response.status_code = status
+    response.headers["Content-Type"] = "application/json"
+    raw = MagicMock()
+    raw.stream.side_effect = ReadTimeoutError(None, "/", "read timed out")
+    response.raw = raw
+    session = MagicMock(spec=requests.Session, request=MagicMock(return_value=response))
+    stub = sql_pb2_grpc.SqlServiceStub(_channel(session))
+
+    with pytest.raises(NominalDeadlineExceededError):
+        next(stub.Query(sql_pb2.SqlServiceQueryRequest(query="SELECT 1")))
+    raw.close.assert_called_once()
 
 
 def test_request_carries_the_clients_token_user_agent_and_ai_agent() -> None:

@@ -63,15 +63,19 @@ def pytest_addoption(parser):
         action="store_true",
         help="Route the session client's gRPC services over the experimental HTTP shim",
     )
+    parser.addoption(
+        "--supports-nested-query-params",
+        action="store_true",
+        help="Allow the HTTP shim to send nested query fields on a gateway verified to bind them",
+    )
 
 
 @pytest.fixture(scope="session")
-def client(pytestconfig, request: pytest.FixtureRequest) -> NominalClient:
+def grpc_client(pytestconfig, request: pytest.FixtureRequest) -> NominalClient:
     """Build a NominalClient for the target environment.
 
     Precedence: ``--profile`` > ``--auth-token`` + ``--base-url``.
-    Raises UsageError if neither is supplied. ``--http-transcoding`` applies the HTTP shim last, since
-    the temporary-key client is rebuilt on a gRPC channel.
+    Raises UsageError if neither is supplied.
     """
     profile = pytestconfig.getoption("profile")
     if profile is not None:
@@ -84,8 +88,17 @@ def client(pytestconfig, request: pytest.FixtureRequest) -> NominalClient:
         base_url = pytestconfig.getoption("base_url")
         print(f"Using NominalClient.create(base_url={base_url!r})")
         client = NominalClient.create(base_url=base_url, token=auth_token)
-    client = with_temporary_api_key(client, request)
-    return with_http_shim(client) if pytestconfig.getoption("http_transcoding") else client
+    return with_temporary_api_key(client, request)
+
+
+@pytest.fixture(scope="session")
+def client(pytestconfig, grpc_client: NominalClient) -> NominalClient:
+    """Use the selected transport while retaining a native client for comparisons."""
+    if pytestconfig.getoption("http_transcoding"):
+        return with_http_shim(
+            grpc_client, supports_nested_query_params=pytestconfig.getoption("supports_nested_query_params")
+        )
+    return grpc_client
 
 
 @pytest.fixture

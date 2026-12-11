@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable, Iterator
+from unittest.mock import MagicMock
 
 import pytest
 import requests
@@ -15,6 +16,7 @@ from nominal.core.client import NominalClient
 from nominal.experimental import as_user
 from nominal.experimental.http_transcoding import with_http_shim
 from nominal.experimental.http_transcoding._transcode import _PATH_SEGMENT, _HttpRpc
+from nominal.protos.file_store.v1 import file_store_pb2, files_pb2
 from nominal.protos.workspaces.v1 import workspaces_pb2
 
 _BASE_URL = "https://api.example.test/api"
@@ -45,6 +47,19 @@ def test_with_http_shim_binds_grpc_services_to_http_and_leaves_the_original_on_g
     assert isinstance(shimmed._clients.skills.GetSkill, _HttpRpc)
     assert not isinstance(offline_client._clients.workspace.GetWorkspace, _HttpRpc)
     assert type(shimmed._clients.catalog) is type(offline_client._clients.catalog)
+
+
+def test_nested_query_opt_in_survives_impersonation(
+    offline_client: NominalClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rebuilding a shimmed client keeps its confirmed support for dotted query parameters."""
+    client = as_user(with_http_shim(offline_client, supports_nested_query_params=True), _USER_RID)
+    send = MagicMock(return_value=MagicMock(spec=requests.Response, status_code=200, text="{}"))
+    monkeypatch.setattr(requests.Session, "request", send)
+    client._clients.drive_files.ListFiles(
+        files_pb2.ListFilesRequest(drive_rid="ri.drive.1", parent_path=file_store_pb2.LogicalPath(path="logs"))
+    )
+    assert send.call_args.kwargs["params"] == [("parentPath.path", "logs")]
 
 
 def test_with_http_shim_does_not_retry_the_clients_no_retry_methods(offline_client: NominalClient) -> None:

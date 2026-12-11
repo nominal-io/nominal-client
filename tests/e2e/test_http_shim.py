@@ -29,14 +29,14 @@ _MISSING_RID = "ri.test.main.resource.00000000-0000-0000-0000-000000000000"
 
 
 @pytest.fixture(scope="session")
-def http_client(client: NominalClient) -> NominalClient:
+def http_client(grpc_client: NominalClient) -> NominalClient:
     """The e2e client with its gRPC services routed over HTTP transcoding."""
-    return with_http_shim(client)
+    return with_http_shim(grpc_client)
 
 
-def test_workspace_resolution_over_http_matches_grpc(client: NominalClient, http_client: NominalClient) -> None:
+def test_workspace_resolution_over_http_matches_grpc(grpc_client: NominalClient, http_client: NominalClient) -> None:
     """Resolving the default workspace over the shim returns the same workspace as gRPC."""
-    assert http_client.get_workspace().rid == client.get_workspace().rid
+    assert http_client.get_workspace().rid == grpc_client.get_workspace().rid
 
 
 def test_search_container_images_over_http(http_client: NominalClient) -> None:
@@ -49,11 +49,11 @@ def test_search_containerized_extractors_over_http(http_client: NominalClient) -
     http_client.search_containerized_extractors()
 
 
-def test_impersonation_composes_with_shim(client: NominalClient) -> None:
+def test_impersonation_composes_with_shim(grpc_client: NominalClient) -> None:
     """The gateway accepts a shimmed call made on behalf of the token's own user."""
-    me = client.get_user()
-    impersonated = with_http_shim(as_user(client, me.rid))
-    assert impersonated.get_workspace().rid == client.get_workspace().rid
+    me = grpc_client.get_user()
+    impersonated = with_http_shim(as_user(grpc_client, me.rid))
+    assert impersonated.get_workspace().rid == grpc_client.get_workspace().rid
 
 
 def _request_naming_a_missing_resource(call: _HttpRpc) -> Message:
@@ -80,14 +80,14 @@ def _outcome(call: Callable[[Message], Message], request: Message) -> str:
     return "OK"
 
 
-def test_read_rpcs_answer_alike_over_grpc_and_http(client: NominalClient, http_client: NominalClient) -> None:
+def test_read_rpcs_answer_alike_over_grpc_and_http(grpc_client: NominalClient, http_client: NominalClient) -> None:
     """Every read RPC succeeds or raises the same SDK error over the shim as over gRPC, given the same request."""
     cases = []
     for field in dataclasses.fields(http_client._clients):
         stub = getattr(http_client._clients, field.name)
         for rpc, call in getattr(stub, "__dict__", {}).items():
             if isinstance(call, _HttpRpc) and (call._rules[0].WhichOneof("pattern") == "get" or _READ_RPC.match(rpc)):
-                grpc_call = getattr(getattr(client._clients, field.name), rpc)
+                grpc_call = getattr(getattr(grpc_client._clients, field.name), rpc)
                 cases.append((f"{field.name}.{rpc}", grpc_call, call, _request_naming_a_missing_resource(call)))
 
     def compare(case: tuple[str, Callable[[Message], Message], _HttpRpc, Message]) -> tuple[str, str, str]:
