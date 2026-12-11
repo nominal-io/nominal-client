@@ -26,7 +26,8 @@ jobs:
   e2e-tests:
     name: E2E Tests
     runs-on: depot-ubuntu-24.04
-    timeout-minutes: 15
+    # This job exercises several independent ingests. A single staging ingest can take over seven minutes.
+    timeout-minutes: 30
 
     # Fork PRs don't have access to secrets; the fork check stops them here.
     needs: fork-check
@@ -76,6 +77,7 @@ jobs:
             --temporary-api-key \
             --no-cov \
             -o faulthandler_timeout=180 \
+            --durations=10 \
             -v
 
   migration-e2e-tests:
