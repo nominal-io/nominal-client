@@ -13,7 +13,7 @@ import grpc
 import pytest
 
 from nominal import ts
-from nominal.core import ExtractorArgument, IngestionJobStatus, NominalClient
+from nominal.core import ContainerizedExtractor, ExtractorArgument, IngestionJobStatus, NominalClient
 from nominal.core.filetype import FileType
 from nominal.exceptions import NominalError, NominalIngestError, NominalIngestUploadFailed
 from nominal.experimental.drives import DownloadAvailability, DriveFileRevision, DriveFileState
@@ -695,3 +695,21 @@ def test_invalid_containerized_argument_stops_all_builder_uploads(client, write_
             builder.submit()
     upload.assert_not_called()
     client._clients.ingest_v2.Ingest.assert_not_called()
+
+
+def test_preflight_uses_extractor_workspace_once(client: NominalClient, drive_revision: DriveFileRevision) -> None:
+    """An extractor found in another workspace keeps that workspace when its active image is fetched."""
+    response = containerized_extractor_pb2.GetContainerizedExtractorResponse()
+    response.extractor.rid = "extractor"
+    response.extractor.workspace_rid = "other-workspace"
+    extractor = ContainerizedExtractor._from_proto(client._clients, response.extractor)
+    response.extractor.active_container_image.SetInParent()
+    get = client._clients.containerized_extractor.GetContainerizedExtractor
+    get.return_value = response
+    builder = IngestBuilder(client, "dataset")
+    for stride in (2, 4):
+        builder.add_containerized(extractor, {"SOURCE": drive_revision}, arguments={"STRIDE": stride})
+    builder.submit()
+    get.assert_called_once_with(
+        containerized_extractor_pb2.GetContainerizedExtractorRequest(rid="extractor", workspace_rid="other-workspace")
+    )

@@ -28,7 +28,11 @@ from nominal.core import ContainerImage, ContainerizedExtractor, Dataset, Nomina
 from nominal.core._types import PathLike
 from nominal.core._utils.api_tools import rid_from_instance_or_string
 from nominal.core._utils.grpc_tools import translate_grpc_errors
-from nominal.core.containerized_extractor import ExtractorArgument, _normalize_containerized_arguments
+from nominal.core.containerized_extractor import (
+    ExtractorArgument,
+    _get_containerized_extractor,
+    _normalize_containerized_arguments,
+)
 from nominal.core.filetype import FileType, FileTypes
 from nominal.core.ingestion_job import IngestionJob, _get_submitted_ingestion_job
 from nominal.core.run import Run
@@ -230,6 +234,7 @@ class _ContainerizedItem:
     """A containerized-extractor run over named input files."""
 
     extractor_rid: str
+    workspace_rid: str | None
     sources: Mapping[str, _Source]
     arguments: Mapping[str, str]
     timestamp_metadata: common_pb2.TimestampMetadata | None
@@ -895,6 +900,7 @@ class IngestBuilder:
         self._pending.append(
             _ContainerizedItem(
                 extractor_rid=rid_from_instance_or_string(extractor),
+                workspace_rid=extractor._workspace_rid if isinstance(extractor, ContainerizedExtractor) else None,
                 sources={
                     name: _prepare_source(source, FileType.from_path(_source_path(source)))
                     for name, source in sources.items()
@@ -907,13 +913,18 @@ class IngestBuilder:
         return self
 
     def _validate_extractor_arguments(self) -> None:
-        images: dict[str, ContainerImage] = {}
+        images: dict[tuple[str, str], ContainerImage] = {}
         for item in self._pending:
-            if isinstance(item, _ContainerizedItem) and item.arguments:
-                if item.extractor_rid not in images:
-                    extractor = self._client.get_containerized_extractor(item.extractor_rid)
-                    images[item.extractor_rid] = extractor._require_active_image()
-                images[item.extractor_rid]._validate_arguments(item.arguments)
+            if not isinstance(item, _ContainerizedItem) or not item.arguments:
+                continue
+            workspace = item.workspace_rid or self._client._clients.resolve_default_workspace_rid()
+            key = (workspace, item.extractor_rid)
+            if key not in images:
+                extractor = _get_containerized_extractor(
+                    self._client._clients, item.extractor_rid, workspace_rid=workspace
+                )
+                images[key] = extractor._require_active_image()
+            images[key]._validate_arguments(item.arguments)
 
     def submit(self, *, allow_partial: bool = False, runs_to_expand: Sequence[Run | str] | None = None) -> IngestionJob:
         """Upload local files and submit them alongside Drive revisions in one ingest job.

@@ -93,7 +93,12 @@ class _VerboseFloat(float):
 def test_catalog_parameter_types_and_defaults(options, expected):
     """Export built-in types and wire defaults without guessing custom converter result types."""
     (parameter,) = make_extractor(parameter=options).catalog_manifest(**IDENTITY)["parameters"]
-    assert parameter == {"environment_variable": "STRIDE", "name": "stride", "description": "Sample stride", **expected}
+    assert yaml.safe_load(yaml.safe_dump(parameter)) == {
+        "environment_variable": "STRIDE",
+        "name": "stride",
+        "description": "Sample stride",
+        **expected,
+    }
 
 
 def test_string_enum_default_round_trips_through_catalog_yaml():

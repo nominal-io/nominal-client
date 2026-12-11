@@ -344,11 +344,14 @@ def _create_containerized_extractor(
     return ContainerizedExtractor._from_proto(clients, response.extractor)
 
 
-def _get_containerized_extractor(clients: ContainerizedExtractor._Clients, rid: str) -> ContainerizedExtractor:
+def _get_containerized_extractor(
+    clients: ContainerizedExtractor._Clients, rid: str, *, workspace_rid: str | None = None
+) -> ContainerizedExtractor:
     with translate_grpc_errors():
         response = clients.containerized_extractor.GetContainerizedExtractor(
             containerized_extractor_pb2.GetContainerizedExtractorRequest(
-                rid=rid, workspace_rid=clients.resolve_default_workspace_rid()
+                rid=rid,
+                workspace_rid=workspace_rid if workspace_rid is not None else clients.resolve_default_workspace_rid(),
             )
         )
     return ContainerizedExtractor._from_proto(clients, response.extractor)
