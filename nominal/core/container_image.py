@@ -291,8 +291,8 @@ class FileExtractionParameter:
                 )
             case ExtractorParameterKind.ENUM:
                 return registry_pb2.ParameterType(enum=registry_pb2.EnumParameterType(values=self.values))
-            case _ as unreachable:
-                assert_never(unreachable)
+            case _:
+                assert_never(self.type)
 
     def _to_proto(self) -> registry_pb2.FileExtractionParameter:
         return registry_pb2.FileExtractionParameter(
@@ -323,6 +323,8 @@ class FileExtractionParameter:
             return
         name = self.environment_variable
         match self.type:
+            case None | ExtractorParameterKind.STRING:
+                return
             case ExtractorParameterKind.INTEGER | ExtractorParameterKind.DOUBLE:
                 number = _parse_numeric_argument(self.type, name, value)
                 if self.minimum is not None and number < self.minimum:
@@ -335,6 +337,8 @@ class FileExtractionParameter:
             case ExtractorParameterKind.ENUM:
                 if value not in self.values:
                     raise ValueError(f"Extractor argument {name!r} must be one of the registered choices")
+            case _:
+                assert_never(self.type)
 
 
 RESERVED_EXTRACTOR_ERROR_CODES = frozenset(

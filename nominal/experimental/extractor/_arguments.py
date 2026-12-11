@@ -69,14 +69,12 @@ class _Parameter:
         """Build the registration spec and runtime converter from one declaration."""
         has_default = default is not _MISSING and default is not None
         converter = declared_type
-        if not callable(converter):
-            raise TypeError("parameter type must be callable")
         if converter is int:
             converter = IntRange()
         elif converter is float:
             converter = FloatRange()
 
-        kind = None
+        kind: ExtractorParameterKind | None
         minimum: int | float | None = None
         maximum: int | float | None = None
         choices: tuple[str, ...] = ()
@@ -99,6 +97,10 @@ class _Parameter:
                 if has_default and not isinstance(default, bool):
                     raise TypeError("boolean parameter default must be a boolean")
                 kind, converter = ExtractorParameterKind.BOOLEAN, _boolean
+            case _ if callable(converter):
+                kind = None
+            case _:
+                raise TypeError("parameter type must be callable")
 
         spec = FileExtractionParameter(
             name=name,
