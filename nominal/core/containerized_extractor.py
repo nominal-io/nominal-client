@@ -163,6 +163,11 @@ class ContainerizedExtractor(HasRid, RefreshableGrpcMixin[containerized_extracto
 
         return self.update(active_container_image=image)
 
+    def _require_active_image(self) -> ContainerImage:
+        if self.active_image is None:
+            raise ValueError(f"Extractor {self.name!r} has no active container image; register and activate one first.")
+        return self.active_image
+
     def register_image(
         self,
         tarball: Path | str,

@@ -18,8 +18,9 @@ from nominal.core.filetype import FileType
 from nominal.exceptions import NominalError, NominalIngestError, NominalIngestUploadFailed
 from nominal.experimental.drives import DownloadAvailability, DriveFileRevision, DriveFileState
 from nominal.experimental.ingest._ingest_builder import IngestBuilder, MultipartUploader
-from nominal.protos.ingest.v2 import ingest_service_pb2
+from nominal.protos.ingest.v2 import containerized_extractor_pb2, ingest_service_pb2
 from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2
+from nominal.protos.registry.v2 import registry_pb2
 
 WriteFile = Callable[[str, int], pathlib.Path]
 
@@ -77,6 +78,7 @@ def client(mock_clients: MagicMock) -> NominalClient:
     mock_clients.ingest_jobs.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(
         ingest_job=ingest_jobs_pb2.IngestJob(rid=rid)
     )
+    mock_clients.resolve_default_workspace_rid.return_value = "workspace"
     return NominalClient(_clients=mock_clients)
 
 
@@ -598,6 +600,9 @@ def test_containerized_sources_and_arguments(
 ) -> None:
     """Keep named local and remote inputs, and snapshot typed arguments before submission."""
     local = write_file("local.csv", 1)
+    response = containerized_extractor_pb2.GetContainerizedExtractorResponse()
+    response.extractor.active_container_image.SetInParent()
+    client._clients.containerized_extractor.GetContainerizedExtractor.return_value = response
     arguments: dict[str, ExtractorArgument] = {
         "text": " FALSE 001 ",
         "enabled": False,
@@ -669,3 +674,24 @@ def test_drive_sources_across_ingest_formats(drive_revision: DriveFileRevision, 
     assert all(source.file_store.file_revision_rid == drive_revision.rid for source in sources)
     assert request.items[0].file.ingest.HasField("parquet")
     assert request.items[1].file.ingest.HasField("avro")
+
+
+def test_invalid_containerized_argument_stops_all_builder_uploads(client, write_file):
+    """A bad extractor argument prevents uploads of earlier items in the same submission."""
+    response = containerized_extractor_pb2.GetContainerizedExtractorResponse()
+    response.extractor.active_container_image.parameters.add(
+        environment_variable="STRIDE", type=registry_pb2.ParameterType(integer=registry_pb2.IntegerParameterType())
+    )
+    client._clients.containerized_extractor.GetContainerizedExtractor.return_value = response
+    source = write_file("source.csv", 1)
+    builder = IngestBuilder(client, "dataset").add_tabular_data(
+        source, timestamp_column="ts", timestamp_type="epoch_seconds"
+    )
+    builder.add_containerized("extractor", {"SOURCE": source}, arguments={"STRIDE": "four"})
+    with patch.object(
+        MultipartUploader, "create", autospec=True, side_effect=AssertionError("upload started")
+    ) as upload:
+        with pytest.raises(ValueError, match="STRIDE.*integer"):
+            builder.submit()
+    upload.assert_not_called()
+    client._clients.ingest_v2.Ingest.assert_not_called()

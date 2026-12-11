@@ -108,7 +108,8 @@ class Extractor(Generic[_CtxT]):
         Timestamp settings describe image defaults; they do not populate local job metadata.
 
         Does not execute the callback or converters, inspect its body, read the environment,
-        upload an image, or activate it. Parameter types/defaults are not included in this export.
+        upload an image, or activate it. Built-in parameter converters export their wire types,
+        including range bounds and choice values. Python defaults apply inside the extractor.
         Error mappings require a non-reserved code; omitted messages are derived from the code
         and truncated to 512 characters. Identical exit-code fallbacks are combined, while
         conflicting fallbacks raise ValueError.

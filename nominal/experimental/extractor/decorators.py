@@ -8,7 +8,8 @@ both to invoke your callback and to describe the image for registration.
 from __future__ import annotations
 
 import builtins
-from typing import Callable, Sequence, overload
+from dataclasses import replace
+from typing import Callable, Literal, Sequence, overload
 
 from nominal import ts
 from nominal.core.container_image import FileExtractionInput, FileExtractionParameter, FileOutputFormat
@@ -17,7 +18,7 @@ from nominal.experimental.extractor._definition import _MISSING, _Missing, _name
 from nominal.experimental.extractor._errors import _ErrorMapping
 from nominal.experimental.extractor.context import ManifestExtractorContext, SingleFileExtractorContext
 from nominal.experimental.extractor.runner import Extractor
-from nominal.experimental.extractor.types import _parameter_converter
+from nominal.experimental.extractor.types import Choice, FloatRange, IntRange, _parameter_converter
 
 
 def input(
@@ -89,8 +90,8 @@ def parameter(
     Place below the outer extractor decorator, with no default on the callback argument.
     Binding happens before extraction and uses the runner's normal error mappings. Registered
     parameter metadata is authoritative: an unknown parameter fails even if it has a default.
-    Registration stores names, descriptions, environment variables, and requiredness;
-    catalog manifests also export built-in bool/int/float types and defaults.
+    Direct registration includes the wire type for built-in converters, range bounds, and choice values.
+    Catalog manifests also export representable defaults.
 
     Args:
         argument: Name of the explicit callback argument to populate.
@@ -127,18 +128,33 @@ def parameter(
         raise TypeError(f"invalid declaration for parameter {argument!r}: {error}") from None
     except ValueError as error:
         raise ValueError(f"invalid default for parameter {argument!r}: {error}") from None
-    return _Parameter(
-        argument,
-        FileExtractionParameter(
-            name=display,
-            environment_variable=variable,
-            description=description,
-            required=default is _MISSING,
-        ),
-        converter,
-        default,
-        type,
+    spec = FileExtractionParameter(
+        name=display, environment_variable=variable, description=description, required=default is _MISSING
     )
+    return _Parameter(argument, _typed_parameter_spec(spec, type), converter, default, type)
+
+
+def _typed_parameter_spec(spec: FileExtractionParameter, converter: Callable[[str], object]) -> FileExtractionParameter:
+    """Publish known converters without running user code or guessing a subclass's behavior."""
+    kind: Literal["string", "boolean", "integer", "double"]
+    match converter:
+        case _ if converter is str:
+            kind = "string"
+        case _ if converter is bool:
+            kind = "boolean"
+        case _ if converter is int:
+            kind = "integer"
+        case _ if converter is float:
+            kind = "double"
+        case Choice() if builtins.type(converter) is Choice:
+            return replace(spec, type="enum", values=converter.choices)
+        case IntRange() if builtins.type(converter) is IntRange:
+            return replace(spec, type="integer", minimum=converter.min, maximum=converter.max)
+        case FloatRange() if builtins.type(converter) is FloatRange:
+            return replace(spec, type="double", minimum=converter.min, maximum=converter.max)
+        case _:
+            return spec
+    return replace(spec, type=kind)
 
 
 def error(

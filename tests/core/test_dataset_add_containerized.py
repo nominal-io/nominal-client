@@ -132,3 +132,18 @@ def test_add_containerized_rejects_nonfinite_arguments_before_upload() -> None:
 
     upload.assert_not_called()
     clients.ingest.ingest.assert_not_called()
+
+
+def test_registered_integer_rejects_malformed_text_before_upload() -> None:
+    """Use the active image's wire type to catch a bad argument before touching its source."""
+    clients = MagicMock()
+    image = _image_proto("INPUT_FILE")
+    image.parameters.add(
+        environment_variable="STRIDE", type=registry_pb2.ParameterType(integer=registry_pb2.IntegerParameterType())
+    )
+    extractor = _extractor(clients, active_image=image)
+    with patch("nominal.core.dataset.upload_multipart_file", autospec=True) as upload:
+        with pytest.raises(ValueError, match="STRIDE.*integer"):
+            _dataset(clients).add_containerized(extractor, {"INPUT_FILE": "missing.csv"}, arguments={"STRIDE": "four"})
+    upload.assert_not_called()
+    clients.ingest.ingest.assert_not_called()

@@ -243,7 +243,7 @@ class _DatasetScopeIngestMixin(abc.ABC):
 
         Raises:
             NominalNotFoundError: If no readable dataset has this data scope name.
-            ValueError: Only one timestamp setting is given, or an argument is a non-finite float.
+            ValueError: Only one timestamp setting is given, or an extractor argument is invalid for the active image.
         """
         _validate_timestamp_pair(timestamp_column, timestamp_type)
 
