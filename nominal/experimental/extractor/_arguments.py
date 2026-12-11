@@ -80,24 +80,25 @@ class _Parameter:
         minimum: int | float | None = None
         maximum: int | float | None = None
         choices: tuple[str, ...] = ()
-        if isinstance(converter, (Choice, IntRange, FloatRange)):
-            if has_default:
-                converter._validate(default)
-            # A subclass may override conversion, so only publish exact built-in contracts.
-            if type(converter) is Choice:
+        if has_default and isinstance(converter, (Choice, IntRange, FloatRange)):
+            converter._validate(default)
+
+        # A subclass may override conversion, so only publish exact built-in contracts.
+        match converter:
+            case Choice() if type(converter) is Choice:
                 kind, choices = ExtractorParameterKind.ENUM, converter.choices
-            elif type(converter) is IntRange:
+            case IntRange() if type(converter) is IntRange:
                 kind, minimum, maximum = ExtractorParameterKind.INTEGER, converter.min, converter.max
-            elif type(converter) is FloatRange:
+            case FloatRange() if type(converter) is FloatRange:
                 kind, minimum, maximum = ExtractorParameterKind.DOUBLE, converter.min, converter.max
-        elif converter is str:
-            if has_default and not isinstance(default, str):
-                raise TypeError("string parameter default must be a string")
-            kind = ExtractorParameterKind.STRING
-        elif converter is bool:
-            if has_default and not isinstance(default, bool):
-                raise TypeError("boolean parameter default must be a boolean")
-            kind, converter = ExtractorParameterKind.BOOLEAN, _boolean
+            case _ if converter is str:
+                if has_default and not isinstance(default, str):
+                    raise TypeError("string parameter default must be a string")
+                kind = ExtractorParameterKind.STRING
+            case _ if converter is bool:
+                if has_default and not isinstance(default, bool):
+                    raise TypeError("boolean parameter default must be a boolean")
+                kind, converter = ExtractorParameterKind.BOOLEAN, _boolean
 
         spec = FileExtractionParameter(
             name=name,
