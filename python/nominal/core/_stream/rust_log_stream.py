@@ -52,6 +52,7 @@ class RustLogStream(LogStream):
 
     def flush(self, wait: bool = False, timeout: float | None = None) -> None:
         """Wait for delivery of buffered entries."""
+        self._stream.flush()
         if not wait or timeout is not None:
             warnings.warn(
                 "Rust log streams always wait for delivery. "
@@ -59,7 +60,6 @@ class RustLogStream(LogStream):
                 UserWarning,
                 stacklevel=2,
             )
-        self._stream.flush()
 
     def close(self, wait: bool = True) -> None:
         self._stream.close(wait=wait)

@@ -54,7 +54,7 @@ The client selects Python for extra headers, a custom CA bundle, or a proxy that
 It also selects Python for a nonpositive batch size or buffering delay.
 
 The Rust writer waits for delivery on `flush()` and `close()` and raises on failure.
-Call `flush(wait=True)` to wait explicitly. A nonblocking or timed flush on Rust warns and waits for delivery.
+Call `flush(wait=True)` to wait explicitly. Rust waits for delivery even on a nonblocking or timed flush, then warns.
 Select the Python writer when you need a nonblocking or timed flush. Its background worker logs upload failures.
 A retry after partial delivery may duplicate entries.
 {py:meth}`~nominal.core.Dataset.write_logs` is deprecated. It waits for each batch before consuming the next.
