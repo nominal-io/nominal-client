@@ -123,15 +123,15 @@ def test_nonpositive_batch_limits_preserve_python_stream(mock_dataset, clients, 
         mock_dataset.get_log_stream(implementation="rust", **settings)
 
 
+@pytest.mark.filterwarnings("error::UserWarning")
 @pytest.mark.parametrize("kwargs", [{}, {"wait": False}, {"wait": True, "timeout": 5}])
 def test_native_flush_warns_and_drains_for_unsupported_options(mock_dataset, monkeypatch, kwargs):
-    """Legacy nonblocking and timed flush calls still drain, with a warning at the call site."""
+    """Legacy flush calls drain even when the application treats the compatibility warning as an error."""
     wheel = pytest.importorskip("nominal_streaming")
     native = MagicMock()
     monkeypatch.setattr(wheel.NominalLogStream, "open", lambda self: native)
-    with mock_dataset.get_log_stream() as stream, pytest.warns(UserWarning, match="always wait") as warnings:
+    with mock_dataset.get_log_stream() as stream, pytest.raises(UserWarning, match="always wait"):
         stream.flush(**kwargs)
-    assert warnings[0].filename == __file__
     native.flush.assert_called_once_with()
 
 

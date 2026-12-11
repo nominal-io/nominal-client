@@ -175,7 +175,7 @@ class LogStream(ScalarWriteStream[str], Protocol):
     """Stream timestamped log messages and their per-entry arguments to a dataset."""
 
     def flush(self, wait: bool = False, timeout: float | None = None) -> None:
-        """Flush buffered entries. Rust warns when asked for a nonblocking or timed flush and waits for delivery."""
+        """Flush buffered entries. Rust waits for delivery and warns on a nonblocking or timed flush."""
         ...
 
 
