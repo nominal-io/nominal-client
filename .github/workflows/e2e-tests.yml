@@ -70,7 +70,7 @@ jobs:
         # included, runs past three minutes. The test carries on; the dump is there so a run cut
         # off by the job timeout still shows which wait it was stuck in.
         run: |
-          uv run pytest tests/e2e \
+          uv run pytest -n 3 --dist=loadgroup tests/e2e \
             --ignore=tests/e2e/migration \
             --ignore=tests/e2e/test_file_upload.py \
             --profile staging-e2e \

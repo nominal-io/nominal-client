@@ -70,6 +70,16 @@ def pytest_addoption(parser):
     )
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Keep each expensive staging fixture on one worker when running with --dist=loadgroup."""
+    for item in items:
+        if isinstance(item, pytest.Function):
+            for fixture in ("ingested_dataset", "default_backed_datasets", "search_context"):
+                if fixture in item.fixturenames:
+                    item.add_marker(pytest.mark.xdist_group(fixture))
+
+
 @pytest.fixture(scope="session")
 def grpc_client(pytestconfig, request: pytest.FixtureRequest) -> NominalClient:
     """Build a NominalClient for the target environment.
