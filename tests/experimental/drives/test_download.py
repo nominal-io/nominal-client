@@ -60,10 +60,7 @@ def test_download_writes_to_the_drive_paths_basename(tmp_path: pathlib.Path) -> 
         destination = file.download(tmp_path)
 
     assert destination == tmp_path / "run-001.csv"
-    assert (
-        clients.drive_files.GetDownloadUrl.call_args.args[0].source_ref.managed.file_revision_rid
-        == "ri.drive-file-revision.1"
-    )
+    assert clients.drive_files.GetDownloadUrl.call_args.args[0].file_revision_rid == "ri.drive-file-revision.1"
 
 
 def test_revision_download_uses_its_own_rid_and_path_basename(tmp_path: pathlib.Path) -> None:
@@ -77,7 +74,7 @@ def test_revision_download_uses_its_own_rid_and_path_basename(tmp_path: pathlib.
 
     assert destination == tmp_path / "run-001-old.csv"
     request = revision._clients.drive_files.GetDownloadUrl.call_args.args[0]
-    assert request.source_ref.managed.file_revision_rid == "ri.drive-file-revision.old"
+    assert request.file_revision_rid == "ri.drive-file-revision.old"
 
 
 def test_download_of_a_file_with_no_current_revision_is_rejected(tmp_path: pathlib.Path) -> None:

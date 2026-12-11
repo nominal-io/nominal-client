@@ -4,17 +4,21 @@ from contextlib import contextmanager
 from typing import Iterable, Iterator, cast
 
 import grpc
+from conjure_python_client import ConjureHTTPError
 from google.protobuf.message import DecodeError
 from google.rpc import error_details_pb2, status_pb2
 from ibis.common.exceptions import IbisError
 
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 
+# nominal 1.168 exposes these exceptions through nominal.core.exceptions.
+from nominal.core.exceptions import NominalAuthenticationError, NominalError, NominalPermissionDeniedError
+
 
 class NominalSqlError(IbisError):
     """A SQL service error, unsupported catalog type, or invalid query result.
 
-    Server errors include SQL details and keep the original gRPC error as their cause.
+    Server errors include SQL details and keep the underlying service error as their cause.
     Errors without SQL details use the standard SDK exceptions, as do authentication and permission errors.
     """
 
@@ -30,6 +34,13 @@ def _translate_sql_errors() -> Iterator[None]:
             if message is None:
                 raise
             raise NominalSqlError(message) from error
+        except (NominalAuthenticationError, NominalPermissionDeniedError):
+            raise
+        except NominalError as error:
+            cause = error.__cause__
+            if isinstance(cause, ConjureHTTPError) and cause.error_name.startswith(("Sql:", "NominalSqlV1:")):
+                raise NominalSqlError(str(cause)) from error
+            raise
 
 
 def _sql_error_message(error: grpc.RpcError) -> str | None:

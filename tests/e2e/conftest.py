@@ -17,8 +17,7 @@ Shared data fixtures
 
 Shared resource fixtures
 ------------------------
-``ingested_dataset`` — a single session-scoped dataset ingested from csv_data; shared
-                       by all read-only channel/pandas tests to avoid redundant ingest calls.
+``ingested_dataset`` — the single-file dataset from default_backed_datasets used for read-only checks.
 ``default_backed_datasets`` — the datasets ingested into the environment's default backing,
                        uploaded together so their ingest waits overlap.
 
@@ -41,7 +40,8 @@ import pytest
 from nominal.core import NominalClient
 from nominal.core.dataset import Dataset
 from nominal.core.dataset_file import DatasetFile, IngestStatus
-from tests.e2e import POLL_INTERVAL, DefaultBackedDatasets, create_legacy_dataset
+from nominal.experimental.http_transcoding import with_http_shim
+from tests.e2e import POLL_INTERVAL, DefaultBackedDatasets
 from tests.e2e.credentials import with_temporary_api_key
 
 
@@ -57,10 +57,30 @@ def pytest_addoption(parser):
     parser.addoption(
         "--profile", default=None, help="Nominal profile name (takes precedence over --auth-token / --base-url)"
     )
+    parser.addoption(
+        "--http-transcoding",
+        action="store_true",
+        help="Route the session client's gRPC services over the experimental HTTP shim",
+    )
+    parser.addoption(
+        "--supports-nested-query-params",
+        action="store_true",
+        help="Allow the HTTP shim to send nested query fields on a gateway verified to bind them",
+    )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Keep each expensive staging fixture on one worker when running with --dist=loadgroup."""
+    for item in items:
+        if isinstance(item, pytest.Function):
+            for fixture in ("default_backed_datasets", "search_context"):
+                if fixture in item.fixturenames:
+                    item.add_marker(pytest.mark.xdist_group(fixture))
 
 
 @pytest.fixture(scope="session")
-def client(pytestconfig, request: pytest.FixtureRequest) -> NominalClient:
+def grpc_client(pytestconfig, request: pytest.FixtureRequest) -> NominalClient:
     """Build a NominalClient for the target environment.
 
     Precedence: ``--profile`` > ``--auth-token`` + ``--base-url``.
@@ -69,13 +89,25 @@ def client(pytestconfig, request: pytest.FixtureRequest) -> NominalClient:
     profile = pytestconfig.getoption("profile")
     if profile is not None:
         print(f"Using NominalClient.from_profile({profile!r})")
-        return with_temporary_api_key(NominalClient.from_profile(profile), request)
-    auth_token = pytestconfig.getoption("auth_token")
-    if auth_token is None:
-        raise pytest.UsageError("Either --profile or --auth-token must be provided")
-    base_url = pytestconfig.getoption("base_url")
-    print(f"Using NominalClient.create(base_url={base_url!r})")
-    return with_temporary_api_key(NominalClient.create(base_url=base_url, token=auth_token), request)
+        client = NominalClient.from_profile(profile)
+    else:
+        auth_token = pytestconfig.getoption("auth_token")
+        if auth_token is None:
+            raise pytest.UsageError("Either --profile or --auth-token must be provided")
+        base_url = pytestconfig.getoption("base_url")
+        print(f"Using NominalClient.create(base_url={base_url!r})")
+        client = NominalClient.create(base_url=base_url, token=auth_token)
+    return with_temporary_api_key(client, request)
+
+
+@pytest.fixture(scope="session")
+def client(pytestconfig, grpc_client: NominalClient) -> NominalClient:
+    """Use the selected transport while retaining a native client for comparisons."""
+    if pytestconfig.getoption("http_transcoding"):
+        return with_http_shim(
+            grpc_client, supports_nested_query_params=pytestconfig.getoption("supports_nested_query_params")
+        )
+    return grpc_client
 
 
 @pytest.fixture
@@ -97,17 +129,9 @@ def archive(request):
 
 
 @pytest.fixture(scope="session")
-def ingested_dataset(client: NominalClient, csv_data: bytes) -> Iterator[Dataset]:
-    """A LEGACY-backed dataset shared across the read-only channel/pandas tests."""
-    ds = create_legacy_dataset(client, f"dataset-e2e-readonly-{uuid4().hex[:8]}")
-    try:
-        dataset_file = ds.add_from_io(BytesIO(csv_data), "timestamp", "iso_8601").poll_until_ingestion_completed(
-            interval=POLL_INTERVAL
-        )
-        assert dataset_file.ingest_status == IngestStatus.SUCCESS
-        yield ds
-    finally:
-        ds.archive()
+def ingested_dataset(default_backed_datasets: DefaultBackedDatasets) -> Dataset:
+    """The default-backed dataset containing exactly one copy of csv_data."""
+    return default_backed_datasets.vehicle_a
 
 
 def _archive_all(datasets: Sequence[Dataset]) -> None:

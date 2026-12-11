@@ -9,6 +9,7 @@ import typing
 import click
 
 from nominal.core.client import NominalClient
+from nominal.experimental.http_transcoding import with_http_shim
 from nominal.experimental.logging import install_click_log_handler
 
 logger = logging.getLogger(__name__)
@@ -106,6 +107,7 @@ def client_options(func: typing.Callable[Param, T]) -> typing.Callable[..., T]:
     NominalClient into commands based on user-provided flags to configure its creation.
 
     This will add an option --profile which perform the aforementioned configurations before spawning a NominalClient.
+    The --http-transcoding flag routes the client's gRPC services over HTTP/JSON, for networks that block gRPC.
 
     Note:
         Any click command utilizing this decorator MUST accept a key-value argument pair named client of type
@@ -129,6 +131,14 @@ def client_options(func: typing.Callable[Param, T]) -> typing.Callable[..., T]:
             "If not provided, defaults to certifi's trust store."
         ),
     )
+    http_transcoding_option = click.option(
+        "--http-transcoding",
+        is_flag=True,
+        help=(
+            "Send the client's gRPC calls as HTTP/JSON requests instead. Use on networks where gRPC is blocked "
+            "but ordinary HTTPS works. Experimental."
+        ),
+    )
 
     @functools.wraps(func)
     def wrapped_function(
@@ -137,12 +147,15 @@ def client_options(func: typing.Callable[Param, T]) -> typing.Callable[..., T]:
     ) -> T:
         profile: str = kwargs.pop("profile")  # type: ignore[assignment]
         trust_store_path: pathlib.Path | None = kwargs.pop("trust_store_path")  # type: ignore[assignment]
+        http_transcoding: bool = kwargs.pop("http_transcoding")  # type: ignore[assignment]
 
         trust_store_str = str(trust_store_path) if trust_store_path else None
 
         logger.info("Instantiating client from profile '%s'", profile)
         client = NominalClient.from_profile(profile, trust_store_path=trust_store_str)
+        if http_transcoding:
+            client = with_http_shim(client)
         kwargs["client"] = client
         return func(*args, **kwargs)
 
-    return profile_option(trust_store_option(wrapped_function))
+    return profile_option(trust_store_option(http_transcoding_option(wrapped_function)))

@@ -12,11 +12,13 @@ import ibis.expr.datatypes as dt
 import pandas as pd
 import pyarrow as pa
 import pytest
+import requests
 from google.rpc import error_details_pb2, status_pb2
 
 import nominal.ibis as nibis
 from nominal.core.client import NominalClient
-from nominal.exceptions import NominalInvalidArgumentError
+from nominal.exceptions import NominalAuthenticationError, NominalInvalidArgumentError, NominalPermissionDeniedError
+from nominal.experimental.http_transcoding import with_http_shim
 from nominal.protos.sql.v1 import sql_pb2
 
 WORKSPACE_RID = "ri.security.x.workspace.1"
@@ -102,6 +104,52 @@ def test_ibis_entry_point_connects_with_a_client(client: NominalClient) -> None:
     client._clients.sql.GetSqlCatalog.assert_called_once_with(sql_pb2.GetSqlCatalogRequest())
     assert con.list_tables() == ["datasets", "points_double"]
     client._clients.sql.GetSqlCatalog.assert_called_once()
+
+
+def http_backend(monkeypatch: pytest.MonkeyPatch, status: int, body: bytes) -> nibis.Backend:
+    client = NominalClient.from_token("test", "https://example.test/api", workspace_rid=WORKSPACE_RID)
+    catalog = requests.Response()
+    catalog.status_code = 200
+    catalog.raw = io.BytesIO(b"{}")
+    query = requests.Response()
+    query.status_code = status
+    query.raw = io.BytesIO(body)
+    query.headers["content-type"] = "application/json" if status >= 400 else "application/octet-stream"
+    monkeypatch.setattr(
+        requests.Session,
+        "request",
+        lambda self, method, url, **kwargs: query if url.endswith("/sql/v1/query") else catalog,
+    )
+    return nibis.connect(with_http_shim(client))
+
+
+def test_raw_sql_reads_arrow_over_http(monkeypatch: pytest.MonkeyPatch) -> None:
+    con = http_backend(monkeypatch, 200, arrow_ipc_bytes(QUERY_RESULT))
+    assert con.raw_sql("SELECT * FROM datasets").equals(QUERY_RESULT)
+
+
+@pytest.mark.parametrize(
+    "status,code,name,expected",
+    [
+        (400, "INVALID_ARGUMENT", "NominalSqlV1:SqlErrorInvalidQuery", nibis.NominalSqlError),
+        (400, "INVALID_ARGUMENT", "Sql:InvalidQuery", nibis.NominalSqlError),
+        (400, "INVALID_ARGUMENT", "Default:InvalidArgument", NominalInvalidArgumentError),
+        (401, "UNAUTHORIZED", "NominalSqlV1:SqlErrorUnauthenticated", NominalAuthenticationError),
+        (403, "PERMISSION_DENIED", "NominalSqlV1:SqlErrorPermissionDenied", NominalPermissionDeniedError),
+    ],
+)
+def test_raw_sql_http_errors_preserve_sql_diagnostics_and_sdk_types(
+    monkeypatch: pytest.MonkeyPatch, status: int, code: str, name: str, expected: type[Exception]
+) -> None:
+    detail = "unknown column " + "x" * 500
+    body = {"errorName": name, "errorCode": code, "parameters": {"detail": detail, "sqlQueryId": "query-123"}}
+    con = http_backend(monkeypatch, status, json.dumps(body).encode())
+    with pytest.raises(expected) as exc_info:
+        con.raw_sql("SELECT unknown FROM datasets")
+    if expected is nibis.NominalSqlError:
+        assert name in str(exc_info.value)
+        assert detail in str(exc_info.value)
+        assert "query-123" in str(exc_info.value)
 
 
 def test_workspace_comes_from_the_client(backend: nibis.Backend, client: NominalClient) -> None:

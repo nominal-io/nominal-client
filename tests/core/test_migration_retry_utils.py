@@ -21,6 +21,7 @@ from nominal.exceptions import (
     NominalInvalidArgumentError,
     NominalMultipartUploadError,
     NominalMultipartUploadFailed,
+    NominalUnavailableError,
 )
 from nominal.experimental.migration.utils.retry_utils import is_transient_error, retry_transient
 
@@ -96,6 +97,8 @@ def _multipart_upload_failed(*root_causes: BaseException) -> NominalMultipartUpl
         _grpc_translated_error(grpc.StatusCode.UNAVAILABLE),
         _grpc_translated_error(grpc.StatusCode.DEADLINE_EXCEEDED),
         _FakeRpcError(grpc.StatusCode.UNAVAILABLE),
+        # The HTTP transcoding transport raises the named error with no grpc.RpcError behind it.
+        NominalUnavailableError("StatusCode.UNAVAILABLE: HTTP 503"),
         # A 502 on sign_part surfaces as an ExceptionGroup with the real error two levels down.
         _multipart_upload_failed(_conjure_http_error(502)),
         # The multipart session's own urllib3 Retry exhausting its budget on sustained S3 5xx
