@@ -1428,7 +1428,7 @@ dependencies = [
     { name = "ffmpeg-python" },
     { name = "nominal-api" },
     { name = "nominal-api-protos" },
-    { name = "nominal-streaming", marker = "platform_machine == 'arm64' and platform_python_implementation == 'CPython' and (sys_platform == 'darwin' or sys_platform == 'linux') or (platform_machine == 'aarch64' or platform_machine == 'armv7l' or platform_machine == 'x86_64') and platform_python_implementation == 'CPython' and sys_platform == 'linux' or platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32'" },
+    { name = "nominal-streaming", marker = "(platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'armv7l' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32')" },
     { name = "pandas" },
     { name = "polars" },
     { name = "python-dateutil" },
@@ -1444,7 +1444,7 @@ dependencies = [
 
 [package.optional-dependencies]
 compute = [
-    { name = "nominal-compute", marker = "platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and platform_python_implementation == 'CPython' and sys_platform == 'linux' or platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32'" },
+    { name = "nominal-compute", marker = "(platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32')" },
 ]
 ibis = [
     { name = "nominal-ibis" },
@@ -1456,7 +1456,7 @@ tdms = [
     { name = "nominal-tdms" },
 ]
 video = [
-    { name = "nominal-video", marker = "platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and platform_python_implementation == 'CPython' and sys_platform == 'linux' or platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32'" },
+    { name = "nominal-video", marker = "(platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32')" },
 ]
 
 [package.dev-dependencies]
@@ -1498,13 +1498,13 @@ requires-dist = [
     { name = "click", specifier = ">=8,<9" },
     { name = "conjure-python-client", specifier = ">=3.1.0,<4" },
     { name = "ffmpeg-python", specifier = ">=0.2.0" },
-    { name = "nominal-api", specifier = "==0.1562.0" },
-    { name = "nominal-api-protos", specifier = "==0.1562.0" },
-    { name = "nominal-compute", marker = "platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin' and extra == 'compute' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'compute' or platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32' and extra == 'compute'", specifier = "==0.1562.0" },
+    { name = "nominal-api", specifier = "==0.1565.0" },
+    { name = "nominal-api-protos", specifier = "==0.1565.0" },
+    { name = "nominal-compute", marker = "(platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin' and extra == 'compute') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'compute') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'compute') or (platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32' and extra == 'compute')", specifier = "==0.1565.0" },
     { name = "nominal-ibis", marker = "extra == 'ibis'", editable = "packages/nominal-ibis" },
-    { name = "nominal-streaming", marker = "platform_machine == 'arm64' and platform_python_implementation == 'CPython' and (sys_platform == 'darwin' or sys_platform == 'linux') or (platform_machine == 'aarch64' or platform_machine == 'armv7l' or platform_machine == 'x86_64') and platform_python_implementation == 'CPython' and sys_platform == 'linux' or platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32'", specifier = "==0.12.0" },
+    { name = "nominal-streaming", marker = "(platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'armv7l' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32')", specifier = "==0.12.0" },
     { name = "nominal-tdms", marker = "extra == 'tdms'", editable = "packages/nominal-tdms" },
-    { name = "nominal-video", marker = "platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin' and extra == 'video' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'video' or platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32' and extra == 'video'", specifier = "==0.2.2" },
+    { name = "nominal-video", marker = "(platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin' and extra == 'video') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'video') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'video') or (platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32' and extra == 'video')", specifier = "==0.2.2" },
     { name = "openpyxl", marker = "extra == 'mis'", specifier = ">=3.1.0" },
     { name = "pandas", specifier = ">=2.0.0" },
     { name = "polars", specifier = ">=1.0.0" },
@@ -1552,19 +1552,19 @@ docs = [
 
 [[package]]
 name = "nominal-api"
-version = "0.1562.0"
+version = "0.1565.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "conjure-python-client" },
     { name = "requests" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/50/c8/5a81e9885b8fe8edde84425b5902797830766142a2d3052ac9c7febdc236/nominal_api-0.1562.0-py3-none-any.whl", hash = "sha256:9222cbd9dbb1263545fc3396d8446be0e324c56c8dd6bee7ffd7b5667fe49c1c", size = 1235194, upload-time = "2026-12-01T21:43:45.85Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/44/ceb913de4e88faaf50a9e6f61add70dfea5495c1e905c230dd32282c2f57/nominal_api-0.1565.0-py3-none-any.whl", hash = "sha256:4252eb1fc5e8775e738234430b7e644473ba65f8a3ae65bf726be56f403d8c09", size = 1237912, upload-time = "2026-12-03T04:14:56.918Z" },
 ]
 
 [[package]]
 name = "nominal-api-protos"
-version = "0.1562.0"
+version = "0.1565.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "googleapis-common-protos" },
@@ -1572,20 +1572,20 @@ dependencies = [
     { name = "protobuf" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/82/25/a005cee23aeb4f65d4c50d1482651212237f352a0e3bf6c4a2808c64a425/nominal_api_protos-0.1562.0-py3-none-any.whl", hash = "sha256:e64eb8095a5bed8fe012f604019c1c71529900fccbe02223fb713455112fd763", size = 1740641, upload-time = "2026-12-01T21:43:47.321Z" },
+    { url = "https://files.pythonhosted.org/packages/49/ec/010a7ff910dd6b2b40997ab4b983bafa7b51814f809c3d7aafd37979088f/nominal_api_protos-0.1565.0-py3-none-any.whl", hash = "sha256:7286d3fd92d33ab4719d7b7b36f3983c1fe588e1384ae39804e18cff2e882a60", size = 1782149, upload-time = "2026-12-03T04:14:59.047Z" },
 ]
 
 [[package]]
 name = "nominal-compute"
-version = "0.1562.0"
+version = "0.1565.0"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/28/9a/5ac9986da34a32dd3bcb8ccb13e3cf67e1cbc55dc6ac309603f9c8de6ecf/nominal_compute-0.1562.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:c422bc0ce9ff9ee6b3b6beb8aa038d37d49ef6982e70cb805e0ed9f528dc7966", size = 2725545, upload-time = "2026-12-01T21:49:43.169Z" },
-    { url = "https://files.pythonhosted.org/packages/7d/d2/8923837a072b657d024e519869c28e6926e0357ee21f89dc44498989d470/nominal_compute-0.1562.0-cp311-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:25cf15fc39aa1f6bfd414008b93881f5daf327ff37f1331733e0269d4d154155", size = 2921021, upload-time = "2026-12-01T21:49:44.986Z" },
-    { url = "https://files.pythonhosted.org/packages/03/7b/080ca5c6c52d1b72b76d0dc18873fddb0040681eadb8abad01b267b47e92/nominal_compute-0.1562.0-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:405b9403ca018c58a4f66bd54148f271596f0bcf2c8fb727bde71ae1c7cc8607", size = 3016172, upload-time = "2026-12-01T21:49:47.324Z" },
-    { url = "https://files.pythonhosted.org/packages/b0/04/56b46091ba00051f39f3e2e893e7894dd25526dd19c43ec2dc62ca0e09c4/nominal_compute-0.1562.0-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:435fe317b48a5d7e387e59281fa9999f4a7f35811c8a5578208b5cb0deaf325f", size = 3093667, upload-time = "2026-12-01T21:49:48.521Z" },
-    { url = "https://files.pythonhosted.org/packages/ac/bc/4a9ee5bbc2cec7b4a65a645323988896389a6fd6c9542346158f237f8d72/nominal_compute-0.1562.0-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:3769e3c065a1dbb8d9292c44bc2a6774eb2d84b774e54dcd1156e67a7641e14b", size = 3176569, upload-time = "2026-12-01T21:49:50.757Z" },
-    { url = "https://files.pythonhosted.org/packages/47/22/681d3fd066b53aa8f59d289542da4d17bb893c594ad92170aca662fb19d9/nominal_compute-0.1562.0-cp311-abi3-win_amd64.whl", hash = "sha256:93ca4220711472d5ece343d6a33b37413e37a6615e33a56bd463e6571fb2753b", size = 2692046, upload-time = "2026-12-01T21:49:51.816Z" },
+    { url = "https://files.pythonhosted.org/packages/7f/a3/51e752ef0e260625e09b18460e0d8fcb75fcc8d11507294051af651b8733/nominal_compute-0.1565.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:d4c35149ea6d4136ed24ee893c4f9250bc4926d1110fd37c32e1fb4903c142ea", size = 2726570, upload-time = "2026-12-03T04:18:08.25Z" },
+    { url = "https://files.pythonhosted.org/packages/7f/09/ef79aaac71345d490dbd21d93a1fc1e2f36f108823cef3e4492b79559607/nominal_compute-0.1565.0-cp311-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:0ddee7c23cdfeb48391b32d553723a65ac6708a23ecc18b3e5b0e808a8d3e934", size = 2922939, upload-time = "2026-12-03T04:18:09.889Z" },
+    { url = "https://files.pythonhosted.org/packages/d9/bf/ff1486fbfc333d0831297b36bbfe3590487237f1da288cc82bc035eb45cb/nominal_compute-0.1565.0-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:91b1b79d525a6a8bb4563f08150ed5923b4a4d9b38fb58992d0791cc77074731", size = 3018614, upload-time = "2026-12-03T04:18:12.006Z" },
+    { url = "https://files.pythonhosted.org/packages/e1/88/2e7bc7f9ae2fabcb7d04ef415b502a0a56297bd52a04b9f730259df23393/nominal_compute-0.1565.0-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:0ae5e0e26c4e447cb97674575c7729a9b58712552c6cbf615e79b0339a65f5cb", size = 3096859, upload-time = "2026-12-03T04:18:13.243Z" },
+    { url = "https://files.pythonhosted.org/packages/b2/4f/70f0a9cddddbd2e50d46982b9b16b18217cac0b40fb546c19dd23ce9bdaf/nominal_compute-0.1565.0-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:64817e903e51f18cfd44e6405cbca2b2ef2646e602822052faaae1af1f262616", size = 3183163, upload-time = "2026-12-03T04:18:15.273Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/97/9f1fdf366896769074fe324d1b4e6cb907ee09d15428bbb9b07743c8585c/nominal_compute-0.1565.0-cp311-abi3-win_amd64.whl", hash = "sha256:4d4e90f1ac6a02ebf14144f7bebc66c6aca7080f30bb45cb960482642e841736", size = 2693329, upload-time = "2026-12-03T04:18:16.408Z" },
 ]
 
 [[package]]

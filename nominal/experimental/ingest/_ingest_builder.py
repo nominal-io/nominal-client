@@ -24,7 +24,7 @@ from typing import Mapping, Self, Sequence, Union, overload
 
 from google.protobuf import timestamp_pb2
 
-from nominal.core import ContainerizedExtractor, Dataset, NominalClient
+from nominal.core import ContainerImage, ContainerizedExtractor, Dataset, NominalClient
 from nominal.core._types import PathLike
 from nominal.core._utils.api_tools import rid_from_instance_or_string
 from nominal.core._utils.grpc_tools import translate_grpc_errors
@@ -906,6 +906,15 @@ class IngestBuilder:
         )
         return self
 
+    def _validate_extractor_arguments(self) -> None:
+        images: dict[str, ContainerImage] = {}
+        for item in self._pending:
+            if isinstance(item, _ContainerizedItem) and item.arguments:
+                if item.extractor_rid not in images:
+                    extractor = self._client.get_containerized_extractor(item.extractor_rid)
+                    images[item.extractor_rid] = extractor._require_active_image()
+                images[item.extractor_rid]._validate_arguments(item.arguments)
+
     def submit(self, *, allow_partial: bool = False, runs_to_expand: Sequence[Run | str] | None = None) -> IngestionJob:
         """Upload local files and submit them alongside Drive revisions in one ingest job.
 
@@ -940,7 +949,8 @@ class IngestBuilder:
             NominalIngestUploadFailed: a local upload failed when `allow_partial` is false,
                 or upload failures left no eligible items when it is true. Members carry
                 per-file detail.
-            ValueError: if no files have been added.
+            ValueError: No files have been added, or an extractor argument violates its registered type.
+                Extractor arguments are checked before any batch uploads, including with `allow_partial=True`.
         """
         if self._submitted:
             raise NominalIngestError(
@@ -953,6 +963,7 @@ class IngestBuilder:
 
         all_files = [file for pending in self._pending for file in pending.files]
         try:
+            self._validate_extractor_arguments()
             outcomes = _upload_all(all_files, self._client, allow_partial=allow_partial)
         finally:
             # Builder-generated files (video timestamp manifests) are dead once the upload phase

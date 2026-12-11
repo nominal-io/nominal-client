@@ -6,6 +6,8 @@ import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
+from nominal.core.container_image import _parse_boolean_argument
+
 
 class BadParameter(ValueError):
     """Reject a parameter with a message safe to include in extractor diagnostics.
@@ -117,11 +119,10 @@ def _validate_number(value: object) -> None:
 
 
 def _boolean(value: str) -> bool:
-    if value.lower() in ("true", "1", "yes", "on"):
-        return True
-    if value.lower() in ("false", "0", "no", "off"):
-        return False
-    raise BadParameter("must be a boolean")
+    parsed = _parse_boolean_argument(value)
+    if parsed is None:
+        raise BadParameter("must be a boolean")
+    return parsed
 
 
 def _parameter_converter(converter: Callable[[str], object], default: object) -> Callable[[str], object]:

@@ -82,13 +82,8 @@ def _catalog_parameter(declaration: _Parameter) -> dict[str, Any]:
             )
         parameter["description"] = spec.description
     declared_type = declaration.declared_type
-    match declared_type:
-        case _ if declared_type is bool:
-            parameter["type"] = "boolean"
-        case _ if declared_type is int:
-            parameter["type"] = "integer"
-        case _ if declared_type is float:
-            parameter["type"] = "double"
+    if declared_type is bool or declared_type is int or declared_type is float:
+        parameter["type"] = spec.type
     match declaration.default:
         case str() as default if declared_type is str or type(declared_type) is Choice:
             encoded = str.__str__(default)
