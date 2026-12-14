@@ -248,7 +248,7 @@ def test_get_channel_pandas(exportable_dataset: Dataset, csv_data):
     df = pd.read_csv(
         BytesIO(csv_data), parse_dates=["timestamp"], index_col="timestamp", dtype={"temperature": "float64"}
     )
-    assert s.equals(df["temperature"])
+    pd.testing.assert_series_equal(s, df["temperature"].set_axis(df.index.as_unit("ns")))
 
 
 def test_get_dataset_pandas(exportable_dataset: Dataset, csv_data):
@@ -265,7 +265,7 @@ def test_get_dataset_pandas(exportable_dataset: Dataset, csv_data):
     # channel_exact_match filters to channels whose names contain ALL listed substrings;
     # "relative" AND "minutes" matches only "relative_minutes"
     df2 = datasource_to_dataframe(exportable_dataset, channel_exact_match=["relative", "minutes"])
-    pd.testing.assert_frame_equal(df2, expected_data[["relative_minutes"]])
+    pd.testing.assert_frame_equal(df2, expected_data[["relative_minutes"]].set_axis(expected_data.index.as_unit("ns")))
 
 
 def test_get_or_create_dataset_creates_and_returns_idempotently(client: NominalClient, archive: Callable[..., None]):

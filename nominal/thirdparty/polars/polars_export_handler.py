@@ -460,7 +460,7 @@ class PolarsExportHandler:
             sizes = None
             if ambiguous_tags or "mixed_numeric" in sources.values():
                 window_ns = _SHORT_WINDOW_NS
-            elif not all_single_series or "points_string" in sources.values():
+            elif not all_single_series or any(kind in ("points_string", "logs") for kind in sources.values()):
                 window_ns = _NATIVE_WINDOW_NS
             else:
                 window_ns, sizes = self._numeric_window_size(channels, bounds, tags)
@@ -552,12 +552,13 @@ class PolarsExportHandler:
     ) -> Iterator[pl.DataFrame]:
         """Yield exported data one DataFrame at a time.
 
-        Only DOUBLE, INT, and STRING channels flow through the export pipeline; channels of any
-        other data type are filtered out with a warning. A channel passed more than once is
-        exported once. Small numeric SQL batches return Arrow data directly. If a result exceeds
-        the SQL service's size limit, the client retries the batch as a Parquet job. Larger batches,
-        strings, mixed storage types and compute operations use jobs from the start. Jobs require
-        object storage in the client's selected workspace.
+        The handler exports DOUBLE, INT, STRING and LOG channels, skipping other types with
+        a warning. Logs return the message text. A channel passed more than once is exported once.
+
+        Small numeric SQL batches return Arrow data directly. If a result exceeds the SQL
+        service's size limit, the client retries the batch as a Parquet job. Larger batches,
+        strings, logs and mixed storage types use Parquet jobs. Compute jobs return Arrow files.
+        Jobs require object storage in the client's selected workspace.
 
         Nothing is requested until the first DataFrame is read. Query, job and download failures
         propagate during iteration, including after earlier batches have been yielded. Closing

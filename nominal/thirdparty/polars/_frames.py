@@ -13,7 +13,12 @@ import polars as pl
 from nominal.core.channel import Channel, ChannelDataType
 from nominal.ts import Epoch, Iso8601, Relative, _AnyExportableTimestampType, _SecondsNanos, _to_typed_timestamp_type
 
-POLARS_TYPES = {ChannelDataType.INT: pl.Int64, ChannelDataType.DOUBLE: pl.Float64, ChannelDataType.STRING: pl.String}
+POLARS_TYPES = {
+    ChannelDataType.INT: pl.Int64,
+    ChannelDataType.DOUBLE: pl.Float64,
+    ChannelDataType.STRING: pl.String,
+    ChannelDataType.LOG: pl.String,
+}
 """Column type for each exportable channel type. Channels of any other type are not exported."""
 
 
@@ -150,7 +155,7 @@ def read_compute_frames(
     """Turn one compute result into a single typed frame, or no frame for an empty unjoined result.
 
     Args:
-        file: Gzipped CSV whose columns are named by the keys of ``channels``. A channel that
+        file: Arrow IPC file whose columns are named by the keys of ``channels``. A channel that
             matched several series has one column per series, named ``<key>_<tag values>``.
         channels: Requested channels keyed by their column name in the file.
         time_col: Name for the integer nanosecond timestamp column.
@@ -161,11 +166,11 @@ def read_compute_frames(
         ValueError: If a per-series column would take the name of another requested channel.
     """
     schema = {ch.name: POLARS_TYPES[ch.data_type] for ch in channels.values() if ch.data_type is not None}
-    csv = pl.read_csv(file, infer_schema_length=0, schema_overrides={"timestamp": pl.Int64}, raise_if_empty=False)
-    if csv.is_empty():
+    frame = pl.read_ipc(file, memory_map=False)
+    if frame.is_empty():
         return [pl.DataFrame(schema={time_col: pl.Int64, **schema})] if joined else []
     columns = [pl.col("timestamp").alias(time_col)]
-    for column in csv.columns:
+    for column in frame.columns:
         if column == "timestamp":
             continue
         # Compute appends tag values to the wire ID, including for channel names that contain underscores.
@@ -175,7 +180,7 @@ def read_compute_frames(
         if separator and (output_name in schema or output_name in reserved_names):
             raise ValueError(f"Tag-expanded column {output_name!r} matches a requested channel name")
         columns.append(pl.col(column).cast(schema[name]).alias(output_name))
-    return [_wide_frame(csv.select(columns), time_col, schema)]
+    return [_wide_frame(frame.select(columns), time_col, schema)]
 
 
 def join_window(results: Sequence[tuple[str | None, list[pl.DataFrame]]], time_col: str) -> pl.DataFrame:

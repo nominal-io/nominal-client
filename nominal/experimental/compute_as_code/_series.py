@@ -7,10 +7,14 @@ execution time via the compute ``Context``.
 from __future__ import annotations
 
 import json
+import shutil
+import tempfile
+from contextlib import closing
 from datetime import datetime
 from typing import Any, BinaryIO, Mapping, cast
 
 import pandas as pd
+import polars as pl
 from conjure_python_client import ConjureDecoder
 from nominal_api import scout_compute_api, scout_dataexport_api
 
@@ -62,8 +66,8 @@ def compute_series(
             For example, ``tags_by_reference={"velocity": {"vehicle": "car_1"}}`` narrows the channel bound to
             reference ``"velocity"`` down to the series tagged ``vehicle=car_1``. References omitted from
             ``tags_by_reference`` are bound without a tag filter.
-        name: Name for the returned series (also the CSV column name requested from the export service).
-        enable_gzip: If true, gzip the export from Nominal.
+        name: Name for the returned series.
+        enable_gzip: Accepted for compatibility. The client ignores this option.
 
     Returns:
         A ``pandas.Series`` of computed values named ``name``. The ``timestamp`` index uses UTC
@@ -71,27 +75,28 @@ def compute_series(
     """
     request = _build_export_request(
         compute_node=_to_conjure_series(expr),
-        column_name=name,
         inputs=inputs,
         start=start,
         end=end,
-        enable_gzip=enable_gzip,
         tags_by_reference=tags_by_reference,
     )
     response = client._clients.dataexport.export_channel_data(client._clients.auth_header, request)
-    df = pd.read_csv(cast(BinaryIO, response), index_col="timestamp", compression="gzip" if enable_gzip else "infer")
-    # Exported ISO timestamps vary in fractional-second precision, so a single inferred format can't parse them.
-    df.index = pd.to_datetime(df.index, format="ISO8601", utc=True)
-    return df[name]
+    # An empty direct export has no Arrow header. Nonempty streams use fixed field names.
+    with closing(cast(BinaryIO, response)) as stream, tempfile.TemporaryFile() as file:
+        shutil.copyfileobj(stream, file)
+        if not file.tell():
+            return pd.Series(name=name, index=pd.DatetimeIndex([], dtype="datetime64[ns, UTC]", name="timestamp"))
+        file.seek(0)
+        frame = pl.read_ipc_stream(file)
+    clock = pd.to_datetime(frame["timestamp"].to_numpy(), unit="ns", utc=True).rename("timestamp")
+    return pd.Series(frame["value"].to_numpy(), index=clock, name=name)
 
 
 def _build_export_request(
     compute_node: scout_compute_api.Series,
-    column_name: str,
     inputs: Mapping[str, Channel],
     start: _FlexibleTimestamp | None,
     end: _FlexibleTimestamp | None,
-    enable_gzip: bool,
     tags_by_reference: Mapping[str, Mapping[str, str]] | None,
 ) -> scout_dataexport_api.ExportDataRequest:
     start_ts = ts._MIN_TIMESTAMP.to_api() if start is None else ts._SecondsNanos.from_flexible(start).to_api()
@@ -99,22 +104,21 @@ def _build_export_request(
     return scout_dataexport_api.ExportDataRequest(
         channels=scout_dataexport_api.ExportChannels(
             time_domain=scout_dataexport_api.ExportTimeDomainChannels(
-                channels=[scout_dataexport_api.TimeDomainChannel(column_name=column_name, compute_node=compute_node)],
+                channels=[scout_dataexport_api.TimeDomainChannel(column_name="value", compute_node=compute_node)],
                 merge_timestamp_strategy=scout_dataexport_api.MergeTimestampStrategy(
                     # only one series is exported, so there is nothing to merge
                     none=scout_dataexport_api.NoneStrategy(),
                 ),
-                output_timestamp_format=ts._to_export_timestamp_format("iso_8601"),
+                output_timestamp_format=ts._to_export_timestamp_format(ts.Relative("nanoseconds", 0)),
             )
         ),
         start_time=start_ts,
         end_time=end_ts,
         context=_build_context(inputs, tags_by_reference),
-        format=scout_dataexport_api.ExportFormat(csv=scout_dataexport_api.Csv()),
+        format=scout_dataexport_api.ExportFormat(arrow=scout_dataexport_api.Arrow()),
         resolution=scout_dataexport_api.ResolutionOption(
             undecimated=scout_dataexport_api.UndecimatedResolution(),
         ),
-        compression=scout_dataexport_api.CompressionFormat.GZIP if enable_gzip else None,
     )
 
 

@@ -1,4 +1,3 @@
-import gzip
 from contextlib import contextmanager
 from io import BytesIO
 from unittest.mock import MagicMock
@@ -11,7 +10,7 @@ from nominal.core.channel import ChannelDataType
 from nominal.core.dataset import Dataset
 from nominal.protos.datasets.v1 import datasets_pb2
 from nominal.protos.exportjobs.v1 import export_jobs_pb2 as jobs
-from nominal.thirdparty.pandas import datasource_to_dataframe
+from nominal.thirdparty.pandas import channel_to_series, datasource_to_dataframe
 
 
 @pytest.fixture
@@ -19,61 +18,116 @@ def dataset(mock_clients):
     return Dataset._from_proto(mock_clients, datasets_pb2.Dataset(rid="ds-1"))
 
 
-def test_dataframe_log_selection_uses_each_csv_batch_clock(dataset, mock_clients, make_channel):
-    """A channel named timestamp changes the CSV time column only in its own request."""
-    channels = [make_channel("timestamp"), make_channel("event", ChannelDataType.LOG)]
-    mock_clients.dataexport.export_channel_data.side_effect = [
-        BytesIO(b"timestamp.1,timestamp\n2026-01-01T00:00:00Z,12.5\n"),
-        BytesIO(b"timestamp,event\n2026-01-01T00:00:00Z,start\n"),
-    ]
-    result = datasource_to_dataframe(dataset, channels=channels, channel_batch_size=1, enable_gzip=False)
+def test_dataframe_log_messages_use_parquet(
+    dataset, mock_clients, make_channel, make_series_count_response, make_enriched_dataset, monkeypatch
+):
+    """Stored logs preserve literal messages and a channel named timestamp."""
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    mock_clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset(dataset.rid)]
+    mock_clients.resolve_default_workspace_rid.return_value = "workspace"
+    mock_clients.sql.Query.return_value = [MagicMock(payload=b'{"channel":"timestamp","kinds":["LOG"],"tag_sets":1}')]
+
+    @contextmanager
+    def download(_, request, _stop):
+        assert 'message AS "value" FROM logs' in request.sql.query
+        assert request.settings.file_format == jobs.EXPORT_FILE_FORMAT_PARQUET
+        file = BytesIO()
+        pl.DataFrame(
+            {"ts": [1, 2], "channel": ["timestamp"] * 2, "value": ["NA", "001"]},
+            schema_overrides={"ts": pl.Datetime("ns")},
+        ).write_parquet(file)
+        file.seek(0)
+        yield file
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
+    result = datasource_to_dataframe(
+        dataset, channels=[make_channel("timestamp", ChannelDataType.LOG)], enable_gzip=False
+    )
     assert result.index.name == "timestamp"
-    assert result.index.tolist() == [pd.Timestamp("2026-01-01T00:00:00Z")]
-    assert result["timestamp"].tolist() == [12.5]
-    assert result["event"].tolist() == ["start"]
-    mock_clients.export_jobs.CreateExportJob.assert_not_called()
+    assert result.index.asi8.tolist() == [1, 2]
+    assert result["timestamp"].tolist() == ["NA", "001"]
 
 
-def test_dataframe_same_name_across_datasets_preserves_selection_order(dataset, mock_clients, make_channel):
-    """Channels with the same name can still be read as separate CSV columns."""
+def test_overlapping_tagged_series_keep_compute_grouping(
+    dataset, mock_clients, make_channel, make_series_count_response, make_enriched_dataset, monkeypatch
+):
+    """Both pandas APIs keep the single column returned by compute for overlapping tag sets."""
+    channel = make_channel("temp")
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([2])
+    mock_clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset(dataset.rid)]
+    mock_clients.resolve_default_workspace_rid.return_value = "workspace"
+    mock_clients.sql.Query.return_value = [MagicMock(payload=b'{"channel":"temp","kinds":["DOUBLE"],"tag_sets":2}')]
+
+    @contextmanager
+    def download(_, request, _stop):
+        assert request.compute.definition.format.HasField("arrow")
+        yield pl.DataFrame({"timestamp": [1, 2, 3], "0": [2.5, 3.5, 4.5]}).write_ipc(None)
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
+    result = datasource_to_dataframe(dataset, channels=[channel], relative_to=0)
+    assert result.index.tolist() == [1, 2, 3]
+    assert result.columns.tolist() == ["temp"]
+    assert result["temp"].tolist() == [2.5, 3.5, 4.5]
+    pd.testing.assert_series_equal(result["temp"], channel_to_series(channel, relative_to=0))
+
+
+def test_dataframe_same_name_across_datasets_preserves_selection_order(
+    dataset, mock_clients, make_channel, make_series_count_response, monkeypatch
+):
+    """An empty middle channel and gaps in different clocks keep both counters exact and in order."""
     channels = [
-        make_channel("rpm", data_source="engine"),
+        make_channel("rpm", ChannelDataType.INT, "engine"),
         make_channel("speed"),
-        make_channel("rpm", data_source="pump"),
+        make_channel("rpm", ChannelDataType.INT, "pump"),
     ]
-    mock_clients.dataexport.export_channel_data.side_effect = [
-        BytesIO(b"timestamp,speed,rpm\n2026-01-01T00:00:00Z,5,100\n"),
-        BytesIO(b"timestamp,rpm\n2026-01-01T00:00:00Z,200\n"),
+    mock_clients.datasource.batch_get_series_count.side_effect = [
+        make_series_count_response([None, 0]),
+        make_series_count_response([None]),
     ]
-    result = datasource_to_dataframe(dataset, channels=channels, enable_gzip=False)
-    requests = mock_clients.dataexport.export_channel_data.call_args_list
-    assert [[ch.column_name for ch in call.args[1].channels.time_domain.channels] for call in requests] == [
-        ["rpm", "speed"],
-        ["rpm"],
-    ]
+    mock_clients.resolve_default_workspace_rid.return_value = "workspace"
+    counter = 2**60 + 1
+
+    @contextmanager
+    def download(_, request, _stop):
+        col = request.compute.definition.time_domain.columns[0]
+        rid = col.series.numeric.channel_selection.data_source.data_source.literal
+        offset = {"engine": 1, "pump": 2}[rid]
+        yield pl.DataFrame({"timestamp": [offset], "0": [counter + offset]}).write_ipc(None)
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
+    result = datasource_to_dataframe(dataset, channels=channels, relative_to=0)
     assert result.columns.tolist() == ["rpm", "speed", "rpm"]
-    assert result.iloc[0].tolist() == [100, 5, 200]
-    mock_clients.export_jobs.CreateExportJob.assert_not_called()
+    assert result.index.tolist() == [1, 2]
+    assert result.iloc[:, 0].dropna().tolist() == [counter + 1]
+    assert result.iloc[:, 1].isna().all()
+    assert result.iloc[:, 2].dropna().tolist() == [counter + 2]
 
 
-def test_dataframe_does_not_shift_same_name_columns_after_failure(dataset, mock_clients, make_channel):
-    """A missing first column would make the pump look like the engine."""
+def test_dataframe_does_not_shift_same_name_columns_after_failure(
+    dataset, mock_clients, make_channel, make_series_count_response
+):
+    """A failed first group must not shift another dataset's column into its position."""
     channels = [make_channel("rpm", data_source=rid) for rid in ("engine", "pump")]
-    mock_clients.dataexport.export_channel_data.side_effect = [
-        RuntimeError("engine failed"),
-        BytesIO(b"timestamp,rpm\n2026-01-01T00:00:00Z,200\n"),
-    ]
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([None])
+    mock_clients.resolve_default_workspace_rid.return_value = "workspace"
+    mock_clients.export_jobs.CreateExportJob.side_effect = RuntimeError("engine failed")
     with pytest.raises(RuntimeError, match="engine failed"):
         datasource_to_dataframe(dataset, channels=channels, enable_gzip=False)
 
 
-def test_dataframe_rejects_ambiguous_csv_columns_with_repeated_names(dataset, mock_clients, make_channel):
-    """An expanded CSV column must not shift the position of the second dataset's rpm."""
+def test_dataframe_rejects_ambiguous_expansion_with_repeated_names(
+    dataset, mock_clients, make_channel, make_series_count_response, monkeypatch
+):
+    """An expanded column must not shift the position of the second dataset's rpm."""
     channels = [make_channel("rpm", data_source=rid) for rid in ("engine", "pump")]
-    mock_clients.dataexport.export_channel_data.side_effect = [
-        BytesIO(b"timestamp,rpm_left,rpm_right\n2026-01-01T00:00:00Z,100,101\n"),
-        BytesIO(b"timestamp,rpm\n2026-01-01T00:00:00Z,200\n"),
-    ]
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([None])
+    mock_clients.resolve_default_workspace_rid.return_value = "workspace"
+
+    @contextmanager
+    def download(_, request, _stop):
+        yield pl.DataFrame({"timestamp": [1], "0_left": [100], "0_right": [101]}).write_ipc(None)
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
     with pytest.raises(ValueError, match="single tag set"):
         datasource_to_dataframe(dataset, channels=channels, enable_gzip=False)
 
@@ -87,7 +141,7 @@ def test_tag_expansion_cannot_impersonate_an_empty_channel(
 
     @contextmanager
     def download(_, request, _stop):
-        yield BytesIO(gzip.compress(b"timestamp,0_region_eu\n1,3.5\n"))
+        yield pl.DataFrame({"timestamp": [1], "0_region_eu": [3.5]}).write_ipc(None)
 
     monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
     with pytest.raises(ValueError, match="speed_region_eu"):
@@ -113,7 +167,7 @@ def test_dataframe_converts_large_relative_offsets_exactly(
 
     @contextmanager
     def download(_, request, _stop):
-        yield BytesIO(gzip.compress(f"timestamp,0,1\n{ns},1,2\n".encode()))
+        yield pl.DataFrame({"timestamp": [ns], "0": [1], "1": [2]}).write_ipc(None)
 
     monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
     result = datasource_to_dataframe(
@@ -213,7 +267,7 @@ def test_dataframe_compute_keeps_string_values_and_column_order(
     @contextmanager
     def download(_, request, _stop):
         assert request.HasField("compute")
-        yield BytesIO(gzip.compress(b"timestamp,0,1\n0,NA,2.5\n1500000,001,3.5\n"))
+        yield pl.DataFrame({"timestamp": [0, 1500000], "0": ["NA", "001"], "1": [2.5, 3.5]}).write_ipc(None)
 
     monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
     channels = [make_channel("code", ChannelDataType.STRING), make_channel("missing"), make_channel("speed")]

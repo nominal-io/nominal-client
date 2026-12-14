@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import datetime
-import gzip
 import io
 import json
 import threading
@@ -308,15 +307,15 @@ def test_compute_export_jobs_handles_cross_datasource_name_collision(
 def test_export_excludes_unsupported_channel_types(
     mock_client, mock_clients, make_channel, make_compute_result, make_numeric_response, make_series_count_response
 ):
-    """export() filters out LOG/UNKNOWN channels so only DOUBLE/INT/STRING reach the API pipeline."""
+    """export() excludes unsupported channel types and includes log messages in compute."""
     channels = [
         make_channel("temp", ChannelDataType.DOUBLE),
         make_channel("logs", ChannelDataType.LOG),
         make_channel("mystery", ChannelDataType.UNKNOWN),
     ]
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
     mock_client._clients.compute.BatchComputeWithUnits.return_value = MagicMock(
-        results=[make_compute_result(success=make_numeric_response([50, 100]))]
+        results=[make_compute_result(success=make_numeric_response([50, 100])) for _ in range(2)]
     )
     service = mock_client._clients.export_jobs
     mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
@@ -331,12 +330,14 @@ def test_export_excludes_unsupported_channel_types(
     request = service.CreateExportJob.call_args.args[0]
     assert request.workspace_rid == "workspace"
     definition = request.compute.definition
-    assert len(definition.time_domain.columns) == 1
+    assert len(definition.time_domain.columns) == 2
+    assert definition.time_domain.columns[1].series.HasField("log")
+    assert definition.format.HasField("arrow")
     assert definition.resolution.bucket_count == 10
     service.GetExportJob.assert_called_once_with(jobs.GetExportJobRequest(export_id="job-id"))
 
 
-def test_completed_compute_export_downloads_csv(
+def test_completed_compute_export_downloads_arrow(
     mock_client,
     mock_clients,
     make_channel,
@@ -367,7 +368,8 @@ def test_completed_compute_export_downloads_csv(
     ]
     response = MagicMock()
     response.__enter__.return_value.status_code = 200
-    response.__enter__.return_value.raw = io.BytesIO(gzip.compress(b"timestamp,0\n0,12.5\n"))
+    response.__enter__.return_value.raw = pl.DataFrame({"timestamp": [0], "0": [12.5]}).write_ipc(None)
+    response.__enter__.return_value.raw.seek(0)
     monkeypatch.setattr("requests.get", MagicMock(return_value=response))
     frames = list(
         PolarsExportHandler(mock_client).export(
@@ -1104,7 +1106,7 @@ def test_first_window_does_not_plan_the_remaining_export(
     assert planned == [Bounds(0, 10**9 - 1)]
 
 
-def test_tag_expanded_compute_csv_preserves_string_values(
+def test_tag_expanded_compute_arrow_preserves_string_values(
     mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch
 ):
     """Tag-expanded compute columns keep the channel's type, including leading zeros and large integers."""
@@ -1114,8 +1116,9 @@ def test_tag_expanded_compute_csv_preserves_string_values(
     @contextmanager
     def download(_, request, _stop):
         grouped, plain = [col.name for col in request.compute.definition.time_domain.columns]
-        csv = f"timestamp,{grouped}_region_eu,{plain}\n123,00042,9007199254740993\n"
-        yield io.BytesIO(gzip.compress(csv.encode()))
+        yield pl.DataFrame(
+            {"timestamp": [123], f"{grouped}_region_eu": ["00042"], plain: [9007199254740993]}
+        ).write_ipc(None)
 
     monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
     channels = [make_channel("timestamp", ChannelDataType.STRING), make_channel("count", ChannelDataType.INT)]
@@ -1158,7 +1161,7 @@ def test_repeated_channel_is_exported_once(
     @contextmanager
     def download(_, request, _stop):
         requests.append(request)
-        yield io.BytesIO(gzip.compress(b"timestamp,0\n0,1.5\n"))
+        yield pl.DataFrame({"timestamp": [0], "0": [1.5]}).write_ipc(None)
 
     monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
     channel = make_channel("signal")
@@ -1390,10 +1393,10 @@ def test_joined_column_names_are_literal(make_channel, name):
     """SQL and compute frames preserve channel names that Polars treats as selectors."""
     channel = make_channel(name, ChannelDataType.INT)
     points = pl.DataFrame({"ts": [1], "channel": [name], "value": [42]}, schema_overrides={"ts": pl.Datetime("ns")})
-    csv = io.BytesIO(gzip.compress(b"timestamp,0\n1,42\n"))
+    arrow = pl.DataFrame({"timestamp": [1], "0": [42]}).write_ipc(None)
     expected = pl.DataFrame({"timestamp": [1], name: [42]})
     (raw,) = read_raw_frames(points, [channel], "timestamp", joined=True, mixed_numeric=False)
-    (compute,) = read_compute_frames(csv, {"0": channel}, "timestamp", joined=True)
+    (compute,) = read_compute_frames(arrow, {"0": channel}, "timestamp", joined=True)
     assert raw.equals(expected)
     assert compute.equals(expected)
 

@@ -1,17 +1,15 @@
 from __future__ import annotations
 
-import concurrent.futures
 import logging
 from datetime import datetime, timedelta
 from threading import Thread
-from typing import Any, BinaryIO, Iterator, Mapping, Sequence, cast
+from typing import Any, BinaryIO, Mapping, Sequence, cast
 
 import polars as pl
-from nominal_api import api, scout_compute_api, scout_dataexport_api
 
 import pandas as pd
 from nominal import ts
-from nominal._utils import batched, reader_writer
+from nominal._utils import reader_writer
 from nominal.core._clientsbunch import ClientsBunch
 from nominal.core._utils.api_types import NominalProperties
 from nominal.core.channel import Channel
@@ -21,8 +19,8 @@ from nominal.core.dataset_file import DatasetFile
 from nominal.core.filetype import FileTypes
 from nominal.protos.types.time import time_pb2
 from nominal.thirdparty.polars._frames import NANOSECONDS_PER_UNIT, POLARS_TYPES
-from nominal.thirdparty.polars.polars_export_handler import PolarsExportHandler, _get_exported_timestamp_channel
-from nominal.ts import _AnyExportableTimestampType, _to_export_timestamp_format
+from nominal.thirdparty.polars.polars_export_handler import PolarsExportHandler
+from nominal.ts import _AnyExportableTimestampType
 
 logger = logging.getLogger(__name__)
 
@@ -157,27 +155,27 @@ def channel_to_series(
     The ``timestamp`` index uses UTC even when the series is empty. Pass ``relative_to`` to
     get numeric offsets from that time in the units specified by ``relative_resolution``.
 
+    The selected workspace must support SQL and export jobs. Log channels return the
+    message text. Use ``tags`` to select one series. The client accepts ``enable_gzip``
+    for compatibility and ignores it.
+
     Example:
         ```python
         s = channel_to_series(channel)
         print(s.name, "mean:", s.mean())
         ```
     """
-    start_time = ts._MIN_TIMESTAMP.to_api() if start is None else ts._SecondsNanos.from_flexible(start).to_api()
-    end_time = ts._MAX_TIMESTAMP.to_api() if end is None else ts._SecondsNanos.from_flexible(end).to_api()
-    body = channel._get_series_values_csv(
-        start_time,
-        end_time,
-        relative_to=relative_to,
-        relative_resolution=relative_resolution,
-        enable_gzip=enable_gzip,
-        tags=tags,
+    frame = _read_channels(
+        NominalClient(cast(ClientsBunch, channel._clients)),
+        [channel],
+        start,
+        end,
+        tags,
+        ts._to_export_timestamp_type(relative_to, relative_resolution),
     )
-    df = pd.read_csv(body, index_col="timestamp", compression="gzip" if enable_gzip else "infer")
-    if relative_to is None:
-        # Exported ISO timestamps vary in fractional-second precision, so a single inferred format can't parse them.
-        df.index = pd.to_datetime(df.index, format="ISO8601", utc=True)
-    return df[channel.name]
+    if list(frame.columns) != [channel.name]:
+        raise ValueError("Channel matched multiple series. Use tags to select one tag set.")
+    return frame[channel.name]
 
 
 def channel_to_dataframe_decimated(
@@ -263,25 +261,22 @@ def _export_index(clock: pd.DatetimeIndex, timestamp_type: _AnyExportableTimesta
     return pd.Index(scaled, name="timestamp")
 
 
-def _empty_dataframe(names: list[str], timestamp_type: _AnyExportableTimestampType) -> pd.DataFrame:
+def _empty_dataframe(names: list[str]) -> pd.DataFrame:
     """Keep the requested time axis and channel names even when there are no rows."""
     clock = pd.DatetimeIndex([], dtype="datetime64[ns, UTC]", name="timestamp")
-    return pd.DataFrame(columns=names, index=_export_index(clock, timestamp_type))
+    return pd.DataFrame(columns=names, index=clock)
 
 
-def _joined_dataframe(
-    frame: pl.DataFrame, names: list[str], timestamp_type: _AnyExportableTimestampType
-) -> pd.DataFrame:
+def _joined_dataframe(frame: pl.DataFrame, names: list[str], *, nullable_integers: bool) -> pd.DataFrame:
     """Convert one joined export without requiring PyArrow or rounding nullable integers."""
     time_column, *columns = frame.columns
     # Convert the physical clock first. Polars 1.0 can crash on timezone-aware to_numpy().
     clock = pd.to_datetime(frame[time_column].cast(pl.Int64).to_numpy(), unit="ns", utc=True).rename("timestamp")
-    index = _export_index(clock, timestamp_type)
 
     data: dict[str, object] = {}
     for name in columns:
         values = frame[name]
-        if values.dtype == pl.Int64 and values.null_count():
+        if values.dtype == pl.Int64 and (nullable_integers or values.null_count()):
             # NumPy represents an integer column with gaps as floats, losing precision above 2**53.
             # Use expressions because Polars 1.34's Series.fill_null and is_null return None on Python 3.15.
             column = pl.lit(values)
@@ -292,19 +287,62 @@ def _joined_dataframe(
         else:
             data[name] = values.to_numpy()
     # The planner skips channels without data and compute can expand a name into several tagged columns.
-    return pd.DataFrame(data, index=index, columns=list(dict.fromkeys([*names, *data])))
+    return pd.DataFrame(data, index=clock, columns=list(dict.fromkeys([*names, *data])))
 
 
-def _csv_batches(channels: Sequence[Channel], size: int) -> Iterator[tuple[Channel, ...]]:
-    """Keep identically named channels in separate requests without reordering them."""
-    for group in batched(channels, size):
-        batch: dict[str, Channel] = {}
-        for channel in group:
-            if channel.name in batch:
-                yield tuple(batch.values())
-                batch.clear()
-            batch[channel.name] = channel
-        yield tuple(batch.values())
+def _read_channels(
+    client: NominalClient,
+    channels: Sequence[Channel],
+    start: str | datetime | ts.IntegralNanosecondsUTC | None,
+    end: str | datetime | ts.IntegralNanosecondsUTC | None,
+    tags: Mapping[str, str] | None,
+    timestamp_type: _AnyExportableTimestampType,
+    *,
+    num_workers: int = 1,
+    channel_batch_size: int = 20,
+) -> pd.DataFrame:
+    """Align on UTC nanoseconds before converting the index to the requested units."""
+    first = ts._MIN_TIMESTAMP if start is None else ts._SecondsNanos.from_flexible(start)
+    last = ts._MAX_TIMESTAMP if end is None else ts._SecondsNanos.from_flexible(end)
+    handler = PolarsExportHandler(client, num_workers=num_workers, channels_per_request=channel_batch_size)
+
+    # Polars requires unique names. Pandas can concatenate those groups in selection order.
+    groups: list[dict[str, Channel]] = [{}]
+    for channel in channels:
+        if channel.data_type not in POLARS_TYPES:
+            raise ValueError(f"Unsupported channel data type: {channel.data_type}")
+        if channel.name in groups[-1]:
+            groups.append({})
+        groups[-1][channel.name] = channel
+
+    frames = []
+    for group in groups:
+        names = list(group)
+        # One window avoids sampling open-ended ranges. A single channel needs no pivot
+        # and can keep multiple samples at the same timestamp.
+        result = list(
+            handler.export(
+                list(group.values()),
+                start=first.to_nanoseconds(),
+                end=last.to_nanoseconds(),
+                tags=tags,
+                timestamp_type="iso_8601",
+                batch_duration=timedelta.max,
+                join_batches=len(channels) > 1,
+            )
+        )
+        if not result:
+            frames.append(_empty_dataframe(names))
+            continue
+        (frame,) = result
+        batch = _joined_dataframe(frame, names, nullable_integers=len(groups) > 1)
+        if len(groups) > 1 and list(batch.columns) != names:
+            raise ValueError("Cannot match expanded columns to repeated channel names. Select a single tag set.")
+        frames.append(batch)
+
+    output = frames[0] if len(frames) == 1 else pd.concat(frames, axis=1, sort=True)
+    output.index = _export_index(pd.DatetimeIndex(output.index), timestamp_type)
+    return output
 
 
 def datasource_to_dataframe(
@@ -324,17 +362,15 @@ def datasource_to_dataframe(
 ) -> pd.DataFrame:
     """Read selected channels into one pandas DataFrame indexed by timestamp.
 
-    Two or more uniquely named numeric or string channels use the Polars exporter in the
-    selected workspace. It reads small stored numeric batches directly through SQL.
-    Larger reads, strings and compute operations use export jobs that require object storage.
-    Integer columns with gaps use pandas' nullable ``Int64`` dtype. If the SQL result exceeds
-    the service size limit, the exporter retries the batch as a Parquet job. Other failures
-    raise instead of returning a partial DataFrame.
+    The client uses the Polars exporter in the selected workspace. Small stored numeric
+    batches use direct SQL. Larger reads, strings, log messages and compute operations use
+    export jobs that require object storage. Integer columns with gaps use pandas' nullable
+    ``Int64`` dtype. A SQL result-size rejection retries the batch as a Parquet job.
+    Other failures raise instead of returning a partial DataFrame.
 
-    Single-channel requests and selections that include logs or repeated names use CSV.
-    Channels with the same name use separate batches in request order. If a batch fails
-    or returns unexpected columns, the call raises to preserve that order. Other CSV
-    requests log and omit failed batches, so the result can be partial or empty.
+    When multiple tag sets match, compute can combine samples at the same timestamp.
+    Pass ``tags`` to read a specific series. Channels with the same name return separate
+    columns in request order.
 
     Args:
         datasource: The datasource to download data from
@@ -348,7 +384,7 @@ def datasource_to_dataframe(
         tags: Exact tag values to match.
         start: First timestamp to include. Integers are nanoseconds since the Unix epoch.
         end: Last timestamp to include. Pass ``0`` for the Unix epoch or ``None`` for the maximum timestamp.
-        enable_gzip: Compress direct CSV exports with gzip.
+        enable_gzip: Accepted for compatibility. The client ignores this option.
         num_workers: Maximum number of concurrent export requests.
         channel_batch_size: Maximum number of channels per request.
         relative_to: Return numeric offsets from this timestamp instead of UTC timestamps.
@@ -361,12 +397,12 @@ def datasource_to_dataframe(
         Empty results retain the requested index type and channel names.
 
     Raises:
-        ValueError: If a joined export cannot represent the selected samples without loss,
+        ValueError: If a channel has an unsupported type or a joined export cannot represent the samples without loss,
             including when a tag-expanded name matches another requested channel or a
-            repeated-name selection cannot be matched to its CSV columns.
+            repeated-name selection matches multiple tag sets.
         NominalError: If a SQL query fails or the client cannot create a job or read its status.
         TimeoutError: If a job is still pending after an hour. It can continue on the server.
-        RuntimeError: If a job fails, its result cannot be downloaded, or CSV batches cannot be joined.
+        RuntimeError: If a job fails or its result cannot be downloaded.
 
     Example:
         ```python
@@ -376,9 +412,6 @@ def datasource_to_dataframe(
         print(df.head())  # Show first few rows of data
         ```
     """
-    start_time = ts._MIN_TIMESTAMP if start is None else ts._SecondsNanos.from_flexible(start)
-    end_time = ts._MAX_TIMESTAMP if end is None else ts._SecondsNanos.from_flexible(end)
-
     # Get all channels from the datasource
     if channels is None:
         channels = list(
@@ -393,132 +426,14 @@ def datasource_to_dataframe(
             "are provided to 'datasource_to_dataframe'."
         )
 
-    names = [channel.name for channel in channels]
-    timestamp_type = ts._to_export_timestamp_type(relative_to, relative_resolution)
-    if not channels:
-        logger.warning("Requested data for no columns: returning empty dataframe")
-        return _empty_dataframe(names, timestamp_type)
-
-    repeated_names = len(set(names)) != len(names)
-    if not repeated_names and len(channels) > 1 and all(ch.data_type in POLARS_TYPES for ch in channels):
-        # Dataset exposes only its resource protocol, but carries the originating client's full bundle.
-        client = NominalClient(cast(ClientsBunch, datasource._clients))
-        handler = PolarsExportHandler(client, num_workers=num_workers, channels_per_request=channel_batch_size)
-        # Pandas returns one joined frame. Avoid rate sampling and empty windows over open-ended ranges.
-        frames = list(
-            handler.export(
-                channels,
-                start=start_time.to_nanoseconds(),
-                end=end_time.to_nanoseconds(),
-                tags=tags,
-                timestamp_type="iso_8601",
-                batch_duration=timedelta.max,
-            )
-        )
-        if not frames:
-            return _empty_dataframe(names, timestamp_type)
-        (frame,) = frames
-        return _joined_dataframe(frame, names, timestamp_type)
-
-    def _export_channel_batch(channel_batch: tuple[Channel, ...]) -> pd.DataFrame:
-        export_request = _construct_export_request(
-            channel_batch,
-            start_time.to_api(),
-            end_time.to_api(),
-            tags=tags,
-            enable_gzip=enable_gzip,
-            timestamp_type=timestamp_type,
-        )
-        export_response = cast(
-            BinaryIO,
-            datasource._clients.dataexport.export_channel_data(datasource._clients.auth_header, export_request),
-        )
-        channel_names = [ch.name for ch in channel_batch]
-        batch_df = pd.read_csv(export_response, compression="gzip" if enable_gzip else "infer")
-        if batch_df.empty:
-            logger.warning(
-                "No data found for export for channels %s from datasource %s",
-                channel_names,
-                datasource.rid,
-            )
-            return _empty_dataframe(channel_names, timestamp_type)
-
-        time_col = _get_exported_timestamp_channel(channel_names)
-        if relative_to is None:
-            batch_df[time_col] = pd.to_datetime(batch_df[time_col], format="ISO8601", utc=True)
-        batch_df = batch_df.set_index(time_col).rename_axis("timestamp")
-        if repeated_names:
-            if set(batch_df.columns) != set(channel_names):
-                raise ValueError("Cannot match CSV columns to repeated channel names. Select a single tag set.")
-            return batch_df[channel_names]
-        return batch_df
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=num_workers) as pool:
-        df_futures = {
-            pool.submit(_export_channel_batch, channel_batch): channel_batch
-            for channel_batch in _csv_batches(channels, channel_batch_size)
-        }
-
-        all_dataframes = []
-        for df_future, channel_batch in df_futures.items():
-            ex = df_future.exception()
-            if ex is not None:
-                if repeated_names:
-                    # Dropping a column could silently identify the next one as the wrong dataset.
-                    raise ex
-                logger.error(
-                    "Failed exporting data for channels %s from datasource %s",
-                    [ch.name for ch in channel_batch],
-                    datasource.rid,
-                    exc_info=ex,
-                )
-                continue
-            else:
-                all_dataframes.append(df_future.result())
-
-    if not all_dataframes:
-        logger.warning("No data found for export from datasource %s", datasource.rid)
-        return _empty_dataframe(names, timestamp_type)
-
-    try:
-        return pd.concat(all_dataframes, axis=1, join="outer", sort=True)
-    except Exception as ex:
-        raise RuntimeError(
-            "Failed to join dataframe chunks-- ensure you have properly specified the tags for your datascope"
-        ) from ex
-
-
-def _construct_export_request(
-    channels: Sequence[Channel],
-    start: api.Timestamp,
-    end: api.Timestamp,
-    tags: Mapping[str, str] | None,
-    enable_gzip: bool,
-    timestamp_type: _AnyExportableTimestampType = "iso_8601",
-) -> scout_dataexport_api.ExportDataRequest:
-    export_channels = [channel._to_time_domain_channel(tags=tags) for channel in channels]
-    request = scout_dataexport_api.ExportDataRequest(
-        channels=scout_dataexport_api.ExportChannels(
-            time_domain=scout_dataexport_api.ExportTimeDomainChannels(
-                channels=export_channels,
-                merge_timestamp_strategy=scout_dataexport_api.MergeTimestampStrategy(
-                    # only one series will be returned, so no need to merge
-                    none=scout_dataexport_api.NoneStrategy(),
-                ),
-                output_timestamp_format=_to_export_timestamp_format(timestamp_type),
-            )
-        ),
-        start_time=start,
-        end_time=end,
-        context=scout_compute_api.Context(
-            dataset_references={},
-            variables={},
-            function_variables={},
-        ),
-        format=scout_dataexport_api.ExportFormat(csv=scout_dataexport_api.Csv()),
-        resolution=scout_dataexport_api.ResolutionOption(
-            undecimated=scout_dataexport_api.UndecimatedResolution(),
-        ),
-        compression=scout_dataexport_api.CompressionFormat.GZIP if enable_gzip else None,
+    # The dataset carries the originating client's complete bundle behind its resource protocol.
+    return _read_channels(
+        NominalClient(cast(ClientsBunch, datasource._clients)),
+        channels,
+        start,
+        end,
+        tags,
+        ts._to_export_timestamp_type(relative_to, relative_resolution),
+        num_workers=num_workers,
+        channel_batch_size=channel_batch_size,
     )
-    return request
