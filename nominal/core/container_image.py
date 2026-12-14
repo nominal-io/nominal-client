@@ -15,6 +15,7 @@ from dataclasses import KW_ONLY, dataclass, field
 from datetime import timedelta
 from decimal import Decimal
 from enum import Enum
+from functools import partial
 from typing import Iterable, Mapping, Protocol, Self, Sequence, assert_never, cast
 
 from nominal import ts
@@ -183,44 +184,41 @@ class ExtractorParameterKind(Enum):
     ENUM = "enum"
 
     @classmethod
-    def _from_constraints(
+    def _validate_constraints(
         cls,
         kind: ExtractorParameterKind | None,
         *,
         minimum: int | float | None,
         maximum: int | float | None,
-        values: tuple[str, ...],
-    ) -> Self | None:
-        """Resolve the registered kind and validate its bounds and choices."""
+        values: Sequence[str],
+    ) -> tuple[ExtractorParameterKind | None, tuple[str, ...]]:
+        """Return the normalized kind and the exact choices checked for registration."""
+        if not isinstance(values, Sequence) or isinstance(values, str):
+            raise TypeError("Enum choices must be a sequence of strings")
+        choices = tuple(values)
         if kind is not None:
             kind = cls(kind)
         if kind is cls.ENUM:
-            _validate_parameter_choices(values)
-            if len(values) > 64:
+            _validate_parameter_choices(choices)
+            if len(choices) > 64:
                 raise _UnsupportedParameterConstraint("Enum parameters accept at most 64 choices")
-            if any(len(choice) > 255 for choice in values):
+            if any(len(choice) > 255 for choice in choices):
                 raise _UnsupportedParameterConstraint("Enum choices must be at most 255 characters")
-        elif values:
+        elif choices:
             raise ValueError("Only enum extractor parameters accept values")
 
-        if kind is cls.INTEGER:
-            _validate_integer_bound(minimum)
-            _validate_integer_bound(maximum)
-        elif kind is cls.DOUBLE:
-            _validate_double_bound(minimum)
-            _validate_double_bound(maximum)
-        elif minimum is not None or maximum is not None:
-            raise ValueError("Only numeric extractor parameters accept bounds")
+        for bound in (minimum, maximum):
+            if bound is None:
+                continue
+            if kind is cls.INTEGER:
+                _validate_integer_bound(bound)
+            elif kind is cls.DOUBLE:
+                _validate_double_bound(bound)
+            else:
+                raise ValueError("Only numeric extractor parameters accept bounds")
         if minimum is not None and maximum is not None and minimum > maximum:
             raise ValueError("Parameter minimum must not exceed maximum")
-        return kind
-
-
-def _snapshot_parameter_values(values: Sequence[str]) -> tuple[str, ...]:
-    """Reject strings and mappings before copying the sequence for validation and registration."""
-    if not isinstance(values, Sequence) or isinstance(values, str):
-        raise TypeError("Enum choices must be a sequence of strings")
-    return tuple(values)
+        return kind, choices
 
 
 def _validate_parameter_choices(values: tuple[str, ...]) -> None:
@@ -235,20 +233,16 @@ class _UnsupportedParameterConstraint(ValueError):
     """A valid Python converter constraint that the registry cannot represent."""
 
 
-def _validate_integer_bound(bound: int | float | None) -> None:
+def _validate_integer_bound(bound: int | float) -> None:
     """Check the registry safe-integer range."""
-    if bound is None:
-        return
     if not isinstance(bound, int) or isinstance(bound, bool):
         raise ValueError("Integer parameter bounds must be integers")
     if abs(bound) > 2**53 - 1:
         raise _UnsupportedParameterConstraint("Registry integer bounds must be between -(2**53 - 1) and 2**53 - 1")
 
 
-def _validate_double_bound(bound: int | float | None) -> None:
+def _validate_double_bound(bound: int | float) -> None:
     """Reject a bound that would change when encoded as a double."""
-    if bound is None:
-        return
     if not isinstance(bound, (int, float)) or isinstance(bound, bool):
         raise ValueError("Double parameter bounds must be numbers")
     try:
@@ -260,9 +254,10 @@ def _validate_double_bound(bound: int | float | None) -> None:
 
 
 def _parse_boolean_argument(value: str) -> bool | None:
-    if value.lower() in ("true", "1", "yes", "on"):
+    value = value.lower()
+    if value in ("true", "1", "yes", "on"):
         return True
-    if value.lower() in ("false", "0", "no", "off"):
+    if value in ("false", "0", "no", "off"):
         return False
     return None
 
@@ -349,8 +344,9 @@ class FileExtractionParameter:
             ValueError: Constraints conflict with the type or exceed registry limits.
             TypeError: Enum choices are not a sequence of strings.
         """
-        choices = _snapshot_parameter_values(values)
-        kind = ExtractorParameterKind._from_constraints(type, minimum=minimum, maximum=maximum, values=choices)
+        kind, choices = ExtractorParameterKind._validate_constraints(
+            type, minimum=minimum, maximum=maximum, values=values
+        )
         return cls(
             name,
             environment_variable,
@@ -363,9 +359,8 @@ class FileExtractionParameter:
         )
 
     def _type_proto(self) -> registry_pb2.ParameterType | None:
-        choices = _snapshot_parameter_values(self.values)
-        kind = ExtractorParameterKind._from_constraints(
-            self.type, minimum=self.minimum, maximum=self.maximum, values=choices
+        kind, choices = ExtractorParameterKind._validate_constraints(
+            self.type, minimum=self.minimum, maximum=self.maximum, values=self.values
         )
         match kind:
             case None:
@@ -403,30 +398,27 @@ class FileExtractionParameter:
     def _from_proto(cls, msg: registry_pb2.FileExtractionParameter) -> Self:
         variant = msg.type.WhichOneof("kind")
         kind = ExtractorParameterKind(variant) if variant is not None else None
-        minimum: int | float | None = None
-        maximum: int | float | None = None
-        values: tuple[str, ...] = ()
-        match kind:
-            case ExtractorParameterKind.INTEGER | ExtractorParameterKind.DOUBLE:
-                bounds = msg.type.integer if kind is ExtractorParameterKind.INTEGER else msg.type.double
-                minimum = bounds.minimum if bounds.HasField("minimum") else None
-                maximum = bounds.maximum if bounds.HasField("maximum") else None
-            case ExtractorParameterKind.ENUM:
-                values = tuple(msg.type.enum.values)
-            case None | ExtractorParameterKind.STRING | ExtractorParameterKind.BOOLEAN:
-                pass
-            case _:
-                assert_never(kind)
-        return cls(
+        parameter = partial(
+            cls,
             name=msg.name,
             environment_variable=msg.environment_variable,
             description=msg.description if msg.HasField("description") else None,
             required=msg.required,
             type=kind,
-            minimum=minimum,
-            maximum=maximum,
-            values=values,
         )
+        match kind:
+            case ExtractorParameterKind.INTEGER | ExtractorParameterKind.DOUBLE:
+                bounds = msg.type.integer if kind is ExtractorParameterKind.INTEGER else msg.type.double
+                return parameter(
+                    minimum=bounds.minimum if bounds.HasField("minimum") else None,
+                    maximum=bounds.maximum if bounds.HasField("maximum") else None,
+                )
+            case ExtractorParameterKind.ENUM:
+                return parameter(values=tuple(msg.type.enum.values))
+            case None | ExtractorParameterKind.STRING | ExtractorParameterKind.BOOLEAN:
+                return parameter()
+            case _:
+                assert_never(kind)
 
     def _validate_argument(self, value: str) -> None:
         if not value and not self.required:

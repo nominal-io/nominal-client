@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from functools import partial
 from typing import Callable, ParamSpec, Self
 
 from nominal.core.container_image import (
@@ -96,43 +97,30 @@ class _Parameter:
         if default is not _MISSING and default is not None:
             _validate_default(converter, default)
 
-        kind: ExtractorParameterKind | None
-        minimum: int | float | None = None
-        maximum: int | float | None = None
-        choices: tuple[str, ...] = ()
-
+        create = partial(
+            FileExtractionParameter.create, name, variable, description=description, required=default is _MISSING
+        )
         # A subclass may override conversion, so only publish exact built-in contracts.
-        match converter:
-            case Choice() if type(converter) is Choice:
-                kind, choices = ExtractorParameterKind.ENUM, converter.choices
-            case IntRange() if type(converter) is IntRange:
-                kind, minimum, maximum = ExtractorParameterKind.INTEGER, converter.min, converter.max
-            case FloatRange() if type(converter) is FloatRange:
-                kind, minimum, maximum = ExtractorParameterKind.DOUBLE, converter.min, converter.max
-            case _ if converter is str:
-                kind = ExtractorParameterKind.STRING
-            case _ if converter is bool:
-                kind, converter = ExtractorParameterKind.BOOLEAN, _boolean
-            case _ if callable(converter):
-                kind = None
-            case _:
-                raise TypeError("parameter type must be callable")
-
-        required = default is _MISSING
         try:
-            spec = FileExtractionParameter.create(
-                name,
-                variable,
-                description=description,
-                required=required,
-                type=kind,
-                minimum=minimum,
-                maximum=maximum,
-                values=choices,
-            )
+            match converter:
+                case _ if type(converter) is Choice:
+                    spec = create(type=ExtractorParameterKind.ENUM, values=converter.choices)
+                case _ if type(converter) is IntRange:
+                    spec = create(type=ExtractorParameterKind.INTEGER, minimum=converter.min, maximum=converter.max)
+                case _ if type(converter) is FloatRange:
+                    spec = create(type=ExtractorParameterKind.DOUBLE, minimum=converter.min, maximum=converter.max)
+                case _ if converter is str:
+                    spec = create(type=ExtractorParameterKind.STRING)
+                case _ if converter is bool:
+                    spec = create(type=ExtractorParameterKind.BOOLEAN)
+                    converter = _boolean
+                case _ if callable(converter):
+                    spec = create()
+                case _:
+                    raise TypeError("parameter type must be callable")
         except _UnsupportedParameterConstraint:
             # Keep the runtime converter for declarations the registry cannot express.
-            spec = FileExtractionParameter(name, variable, description, required)
+            spec = create()
         return cls(argument, spec, converter, default, declared_type)
 
     def resolve(self, ctx: ExtractorContext) -> object:

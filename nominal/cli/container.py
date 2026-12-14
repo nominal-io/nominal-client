@@ -3,7 +3,7 @@ from __future__ import annotations
 import collections
 import json
 import pathlib
-from typing import Any, Callable, Mapping, NamedTuple, Protocol, Sequence, TypeVar, cast, get_args
+from typing import Any, Callable, Mapping, NamedTuple, Sequence, TypeVar, cast, get_args
 
 import click
 
@@ -456,14 +456,7 @@ def _non_empty_string_or_none(config: Mapping[str, Any], key: str) -> str | None
     return value
 
 
-class _ContractItem(Protocol):
-    @property
-    def name(self) -> str: ...
-    @property
-    def environment_variable(self) -> str: ...
-
-
-_ContractItemT = TypeVar("_ContractItemT", bound=_ContractItem)
+_ContractItemT = TypeVar("_ContractItemT", FileExtractionInput, FileExtractionParameter)
 
 
 def _parse_contract_items(raw: Any, factory: Callable[..., _ContractItemT], field_name: str) -> list[_ContractItemT]:
