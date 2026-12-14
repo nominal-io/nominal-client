@@ -88,7 +88,8 @@ def parameter(
     Place below the outer extractor decorator, with no default on the callback argument.
     Binding happens before extraction and uses the runner's normal error mappings. Registered
     parameter metadata is authoritative: an unknown parameter fails even if it has a default.
-    Direct registration includes the wire type for built-in converters, range bounds, and choice values.
+    Direct registration includes built-in types and constraints the registry can represent.
+    Other constraints are checked in the extractor.
     Catalog manifests also export representable defaults.
 
     Args:

@@ -1237,6 +1237,8 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
 
         Args:
             extractor: ContainerizedExtractor instance (or rid of one) to use for extracting and ingesting data.
+                When you supply arguments, the client fetches the current active image before uploading,
+                even if you pass an extractor instance.
             sources: Mapping of environment variables to source files to use with the extractor.
 
                 **Note:** These must match the registered inputs of the active container image exactly.
@@ -1276,6 +1278,10 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
 
         if isinstance(extractor, str):
             extractor = _get_containerized_extractor(self._clients, extractor)
+        elif normalized_arguments:
+            extractor = _get_containerized_extractor(
+                self._clients, extractor.rid, workspace_rid=extractor._workspace_rid
+            )
         image = extractor._require_active_image()
         image._validate_arguments(normalized_arguments)
         for image_input in image.inputs:

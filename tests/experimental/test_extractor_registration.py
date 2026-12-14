@@ -158,6 +158,8 @@ def test_registration_preserves_parameter_contract(converter, expected):
 
 
 def test_custom_range_subclass_keeps_its_own_conversion_contract():
+    """A subclass can change conversion, so it owns validation at runtime."""
+
     class CustomRange(ex.IntRange):
         def __call__(self, raw: str) -> int:
             return len(raw)
@@ -165,3 +167,25 @@ def test_custom_range_subclass_keeps_its_own_conversion_contract():
     declaration = ex.parameter("value", type=CustomRange())
     assert declaration.spec.type is None
     assert declaration.converter("four") == 4
+
+
+@pytest.mark.parametrize(
+    "converter",
+    [ex.IntRange(min=10**18), ex.FloatRange(min=2**53 + 1), ex.Choice(map(str, range(65))), ex.Choice(["x" * 256])],
+)
+def test_unrepresentable_constraints_stay_in_the_extractor(converter):
+    """Valid Python converters can still run when the registry cannot express their constraints."""
+    declaration = ex.parameter("value", type=converter)
+    assert not declaration.spec._to_proto().HasField("type")
+    with pytest.raises(ex.BadParameter):
+        declaration.converter("-1")
+
+
+def test_registration_preserves_inclusive_registry_limits():
+    """Registry limits include both integer endpoints and count Unicode code points."""
+    limit = 2**53 - 1
+    bounds = ex.parameter("n", type=ex.IntRange(min=-limit, max=limit)).spec._to_proto().type.integer
+    assert (bounds.minimum, bounds.maximum) == (-limit, limit)
+    choices = ["🛰" * 255, *map(str, range(63))]
+    registered = ex.parameter("mode", type=ex.Choice(choices)).spec._to_proto()
+    assert list(registered.type.enum.values) == choices

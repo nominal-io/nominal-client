@@ -219,3 +219,22 @@ def test_registered_argument_checks_wire_values(spec, valid, invalid):
     spec._validate_argument("")
     with pytest.raises(ValueError, match="ARG"):
         spec._validate_argument(invalid)
+
+
+@pytest.mark.parametrize(
+    "kind,fields,error",
+    [
+        (ExtractorParameterKind.DOUBLE, {"minimum": 2**53 + 1}, "exactly representable"),
+        (ExtractorParameterKind.DOUBLE, {"maximum": -(2**53 + 1)}, "exactly representable"),
+        (ExtractorParameterKind.DOUBLE, {"minimum": 2, "maximum": 1}, "minimum"),
+        (ExtractorParameterKind.INTEGER, {"minimum": 2, "maximum": 1}, "minimum"),
+        (ExtractorParameterKind.INTEGER, {"minimum": -(2**53)}, "integer bounds"),
+        (ExtractorParameterKind.INTEGER, {"maximum": 2**53}, "integer bounds"),
+        (ExtractorParameterKind.ENUM, {"values": [str(n) for n in range(65)]}, "64"),
+        (ExtractorParameterKind.ENUM, {"values": ["🛰" * 256]}, "255"),
+    ],
+)
+def test_invalid_parameter_declaration_fails_immediately(kind: ExtractorParameterKind, fields, error: str) -> None:
+    """Explicit constraints must fit the registry before the caller can start an upload."""
+    with pytest.raises(ValueError, match=error):
+        FileExtractionParameter("Gain", "GAIN", type=kind, **fields)

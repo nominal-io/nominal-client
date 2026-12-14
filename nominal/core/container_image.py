@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from decimal import Decimal
 from enum import Enum
-from typing import Iterable, Mapping, Protocol, Self, Sequence, assert_never
+from typing import Iterable, Mapping, Protocol, Self, Sequence, assert_never, cast
 
 from nominal import ts
 from nominal.core._clientsbunch import HasScoutParams
@@ -195,16 +195,32 @@ def _parameter_choices(choices: Iterable[str]) -> tuple[str, ...]:
     return values
 
 
+class _UnsupportedParameterConstraint(ValueError):
+    """A valid Python converter constraint that the registry cannot represent."""
+
+
+def _validate_integer_bound(bound: int | float | None) -> None:
+    """Check the registry safe-integer range."""
+    if bound is None:
+        return
+    if not isinstance(bound, int) or isinstance(bound, bool):
+        raise ValueError("Integer parameter bounds must be integers")
+    if abs(bound) > 2**53 - 1:
+        raise _UnsupportedParameterConstraint("Registry integer bounds must be between -(2**53 - 1) and 2**53 - 1")
+
+
 def _double_bound(bound: int | float | None) -> float | None:
     """Encode an inclusive bound without changing which values pass preflight."""
     if bound is None:
         return None
+    if not isinstance(bound, (int, float)) or isinstance(bound, bool):
+        raise ValueError("Double parameter bounds must be numbers")
     try:
         value = float(bound)
     except OverflowError:
-        raise ValueError("Double parameter bounds must be exactly representable as finite doubles") from None
-    if isinstance(bound, bool) or not math.isfinite(value) or value != bound:
-        raise ValueError("Double parameter bounds must be exactly representable as finite doubles")
+        value = math.inf
+    if not math.isfinite(value) or value != bound:
+        raise _UnsupportedParameterConstraint("Double parameter bounds must be exactly representable as finite doubles")
     return value
 
 
@@ -234,7 +250,15 @@ def _parse_numeric_argument(kind: ExtractorParameterKind, name: str, value: str)
 
 @dataclass(frozen=True)
 class FileExtractionParameter:
-    """A scalar parameter passed to the extractor via an environment variable."""
+    """A scalar parameter passed to the extractor via an environment variable.
+
+    Integer bounds range from ``-(2**53 - 1)`` to ``2**53 - 1``. Double bounds must be
+    exactly representable as finite doubles. Enum parameters accept 1 to 64 distinct
+    strings of up to 255 Unicode code points each.
+
+    Raises:
+        ValueError: The declared constraints conflict with the type or exceed registry limits.
+    """
 
     name: str
     """Human-readable name of the parameter."""
@@ -255,19 +279,33 @@ class FileExtractionParameter:
     """Allowed case-sensitive strings for an enum parameter."""
 
     def __post_init__(self) -> None:
-        """Normalize registry type names and snapshot the declared enum choices."""
+        """Validate the registered type and snapshot enum choices."""
         if self.type is not None:
             object.__setattr__(self, "type", ExtractorParameterKind(self.type))
         if self.type is ExtractorParameterKind.ENUM:
-            object.__setattr__(self, "values", _parameter_choices(self.values))
+            if not isinstance(self.values, Sequence):
+                raise TypeError("Enum choices must be a sequence of strings")
+            choices = _parameter_choices(self.values)
+            if len(choices) > 64:
+                raise _UnsupportedParameterConstraint("Enum parameters accept at most 64 choices")
+            if any(len(choice) > 255 for choice in choices):
+                raise _UnsupportedParameterConstraint("Enum choices must be at most 255 characters")
+            object.__setattr__(self, "values", choices)
+        elif self.values:
+            raise ValueError("Only enum extractor parameters accept values")
+
+        if self.type is ExtractorParameterKind.INTEGER:
+            _validate_integer_bound(self.minimum)
+            _validate_integer_bound(self.maximum)
+        elif self.type is ExtractorParameterKind.DOUBLE:
+            object.__setattr__(self, "minimum", _double_bound(self.minimum))
+            object.__setattr__(self, "maximum", _double_bound(self.maximum))
+        elif self.minimum is not None or self.maximum is not None:
+            raise ValueError("Only numeric extractor parameters accept bounds")
+        if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
+            raise ValueError("Parameter minimum must not exceed maximum")
 
     def _type_proto(self) -> registry_pb2.ParameterType | None:
-        if self.type is not ExtractorParameterKind.ENUM and self.values:
-            raise ValueError("Only enum extractor parameters accept values")
-        if self.type not in (ExtractorParameterKind.INTEGER, ExtractorParameterKind.DOUBLE) and (
-            self.minimum is not None or self.maximum is not None
-        ):
-            raise ValueError("Only numeric extractor parameters accept bounds")
         match self.type:
             case None:
                 return None
@@ -276,18 +314,15 @@ class FileExtractionParameter:
             case ExtractorParameterKind.BOOLEAN:
                 return registry_pb2.ParameterType(boolean=registry_pb2.BooleanParameterType())
             case ExtractorParameterKind.INTEGER:
-                if self.minimum is not None and (not isinstance(self.minimum, int) or isinstance(self.minimum, bool)):
-                    raise ValueError("Integer parameter minimum must be an integer")
-                if self.maximum is not None and (not isinstance(self.maximum, int) or isinstance(self.maximum, bool)):
-                    raise ValueError("Integer parameter maximum must be an integer")
+                # __post_init__ validates both bounds against the declared kind.
                 return registry_pb2.ParameterType(
-                    integer=registry_pb2.IntegerParameterType(minimum=self.minimum, maximum=self.maximum)
+                    integer=registry_pb2.IntegerParameterType(
+                        minimum=cast(int | None, self.minimum), maximum=cast(int | None, self.maximum)
+                    )
                 )
             case ExtractorParameterKind.DOUBLE:
                 return registry_pb2.ParameterType(
-                    double=registry_pb2.DoubleParameterType(
-                        minimum=_double_bound(self.minimum), maximum=_double_bound(self.maximum)
-                    )
+                    double=registry_pb2.DoubleParameterType(minimum=self.minimum, maximum=self.maximum)
                 )
             case ExtractorParameterKind.ENUM:
                 return registry_pb2.ParameterType(enum=registry_pb2.EnumParameterType(values=self.values))

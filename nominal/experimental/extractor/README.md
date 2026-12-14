@@ -773,8 +773,10 @@ extractors also require an explicit output format for generation. The helper rai
 when these registration settings are incomplete.
 
 Direct registration preserves the types of `str`, `bool`, `int`, and `float` parameters,
-including types inferred from defaults. `IntRange` and `FloatRange` publish their inclusive bounds.
-`Choice` publishes its case-sensitive values. Custom converters, including subclasses of the built-in constraints, keep their validation in the extractor. Python defaults are applied in the container.
+including types inferred from defaults. `IntRange` and `FloatRange` publish inclusive bounds.
+`Choice` publishes its case-sensitive values. If a bound or choice list exceeds the registry's limits,
+the decorator registers that parameter as untyped and enforces the full constraint in the container.
+Custom converters and subclasses also handle validation in the container. Python defaults apply there.
 Error mappings supply both runtime reporting and registered exit-code fallbacks.
 The helper does not build or upload an image, choose its tag, create an extractor, or
 activate it. Keep those deployment decisions in registration code, as above.

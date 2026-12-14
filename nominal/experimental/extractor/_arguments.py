@@ -6,7 +6,12 @@ import logging
 from dataclasses import dataclass
 from typing import Callable, ParamSpec, Self
 
-from nominal.core.container_image import ExtractorParameterKind, FileExtractionInput, FileExtractionParameter
+from nominal.core.container_image import (
+    ExtractorParameterKind,
+    FileExtractionInput,
+    FileExtractionParameter,
+    _UnsupportedParameterConstraint,
+)
 from nominal.exceptions import ExtractorError
 from nominal.experimental.extractor._definition import _MISSING, _declare, _DeclaredCallback
 from nominal.experimental.extractor.context import ExtractorContext
@@ -41,6 +46,16 @@ class _Input:
         return callback
 
 
+def _validate_default(converter: Callable[[str], object], default: object) -> None:
+    """Check a concrete default without invoking the converter."""
+    if isinstance(converter, (Choice, IntRange, FloatRange)):
+        converter._validate(default)
+    elif converter is str and not isinstance(default, str):
+        raise TypeError("string parameter default must be a string")
+    elif converter is bool and not isinstance(default, bool):
+        raise TypeError("boolean parameter default must be a boolean")
+
+
 @dataclass(frozen=True)
 class _Parameter:
     """Bind one callback argument to a registered scalar setting and its conversion policy.
@@ -67,19 +82,19 @@ class _Parameter:
         default: object,
     ) -> Self:
         """Build the registration spec and runtime converter from one declaration."""
-        has_default = default is not _MISSING and default is not None
         converter = declared_type
         if converter is int:
             converter = IntRange()
         elif converter is float:
             converter = FloatRange()
 
+        if default is not _MISSING and default is not None:
+            _validate_default(converter, default)
+
         kind: ExtractorParameterKind | None
         minimum: int | float | None = None
         maximum: int | float | None = None
         choices: tuple[str, ...] = ()
-        if has_default and isinstance(converter, (Choice, IntRange, FloatRange)):
-            converter._validate(default)
 
         # A subclass may override conversion, so only publish exact built-in contracts.
         match converter:
@@ -90,28 +105,22 @@ class _Parameter:
             case FloatRange() if type(converter) is FloatRange:
                 kind, minimum, maximum = ExtractorParameterKind.DOUBLE, converter.min, converter.max
             case _ if converter is str:
-                if has_default and not isinstance(default, str):
-                    raise TypeError("string parameter default must be a string")
                 kind = ExtractorParameterKind.STRING
             case _ if converter is bool:
-                if has_default and not isinstance(default, bool):
-                    raise TypeError("boolean parameter default must be a boolean")
                 kind, converter = ExtractorParameterKind.BOOLEAN, _boolean
             case _ if callable(converter):
                 kind = None
             case _:
                 raise TypeError("parameter type must be callable")
 
-        spec = FileExtractionParameter(
-            name=name,
-            environment_variable=variable,
-            description=description,
-            required=default is _MISSING,
-            type=kind,
-            minimum=minimum,
-            maximum=maximum,
-            values=choices,
-        )
+        required = default is _MISSING
+        try:
+            spec = FileExtractionParameter(
+                name, variable, description, required, type=kind, minimum=minimum, maximum=maximum, values=choices
+            )
+        except _UnsupportedParameterConstraint:
+            # Keep the runtime converter for declarations the registry cannot express.
+            spec = FileExtractionParameter(name, variable, description, required)
         return cls(argument, spec, converter, default, declared_type)
 
     def resolve(self, ctx: ExtractorContext) -> object:

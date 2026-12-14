@@ -111,7 +111,7 @@ def test_non_registerable_output_format_is_rejected() -> None:
         _parse_config({"output_format": "json_l"})
 
 
-@pytest.mark.parametrize("values", ["FAST", [], ["fast", "fast"], ["fast", 1]])
+@pytest.mark.parametrize("values", ["FAST", {"first": "FAST", "second": "SLOW"}, [], ["fast", "fast"], ["fast", 1]])
 def test_config_rejects_malformed_enum_choices(values: Any) -> None:
     """Malformed JSON must fail before the CLI can upload the image."""
     with pytest.raises(click.BadParameter, match="choices"):
@@ -121,6 +121,7 @@ def test_config_rejects_malformed_enum_choices(values: Any) -> None:
 
 
 def test_config_snapshots_enum_choices() -> None:
+    """The registered choices survive edits to the original config list."""
     values = ["FAST", "SLOW"]
     [parameter] = _parse_config(
         {"parameters": [{"name": "Mode", "environment_variable": "MODE", "type": "enum", "values": values}]}
@@ -128,3 +129,20 @@ def test_config_snapshots_enum_choices() -> None:
     values.clear()
     assert parameter.type is ExtractorParameterKind.ENUM
     assert list(parameter._to_proto().type.enum.values) == ["FAST", "SLOW"]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"type": "string", "minimum": 1},
+        {"type": "boolean", "values": ["fast"]},
+        {"type": "integer", "maximum": 1.5},
+        {"type": "integer", "minimum": True},
+        {"type": "double", "minimum": 2**53 + 1},
+        {"type": "enum", "values": ["x" * 256]},
+    ],
+)
+def test_offline_config_checks_registration_constraints(fields: dict[str, Any]) -> None:
+    """Offline validation reports invalid registration metadata as a CLI parameter error."""
+    with pytest.raises(click.BadParameter, match="parameters"):
+        _parse_config({"parameters": [{"name": "Gain", "environment_variable": "GAIN", **fields}]})
