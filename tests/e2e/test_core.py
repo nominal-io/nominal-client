@@ -22,7 +22,7 @@ from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
 from time import monotonic, sleep
-from typing import Callable, TypeVar
+from typing import Callable
 from uuid import uuid4
 
 import pandas as pd
@@ -225,25 +225,21 @@ def test_get_channel(ingested_dataset: Dataset):
     assert c.description is None
 
 
-_ExportT = TypeVar("_ExportT", pd.Series, pd.DataFrame)
-
-
-def _read_nonempty_export(read: Callable[[], _ExportT]) -> _ExportT:
-    """Ingestion can finish before the export service sees the fixture's rows."""
+@pytest.fixture(scope="module")
+def exportable_dataset(ingested_dataset: Dataset) -> Dataset:
+    """Wait once for the export service to see the ingested CSV before testing pandas conversions."""
     deadline = monotonic() + 90
-    while True:
-        result = read()
-        if len(result.index) > 0:
-            return result
+    while datasource_to_dataframe(ingested_dataset).empty:
         if monotonic() >= deadline:
-            pytest.fail(f"Export still returned zero rows after 90 seconds: {result!r}")
+            pytest.fail(f"Dataset {ingested_dataset.rid} still exported zero rows 90 seconds after ingestion")
         sleep(1)
+    return ingested_dataset
 
 
-def test_get_channel_pandas(ingested_dataset: Dataset, csv_data):
+def test_get_channel_pandas(exportable_dataset: Dataset, csv_data):
     """Converting a channel to a pandas Series produces values identical to the original CSV."""
-    c = ingested_dataset.get_channel("temperature")
-    s = _read_nonempty_export(lambda: channel_to_series(c))
+    c = exportable_dataset.get_channel("temperature")
+    s = channel_to_series(c)
     assert s.name == c.name == "temperature"
     assert s.index.name == "timestamp"
     assert s.dtype == "float64"
@@ -255,21 +251,19 @@ def test_get_channel_pandas(ingested_dataset: Dataset, csv_data):
     assert s.equals(df["temperature"])
 
 
-def test_get_dataset_pandas(ingested_dataset: Dataset, csv_data):
+def test_get_dataset_pandas(exportable_dataset: Dataset, csv_data):
     """Converting a full dataset to a DataFrame matches the original CSV; channel_exact_match filters columns."""
     expected_data = pd.read_csv(BytesIO(csv_data), index_col="timestamp", parse_dates=["timestamp"])
     for col in expected_data.columns:
         expected_data[col] = expected_data[col].astype(float)
 
-    df = _read_nonempty_export(lambda: datasource_to_dataframe(ingested_dataset))
+    df = datasource_to_dataframe(exportable_dataset)
     df_sorted = df.reindex(expected_data.columns, axis=1)
     pd.testing.assert_frame_equal(df_sorted, expected_data)
 
     # channel_exact_match filters to channels whose names contain ALL listed substrings;
     # "relative" AND "minutes" matches only "relative_minutes"
-    df2 = _read_nonempty_export(
-        lambda: datasource_to_dataframe(ingested_dataset, channel_exact_match=["relative", "minutes"])
-    )
+    df2 = datasource_to_dataframe(exportable_dataset, channel_exact_match=["relative", "minutes"])
     pd.testing.assert_frame_equal(df2, expected_data[["relative_minutes"]])
 
 

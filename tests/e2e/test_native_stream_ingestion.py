@@ -29,7 +29,6 @@ def test_journal_stream_with_explicit_suffix_matches_path_ingestion(
     path_dataset = create_legacy_dataset(client, f"journal-path-{uuid4().hex[:8]}")
     archive(path_dataset)
     path_file = path_dataset.add_journal_json(path, timestamp_column="source_ts", timestamp_type=ts.EPOCH_SECONDS)
-    path_file.poll_until_ingestion_completed(interval=POLL_INTERVAL)
 
     stream_dataset = create_legacy_dataset(client, f"journal-stream-{uuid4().hex[:8]}")
     archive(stream_dataset)
@@ -44,6 +43,7 @@ def test_journal_stream_with_explicit_suffix_matches_path_ingestion(
     )
     assert not stream.closed
     stream.close()
+    path_file.poll_until_ingestion_completed(interval=POLL_INTERVAL)
     stream_file.poll_until_ingestion_completed(interval=POLL_INTERVAL)
     assert stream_file.name == "journal.weird"
 
