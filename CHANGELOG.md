@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.190.0](https://github.com/nominal-io/nominal-client/compare/v1.189.0...v1.190.0) (2026-12-14)
+
+
+### Features
+
+* classify RPC failures consistently for retries and skill cleanup ([#1401](https://github.com/nominal-io/nominal-client/issues/1401)) ([1369051](https://github.com/nominal-io/nominal-client/commit/1369051a1d2dc3c14a66f09f052cc3a779c01018))
+* **extractors:** typed parameters // catalog types and typed ingest arguments ([#1273](https://github.com/nominal-io/nominal-client/issues/1273)) ([37339fd](https://github.com/nominal-io/nominal-client/commit/37339fd8ceacc7eda40fa3abb46798fe61d2bd77))
+* migrate ingest job reads, search, and cancellation to gRPC ([#1245](https://github.com/nominal-io/nominal-client/issues/1245)) ([0d2ef83](https://github.com/nominal-io/nominal-client/commit/0d2ef8382bcc37bd458c540a21a81d24f64ef004))
+* stream the files of a generative app version ([#1382](https://github.com/nominal-io/nominal-client/issues/1382)) ([703bdda](https://github.com/nominal-io/nominal-client/commit/703bddafe3384179e8613e90488aae8702b7622d))
+
+
+### Bug Fixes
+
+* omit empty drive parents and request managed downloads by revision RID ([#1402](https://github.com/nominal-io/nominal-client/issues/1402)) ([c4f4279](https://github.com/nominal-io/nominal-client/commit/c4f42794fa722c0050c468c25a35af58d97aed0f))
+* parse mixed-precision ISO timestamps in channel_to_series ([#1371](https://github.com/nominal-io/nominal-client/issues/1371)) ([f054ea7](https://github.com/nominal-io/nominal-client/commit/f054ea7b881b5d8987ac51903af92349e43824cb))
+* prevent automatic retries from creating duplicate runs ([#1403](https://github.com/nominal-io/nominal-client/issues/1403)) ([a3aeeba](https://github.com/nominal-io/nominal-client/commit/a3aeebaa687ffb37e04b7e64d30041f967f80924))
+
+
+### Performance Improvements
+
+* accelerate mixed-rate Polars exports with async SQL and compute jobs ([#1349](https://github.com/nominal-io/nominal-client/issues/1349)) ([ec8acdf](https://github.com/nominal-io/nominal-client/commit/ec8acdff42e6987994d23368b5d34d9d61f1a929))
+
 ## [1.189.0](https://github.com/nominal-io/nominal-client/compare/v1.188.0...v1.189.0) (2026-12-07)
 
 
