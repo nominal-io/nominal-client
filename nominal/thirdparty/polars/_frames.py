@@ -82,7 +82,8 @@ def _wide_frame(df: pl.DataFrame, time_col: str, schema: Mapping[str, type[pl.Da
     present = set(df.columns)
     missing = [pl.lit(None, dtype=dtype).alias(name) for name, dtype in schema.items() if name not in present]
     extra = [col for col in df.columns if col != time_col and col not in schema]
-    return df.with_columns(missing).select(time_col, *schema, *extra).sort(time_col)
+    # Index by literal names. select() interprets "*" and "^...$" as selectors.
+    return df.with_columns(missing)[[time_col, *schema, *extra]].sort(time_col)
 
 
 def read_raw_frames(

@@ -23,7 +23,7 @@ from nominal.protos.compute.v1 import (
 )
 from nominal.protos.exportjobs.v1 import export_jobs_pb2 as jobs
 from nominal.thirdparty.polars._export_jobs import _POLL_FAILURES_TOLERATED, download_export
-from nominal.thirdparty.polars._frames import read_raw_frames
+from nominal.thirdparty.polars._frames import read_compute_frames, read_raw_frames
 from nominal.thirdparty.polars._point_counts import PointEstimate, _estimate_response
 from nominal.thirdparty.polars.polars_export_handler import (
     PolarsExportHandler,
@@ -800,6 +800,73 @@ def test_missing_series_count_uses_compute(mock_client, mock_clients, make_chann
     ]
 
 
+@pytest.mark.parametrize(
+    ("paged", "series_count", "target", "first_end"),
+    [
+        pytest.param(False, 1, None, 6000 * 10**9 - 1, id="complete"),
+        pytest.param(True, 1, None, 24_999_999, id="paged"),
+        pytest.param(False, 2, None, 24_999_999, id="multiple-series"),
+        pytest.param(False, 1, 1, 0, id="over-target"),
+    ],
+)
+def test_joined_burst_window_uses_only_complete_single_series_counts(
+    mock_client,
+    mock_clients,
+    make_channel,
+    make_series_count_response,
+    make_enriched_dataset,
+    make_compute_result,
+    paged,
+    series_count,
+    target,
+    first_end,
+):
+    """Two adjacent samples in 100 minutes should fit one window when the full count is known."""
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([series_count])
+    mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
+    set_storage_types(mock_client, [("counter", "INT64")])
+    summary = execution_results_pb2.ComputationResult()
+    for ns in (0, 1):
+        summary.numeric_samples.samples.add().timestamp.nanos = ns
+    if paged:
+        summary.numeric_samples.next_page_token = "more"
+    mock_client._clients.compute.BatchComputeWithUnits.return_value.results = [make_compute_result(success=summary)]
+    handler = PolarsExportHandler(mock_client, points_per_dataframe=target)
+    plan = handler._compute_export_jobs([make_channel("counter")], Bounds(0, 6000 * 10**9 - 1))
+    (first,) = next(plan)
+    assert first.bounds == Bounds(0, first_end)
+
+
+@pytest.mark.parametrize(("target", "window_end"), [(4, 1), (8, 10**9 - 1)])
+def test_joined_burst_accounts_for_nulls_and_request_budget(
+    mock_client,
+    mock_clients,
+    make_channel,
+    make_series_count_response,
+    make_enriched_dataset,
+    make_compute_result,
+    target,
+    window_end,
+):
+    """Two disjoint pairs need eight joined cells, with at most one sample per job here."""
+    channels = [make_channel("left"), make_channel("right")]
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
+    mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
+    set_storage_types(mock_client, [(ch.name, "DOUBLE") for ch in channels])
+    results = []
+    for times in [(0, 1), (2, 3)]:
+        summary = execution_results_pb2.ComputationResult()
+        for ns in times:
+            summary.numeric_samples.samples.add().timestamp.nanos = ns
+        results.append(make_compute_result(success=summary))
+    mock_client._clients.compute.BatchComputeWithUnits.return_value.results = results
+    handler = PolarsExportHandler(mock_client, points_per_dataframe=target, points_per_request=1)
+    plan = handler._compute_export_jobs(channels, Bounds(0, 10**9 - 1))
+    jobs = list(next(plan))
+    assert max(job.bounds.end for job in jobs) == window_end
+    assert [job.bounds for job in jobs if job.channels[0].name == "left"] == [Bounds(0, 0), Bounds(1, window_end)]
+
+
 def test_submicrosecond_window_keeps_channel(
     mock_client, mock_clients, make_channel, make_series_count_response, make_compute_result, make_numeric_response
 ):
@@ -842,6 +909,26 @@ def test_joined_subdivisions_keep_tag_expansions_in_one_column(mock_client, make
         "signal_a": [0, 1],
         "signal_b": [None, 7],
     }
+
+
+def test_joined_slices_keep_submission_order_when_workers_finish_out_of_order(mock_client, make_channel, monkeypatch):
+    """The second slice frees a worker for the third before the first slice finishes."""
+    third_started = threading.Event()
+    jobs = [_ExportJob([make_channel("signal")], Bounds(i, i), {}) for i in range(3)]
+
+    def export(job, *_):
+        i = job.bounds.start
+        if i == 0:
+            assert third_started.wait(3)
+        elif i == 2:
+            third_started.set()
+        return [pl.DataFrame({"timestamp": [i], "signal": [10 + i]})]
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler._export_job", export)
+    (frame,) = PolarsExportHandler(mock_client, num_workers=2)._export_dataframes(
+        iter([jobs]), "timestamp", "epoch_nanoseconds", join_batches=True
+    )
+    assert frame.to_dict(as_series=False) == {"timestamp": [0.0, 1.0, 2.0], "signal": [10, 11, 12]}
 
 
 def test_joined_disjoint_clocks_preserve_both_timestamps(mock_client, make_channel, monkeypatch):
@@ -1051,6 +1138,27 @@ def test_poll_gives_up_on_a_lasting_or_permanent_failure(mock_client, no_stop, f
     assert service.GetExportJob.call_count == polls
 
 
+def test_joined_failure_interrupts_an_earlier_job(mock_client, make_channel, monkeypatch):
+    """A failed second job must release the first worker even while it is still polling."""
+    started = threading.Event()
+
+    def export(job, client, time_col, joined, stop):
+        if job.channels[0].name == "slow":
+            started.set()
+            assert stop.wait(3), "Waited for the first job before checking the second failure"
+            return []
+        assert started.wait(3)
+        raise RuntimeError("second job failed")
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler._export_job", export)
+    jobs = [_ExportJob([make_channel(name)], Bounds(0, 1), {}) for name in ("slow", "failed")]
+    frames = PolarsExportHandler(mock_client, num_workers=2)._export_dataframes(
+        iter([jobs]), "timestamp", "iso_8601", join_batches=True
+    )
+    with pytest.raises(RuntimeError, match="second job failed"):
+        next(frames)
+
+
 def test_failed_job_does_not_wait_for_running_jobs(mock_client, mock_clients, make_channel, make_series_count_response):
     """One failed job ends the export even while another job in the window is still running."""
     mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
@@ -1143,6 +1251,23 @@ def test_download_retries_only_transient_statuses(mock_client, no_stop, monkeypa
         with download_export(mock_client, jobs.CreateExportJobRequest(), no_stop):
             pass
     assert get.call_count == attempts
+
+
+@pytest.mark.parametrize("name", ["^rpm$", "*"])
+def test_joined_column_names_are_literal(make_channel, name):
+    """SQL and compute frames preserve channel names that Polars treats as selectors."""
+    channel = make_channel(name, ChannelDataType.INT)
+    file = io.BytesIO()
+    pl.DataFrame(
+        {"ts": [1], "channel": [name], "value": [42]}, schema_overrides={"ts": pl.Datetime("ns")}
+    ).write_parquet(file)
+    file.seek(0)
+    csv = io.BytesIO(gzip.compress(b"timestamp,0\n1,42\n"))
+    expected = pl.DataFrame({"timestamp": [1], name: [42]})
+    (raw,) = read_raw_frames(file, [channel], "timestamp", joined=True, mixed_numeric=False)
+    (compute,) = read_compute_frames(csv, {"0": channel}, "timestamp", joined=True)
+    assert raw.equals(expected)
+    assert compute.equals(expected)
 
 
 def test_joined_raw_frame_rejects_repeated_samples(make_channel):

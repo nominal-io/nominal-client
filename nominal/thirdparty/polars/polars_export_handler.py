@@ -105,6 +105,16 @@ def _key(channel: Channel) -> _ChannelKey:
     return channel.data_source, channel.name
 
 
+def _total_points(sizes: Iterable[PointEstimate]) -> int | None:
+    """Return the full sample count only when every summary is complete."""
+    total = 0
+    for size in sizes:
+        if size.total is None:
+            return None
+        total += size.total
+    return total
+
+
 @dataclasses.dataclass(frozen=True)
 class _ExportJob:
     """One independently downloadable job within an output window.
@@ -262,7 +272,8 @@ class PolarsExportHandler:
             points_per_request: Optional sample budget per job. Setting it enables rate estimation
                 even when the export specifies a batch duration.
             points_per_dataframe: Optional target sample count per window. Setting it requests
-                rate-based sizing when ``batch_duration`` is omitted.
+                rate-based sizing when ``batch_duration`` is omitted. Complete counts can keep
+                a sparse export in one window, allowing for nulls in joined frames.
             channels_per_request: Maximum number of channels in one job.
             num_workers: Maximum number of jobs processed concurrently.
 
@@ -323,6 +334,8 @@ class PolarsExportHandler:
         counted = [ch for ch, count in matches if count is not None]
         sources, single_tag_set = ({}, set()) if decimated else raw_sources(self._client, counted, tags)
         ambiguous = multi_series - single_tag_set
+        # Only single-series raw channels can use a summary to bound the entire export.
+        single_series = {key for key, kind in sources.items() if kind != "mixed_numeric"} - multi_series
 
         window_ns, sizes = self._window_size(
             channels,
@@ -331,18 +344,14 @@ class PolarsExportHandler:
             batch_duration,
             sources,
             join_batches=join_batches,
-            any_multi_series=bool(multi_series),
+            all_single_series=len(single_series) == len(channels),
             ambiguous_tags=bool(ambiguous),
         )
 
-        # A summary can bound the total and locate bursts only for a single raw series.
         budget = self._points_per_request
-        single_series: set[_ChannelKey] = set()
-        if budget is not None and sizes:
-            single_series = {key for key, kind in sources.items() if kind != "mixed_numeric"} - multi_series
-            if single_series:
-                candidates = (ch for ch in channels if _key(ch) in single_series)
-                refine_bursts(self._client, candidates, sizes, tags, time_range, window_ns, budget)
+        if budget is not None and sizes and single_series:
+            candidates = (ch for ch in channels if _key(ch) in single_series)
+            refine_bursts(self._client, candidates, sizes, tags, time_range, window_ns, budget)
 
         # Group by dataset and table. A mixed numeric channel needs its own dtype decision.
         compatible: dict[tuple[str, RawSource | None, str | None], list[Channel]] = collections.defaultdict(list)
@@ -397,7 +406,7 @@ class PolarsExportHandler:
         sources: Mapping[_ChannelKey, RawSource],
         *,
         join_batches: bool,
-        any_multi_series: bool,
+        all_single_series: bool,
         ambiguous_tags: bool,
     ) -> tuple[int, dict[_ChannelKey, PointEstimate] | None]:
         """Return the window length in nanoseconds and per-channel sizes if rates were sampled.
@@ -417,7 +426,7 @@ class PolarsExportHandler:
         if not join_batches and no_size_options and all(_key(ch) in sources for ch in channels):
             if ambiguous_tags or "mixed_numeric" in sources.values():
                 window_ns = _SHORT_WINDOW_NS
-            elif any_multi_series or "points_string" in sources.values():
+            elif not all_single_series or "points_string" in sources.values():
                 window_ns = _NATIVE_WINDOW_NS
             else:
                 window_ns = self._numeric_window_size(channels, bounds, tags)
@@ -433,8 +442,14 @@ class PolarsExportHandler:
         )
         if fixed_ns is not None:
             return fixed_ns, sizes
-        rate = sum(size.peak_rate for size in sizes.values())
         target = self._points_per_dataframe or DEFAULT_POINTS_PER_DATAFRAME
+        total = _total_points(sizes.values()) if all_single_series else None
+        # A short burst can have a huge peak rate. Even if no timestamps align, a joined
+        # frame has at most one row per sample and one value column per channel.
+        width = len(sizes) if join_batches else 1
+        if total is not None and total * width <= target:
+            return span, sizes
+        rate = sum(size.peak_rate for size in sizes.values())
         window_ns = max(1, int(target * 1e9 / rate)) if rate else span
         return min(span, window_ns), sizes
 
@@ -448,10 +463,10 @@ class PolarsExportHandler:
         if bounds.duration <= self._num_workers * _SPARSE_CHECK_NS_PER_WORKER or len(channels) > SAMPLE_BATCH_SIZE:
             return _NATIVE_WINDOW_NS
         samples = sample_sizes(self._client, [(ch, bounds) for ch in channels], tags)
-        totals = [size.total for size in samples.values() if size.total is not None]
-        if len(totals) != len(channels):
+        total = _total_points(samples.values())
+        if len(samples) != len(channels) or total is None:
             return _NATIVE_WINDOW_NS
-        if sum(totals) <= _NATIVE_WINDOW_POINTS:
+        if total <= _NATIVE_WINDOW_POINTS:
             return bounds.duration
         rate = sum(size.peak_rate for size in samples.values())
         return max(_NATIVE_WINDOW_NS, int(_NATIVE_WINDOW_POINTS * 1e9 / rate))
@@ -612,43 +627,46 @@ class PolarsExportHandler:
             timestamp_type: Representation to convert timestamps to before yielding.
             join_batches: Whether to join each window's frames into one.
         """
-        planned = ((window, job) for window, group in enumerate(export_jobs) for job in group)
+        planned = ((window, i, job) for window, group in enumerate(export_jobs) for i, job in enumerate(group))
         upcoming = next(planned, None)
         # Insertion order is submission order, so the first entry always belongs to the oldest window.
-        pending: dict[concurrent.futures.Future[list[pl.DataFrame]], tuple[int, _ExportJob]] = {}
-        window_results: list[tuple[str | None, list[pl.DataFrame]]] = []
+        pending: dict[concurrent.futures.Future[list[pl.DataFrame]], tuple[int, int, _ExportJob]] = {}
+        window_results: dict[int, tuple[str | None, list[pl.DataFrame]]] = {}
         stop = threading.Event()
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=self._num_workers)
         try:
             while upcoming is not None or pending:
                 while upcoming is not None and len(pending) < self._num_workers:
-                    window, job = upcoming
+                    window, _, job = upcoming
                     if join_batches and pending and window > next(iter(pending.values()))[0] + 1:
                         break
                     future = pool.submit(_export_job, job, self._client, time_column, join_batches, stop)
                     pending[future] = upcoming
                     upcoming = next(planned, None)
 
-                oldest = next(iter(pending))
-                window = pending[oldest][0]
-                if join_batches:
-                    # Taking results in submission order keeps a channel's time slices adjacent and sorted.
-                    _, job = pending.pop(oldest)
-                    sole_channel = job.channels[0].name if len(job.channels) == 1 else None
-                    window_results.append((sole_channel, oldest.result()))
-                    more_submitted = bool(pending) and next(iter(pending.values()))[0] == window
-                    more_planned = upcoming is not None and upcoming[0] == window
-                    if not more_submitted and not more_planned:
-                        joined = join_window(window_results, time_column)
-                        window_results.clear()
-                        if not joined.is_empty():
-                            yield format_time_col(joined, time_column, timestamp_type)
-                else:
-                    in_window = (future for future, (index, _) in pending.items() if index == window)
-                    done = next(concurrent.futures.as_completed(in_window))
-                    del pending[done]
-                    for frame in done.result():
+                # Surface failures immediately. Successful later windows keep their worker
+                # slots until they can be consumed in order.
+                window = next(iter(pending.values()))[0]
+                for done in concurrent.futures.as_completed(pending):
+                    frames = done.result()
+                    if pending[done][0] == window:
+                        break
+                _, position, job = pending.pop(done)
+                if not join_batches:
+                    for frame in frames:
                         yield format_time_col(frame, time_column, timestamp_type)
+                    continue
+
+                # A channel's slices must be adjacent and sorted when joined.
+                sole_channel = job.channels[0].name if len(job.channels) == 1 else None
+                window_results[position] = sole_channel, frames
+                more_submitted = bool(pending) and next(iter(pending.values()))[0] == window
+                more_planned = upcoming is not None and upcoming[0] == window
+                if not more_submitted and not more_planned:
+                    joined = join_window([window_results[i] for i in range(len(window_results))], time_column)
+                    window_results.clear()
+                    if not joined.is_empty():
+                        yield format_time_col(joined, time_column, timestamp_type)
         finally:
             # A failure or an abandoned iterator must not wait for jobs whose results nobody will read.
             stop.set()

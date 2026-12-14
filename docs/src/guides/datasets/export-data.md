@@ -91,6 +91,8 @@ For long, sparse exports, the handler can widen the five-minute window to target
 
 Set `points_per_dataframe` to change the sample target. Setting it also switches the first kind of export to rate-based sizing.
 
+For a sparse recording, two samples a nanosecond apart can make the peak rate look high. When every channel has one raw series with a stable storage type and complete counts, the handler uses one window if the entire export fits the target. For joined frames, this check allows for nulls by assuming every sample has a different timestamp.
+
 Set `points_per_request` to give each job its own sample budget. The handler then estimates how many samples each channel contributes, packs channels into jobs within the budget, and splits a channel that exceeds the budget on its own into shorter jobs. This applies with or without `batch_duration`, and raises `RuntimeError` before any job starts if a channel can't be sized. Without a budget, rate-based sizing raises only when no channel can be sized. For a raw channel that matches one series, the handler uses observed sample counts and timestamps to place job boundaries inside bursts. The budget is approximate. Uneven sampling within a summary bucket or many samples at the same timestamp can put a job over budget.
 
 Joined exports work on two adjacent windows at once. With `join_batches=False`, spare workers start later windows when a window has only a few jobs. Use `num_workers` to tune concurrency for your deployment and available memory.
@@ -166,7 +168,7 @@ Compare the same channels and time range on the same connection. This example st
 from datetime import timedelta
 from time import perf_counter
 
-for duration in (None, timedelta(minutes=5)):
+for duration in (None, timedelta(minutes=2)):
     started = perf_counter()
     first = None
     for frame in PolarsExportHandler(client).export(
