@@ -50,7 +50,7 @@ def test_accepts_nanosecond_timestamps(mock_clients, make_channel, make_series_c
     assert [ch.name for ch in result] == ["ch1"]
 
 
-def test_underconstrained_channels_still_yielded(mock_clients, make_channel, make_series_count_response):
+def test_underconstrained_channels_still_yielded(mock_clients, make_channel, make_series_count_response, caplog):
     """Channels whose tag set matches multiple series (series_count > 1) are still yielded.
 
     Underconstrained tags signal an incomplete caller filter, but the data is present — the
@@ -62,6 +62,7 @@ def test_underconstrained_channels_still_yielded(mock_clients, make_channel, mak
     result = list(filter_channels_with_data(channels, tags={"env": "prod"}, start_time=START_TIME, end_time=END_TIME))
 
     assert [ch.name for ch in result] == ["ch1", "ch2"]
+    assert "multiple series" in caplog.text
 
 
 def test_external_datasources_excluded(mock_clients, make_channel, make_series_count_response):
