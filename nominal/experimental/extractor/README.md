@@ -913,15 +913,13 @@ default for this ingest.
 
 ### Tracing argument checks before upload
 
-Enable these loggers in the process that submits the ingest, before calling
-`Dataset.add_containerized` or `IngestBuilder.submit`.
+Set the log level to `DEBUG` in the script that calls `Dataset.add_containerized` or
+`IngestBuilder.submit`. If the script already configures logging, change the level in that call.
 
 ```python
 import logging
 
-logging.basicConfig()
-logging.getLogger("nominal.core.container_image").setLevel(logging.DEBUG)
-logging.getLogger("nominal.experimental.ingest").setLevel(logging.DEBUG)
+logging.basicConfig(level=logging.DEBUG)
 ```
 
 The client identifies the active image and reports which arguments it validates, passes
@@ -931,17 +929,14 @@ handles validation. These messages omit argument values and input paths.
 
 ## Getting the container's logs
 
-The extractor's stdout and stderr land in a log dataset in your workspace, capped at 1 MiB per job. The
-runtime's own log lines go through the `nominal.experimental.extractor` logger; `run()` configures
-logging when it is the entrypoint, so your own `logging` calls show up there too.
-
-To trace the framework, configure logging before calling `run()`:
+The extractor's stdout and stderr land in a log dataset in your workspace, capped at 1 MiB per job.
+The container entrypoint uses `INFO` by default. To trace input parsing inside the container,
+set the log level to `DEBUG` before calling `run()`.
 
 ```python
 import logging
 
-logging.basicConfig(level=logging.INFO)
-logging.getLogger("nominal.experimental.extractor").setLevel(logging.DEBUG)
+logging.basicConfig(level=logging.DEBUG)
 convert.run()
 ```
 
@@ -951,7 +946,7 @@ invocation, output finalization, registration and catalog export, and error hand
 
 Binding logs include argument and environment variable names. They omit parameter values,
 defaults, and input paths. Output logs can include file names, and exception reports include
-the exception message and traceback. If you configure handler-level filters, allow DEBUG records.
+the exception message and traceback.
 
 ## Migrating context-based extractors
 
