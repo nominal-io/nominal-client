@@ -12,11 +12,14 @@ import ibis.expr.datatypes as dt
 import pandas as pd
 import pyarrow as pa
 import pytest
+import requests
+from conjure_python_client import ConjureHTTPError
 from google.rpc import error_details_pb2, status_pb2
 
 import nominal.ibis as nibis
 from nominal.core.client import NominalClient
-from nominal.exceptions import NominalInvalidArgumentError
+from nominal.exceptions import NominalAuthenticationError, NominalInvalidArgumentError, NominalPermissionDeniedError
+from nominal.experimental.http_transcoding import with_http_shim
 from nominal.protos.sql.v1 import sql_pb2
 
 WORKSPACE_RID = "ri.security.x.workspace.1"
@@ -102,6 +105,65 @@ def test_ibis_entry_point_connects_with_a_client(client: NominalClient) -> None:
     client._clients.sql.GetSqlCatalog.assert_called_once_with(sql_pb2.GetSqlCatalogRequest())
     assert con.list_tables() == ["datasets", "points_double"]
     client._clients.sql.GetSqlCatalog.assert_called_once()
+
+
+def http_backend(monkeypatch: pytest.MonkeyPatch, status: int, body: bytes) -> nibis.Backend:
+    """Connect through the HTTP shim with an empty catalog and one streamed query response."""
+    client = NominalClient.from_token("test", "https://example.test/api", workspace_rid=WORKSPACE_RID)
+
+    def response(data: bytes, status_code: int = 200) -> requests.Response:
+        reply = requests.Response()
+        reply.status_code = status_code
+        reply.raw = io.BytesIO(data)
+        reply.headers["content-type"] = "application/json"
+        return reply
+
+    workspace = response(json.dumps({"workspace": {"rid": WORKSPACE_RID}}).encode())
+    catalog = response(b"{}")
+    query = response(body, status)
+    if status == 200:
+        query.headers["content-type"] = "application/octet-stream"
+    monkeypatch.setattr(requests.Session, "send", MagicMock(side_effect=[workspace, catalog, query]))
+    return nibis.connect(with_http_shim(client))
+
+
+def test_raw_sql_reads_arrow_over_http(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A complete Arrow stream can be read and closed through the HTTP shim."""
+    con = http_backend(monkeypatch, 200, arrow_ipc_bytes(QUERY_RESULT))
+    assert con.raw_sql("SELECT * FROM datasets").equals(QUERY_RESULT)
+
+
+@pytest.mark.parametrize("name", ["NominalSqlV1:SqlErrorInvalidQuery", "Sql:InvalidQuery"])
+def test_raw_sql_http_diagnostics(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Preserve multiline SQL details beyond the SDK error preview, the query ID and the original errors."""
+    detail = "unknown column\n" + "x" * 500 + "\n  ^"
+    body = {"errorName": name, "errorCode": "INVALID_ARGUMENT", "parameters": {"detail": detail, "sqlQueryId": "q-1"}}
+    con = http_backend(monkeypatch, 400, json.dumps(body).encode())
+    with pytest.raises(nibis.NominalSqlError) as raised:
+        con.raw_sql("SELECT unknown FROM datasets")
+    message = str(raised.value)
+    assert f"INVALID_ARGUMENT: {name}" in message
+    assert detail in message
+    assert "sqlQueryId: q-1" in message
+    assert isinstance(raised.value.__cause__, NominalInvalidArgumentError)
+    assert isinstance(raised.value.__cause__.__cause__, ConjureHTTPError)
+
+
+@pytest.mark.parametrize(
+    "status,code,name,expected",
+    [
+        (400, "INVALID_ARGUMENT", "Default:InvalidArgument", NominalInvalidArgumentError),
+        (401, "UNAUTHORIZED", "NominalSqlV1:SqlErrorUnauthenticated", NominalAuthenticationError),
+        (403, "PERMISSION_DENIED", "NominalSqlV1:SqlErrorPermissionDenied", NominalPermissionDeniedError),
+    ],
+)
+def test_raw_sql_http_sdk_errors(
+    monkeypatch: pytest.MonkeyPatch, status: int, code: str, name: str, expected: type[Exception]
+) -> None:
+    """SQL access errors and unrelated gateway errors retain their SDK types."""
+    con = http_backend(monkeypatch, status, json.dumps({"errorName": name, "errorCode": code}).encode())
+    with pytest.raises(expected):
+        con.raw_sql("SELECT * FROM datasets")
 
 
 def test_workspace_comes_from_the_client(backend: nibis.Backend, client: NominalClient) -> None:
