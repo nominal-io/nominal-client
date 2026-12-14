@@ -972,6 +972,7 @@ class TestNominalConcurrencyCap:
         (grpc.StatusCode.UNAVAILABLE, True, True),
         (grpc.StatusCode.RESOURCE_EXHAUSTED, True, True),
         (grpc.StatusCode.DEADLINE_EXCEEDED, True, False),
+        (grpc.StatusCode.UNKNOWN, True, False),
         (grpc.StatusCode.PERMISSION_DENIED, False, False),
     ],
 )

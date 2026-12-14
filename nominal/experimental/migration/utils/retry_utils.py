@@ -18,6 +18,8 @@ import grpc
 import requests
 import urllib3.exceptions
 
+from nominal.core._utils.grpc_tools import rpc_status
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -68,10 +70,8 @@ def is_transient_error(error: BaseException) -> bool:
         ),
     ):
         return True
-    # gRPC legs surface either raw or as NominalError subclasses via translate_grpc_errors,
-    # which chains the original grpc.RpcError — classify by its status.
-    if isinstance(error, grpc.RpcError):
-        return error.code() in _RETRYABLE_GRPC_STATUS_CODES
+    if rpc_status(error) in _RETRYABLE_GRPC_STATUS_CODES:
+        return True
     # Wrapper shapes: multipart upload failures arrive as an ExceptionGroup of per-attempt
     # errors (the group itself has no __cause__), and each member — like translate_grpc_errors'
     # output — chains the real failure via __cause__. Classify by what's underneath.
