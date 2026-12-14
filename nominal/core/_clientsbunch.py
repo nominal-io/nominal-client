@@ -19,7 +19,7 @@ from nominal_api import (
 )
 
 from nominal._utils.dataclass_tools import LazyField
-from nominal.core._utils.grpc_tools import GRPCStub, create_grpc_channel, translate_grpc_errors
+from nominal.core._utils.grpc_tools import GrpcChannelFactory, GRPCStub, create_grpc_channel, translate_grpc_errors
 from nominal.core._utils.networking import (
     HeaderProvider,
     create_conjure_client_factory,
@@ -135,6 +135,7 @@ class ClientsBunch:
     _user_agent: str = field(repr=False)
     _token: str = field(repr=False)
     _service_config: ServiceConfiguration = field(repr=False)
+    _grpc_channel_factory: GrpcChannelFactory = field(repr=False)
 
     _default_workspace: LazyField[workspaces_pb2.Workspace] = field(
         default_factory=LazyField,
@@ -289,6 +290,23 @@ class ClientsBunch:
         # Retrieve the workspace by rid
         return self._get_workspace_by_rid(workspace_rid)
 
+    def rebuild(
+        self,
+        *,
+        header_provider: HeaderProvider | None = None,
+        grpc_channel_factory: GrpcChannelFactory | None = None,
+    ) -> Self:
+        """Rebuild with fresh connections and workspace cache, preserving any unspecified settings."""
+        return type(self).from_config(
+            self._service_config,
+            self._api_base_url,
+            self._user_agent,
+            self._token,
+            self.workspace_rid,
+            header_provider=self.header_provider if header_provider is None else header_provider,
+            grpc_channel_factory=grpc_channel_factory or self._grpc_channel_factory,
+        )
+
     @classmethod
     def from_config(
         cls,
@@ -299,8 +317,10 @@ class ClientsBunch:
         workspace_rid: str | None,
         *,
         header_provider: HeaderProvider | None = None,
+        grpc_channel_factory: GrpcChannelFactory | None = None,
     ) -> Self:
         validate_api_base_url(base_url)
+        grpc_channel_factory = grpc_channel_factory or create_grpc_channel
         app_base_url = api_base_url_to_app_base_url(base_url)
 
         def client_factory(service_class: type[TService]) -> TService:
@@ -310,7 +330,7 @@ class ClientsBunch:
                 header_provider=header_provider,
             )(service_class)
 
-        grpc_channel = create_grpc_channel(
+        grpc_channel = grpc_channel_factory(
             api_base_url=base_url,
             service_config=cfg,
             user_agent=agent,
@@ -339,6 +359,7 @@ class ClientsBunch:
             _user_agent=agent,
             _token=token,
             _service_config=cfg,
+            _grpc_channel_factory=grpc_channel_factory,
             # Conjure Service Stubs
             catalog=client_factory(scout_catalog.CatalogService),
             checklist_execution=client_factory(scout_checklistexecution_api.ChecklistExecutionService),

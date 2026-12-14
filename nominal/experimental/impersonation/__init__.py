@@ -1,21 +1,35 @@
 from __future__ import annotations
 
+import dataclasses
+from collections.abc import Mapping
+
 from nominal.core._clientsbunch import ON_BEHALF_OF_USER_RID_HEADER
+from nominal.core._utils.networking import HeaderProvider
 from nominal.core.client import NominalClient
+
+
+@dataclasses.dataclass(frozen=True)
+class _ImpersonationHeaders(HeaderProvider):
+    """Read the original provider on each request and set the selected user once."""
+
+    original: HeaderProvider | None
+    user_rid: str
+
+    def headers(self) -> Mapping[str, str]:
+        current = self.original.headers() if self.original is not None else {}
+        headers = {key: value for key, value in current.items() if key.lower() != ON_BEHALF_OF_USER_RID_HEADER.lower()}
+        headers[ON_BEHALF_OF_USER_RID_HEADER] = self.user_rid
+        return headers
 
 
 def as_user(client: NominalClient, user_rid: str) -> NominalClient:
     """Return an experimental derived client for user impersonation.
 
-    The returned client injects the on-behalf-of header for all service requests.
+    The returned client keeps the original client's transport and extra headers.
+    Each service request uses ``user_rid`` in place of any previous on-behalf-of header.
     """
-    security = client._clients._service_config.security
-    return NominalClient.from_token(
-        client._clients._token,
-        client._clients.api_base_url,
-        workspace_rid=client._clients.workspace_rid,
-        trust_store_path=security.trust_store_path if security is not None else None,
-        connect_timeout=client._clients._service_config.connect_timeout,
-        extra_headers={ON_BEHALF_OF_USER_RID_HEADER: user_rid},
-        _profile=client._profile,
-    )
+    original = client._clients.header_provider
+    if isinstance(original, _ImpersonationHeaders):
+        original = original.original
+    header_provider = _ImpersonationHeaders(original, user_rid)
+    return dataclasses.replace(client, _clients=client._clients.rebuild(header_provider=header_provider))
