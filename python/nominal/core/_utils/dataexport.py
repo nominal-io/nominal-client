@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import io
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Iterator, Literal, Mapping, Sequence
+from typing import TYPE_CHECKING, Iterator, Literal, Mapping, Sequence, assert_never
 
 from typing_extensions import Buffer
 
@@ -34,7 +34,7 @@ def stream_channel_export(
     start: _SecondsNanos,
     end: _SecondsNanos,
     *,
-    file_format: Literal["csv", "matfile"] = "csv",
+    file_format: Literal["csv", "arrow", "matfile"] = "csv",
     timestamp_type: _AnyExportableTimestampType = "iso_8601",
     forward_fill_lookback: int | None = None,
     tags: Mapping[str, str] | None = None,
@@ -61,6 +61,16 @@ def stream_channel_export(
     else:
         gap_fill = data_exports_pb2.GapFill(leave_empty=data_exports_pb2.LeaveEmpty())
 
+    match file_format:
+        case "csv":
+            output = data_exports_pb2.ExportFileFormat(csv=data_exports_pb2.CsvFormat())
+        case "arrow":
+            output = data_exports_pb2.ExportFileFormat(arrow=data_exports_pb2.ArrowFormat())
+        case "matfile":
+            output = data_exports_pb2.ExportFileFormat(matfile=data_exports_pb2.MatfileFormat())
+        case _:
+            assert_never(file_format)
+
     definition = data_exports_pb2.ExportDefinition(
         time_domain=data_exports_pb2.TimeDomainColumns(
             columns=[
@@ -74,9 +84,7 @@ def stream_channel_export(
         start_time=start.to_google_timestamp(),
         end_time=end.to_google_timestamp(),
         resolution=export_resolution,
-        format=data_exports_pb2.ExportFileFormat(matfile=data_exports_pb2.MatfileFormat())
-        if file_format == "matfile"
-        else data_exports_pb2.ExportFileFormat(csv=data_exports_pb2.CsvFormat()),
+        format=output,
         compression=data_exports_pb2.EXPORT_COMPRESSION_GZIP
         if enable_gzip
         else data_exports_pb2.EXPORT_COMPRESSION_UNSPECIFIED,

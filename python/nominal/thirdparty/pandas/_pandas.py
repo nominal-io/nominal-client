@@ -6,16 +6,19 @@ from datetime import datetime
 from threading import Thread
 from typing import Any, BinaryIO, Mapping, Sequence
 
+import polars as pl
+
 import pandas as pd
 from nominal import ts
 from nominal._utils import batched, reader_writer
 from nominal.core._utils.api_types import NominalProperties
 from nominal.core._utils.dataexport import MAX_EXPORT_COLUMNS, stream_channel_export
-from nominal.core.channel import Channel
+from nominal.core.channel import Channel, ChannelDataType
 from nominal.core.client import NominalClient
 from nominal.core.dataset import Dataset
 from nominal.core.dataset_file import DatasetFile
 from nominal.core.filetype import FileTypes
+from nominal.exceptions import NominalInvalidArgumentError
 from nominal.protos.types.time import time_pb2
 
 logger = logging.getLogger(__name__)
@@ -151,6 +154,11 @@ def channel_to_series(
     The ``timestamp`` index uses UTC even when the series is empty. Pass ``relative_to`` to
     get numeric offsets from that time in the units specified by ``relative_resolution``.
 
+    The SDK buffers the Arrow response in memory. Arrow preserves stored integer counters
+    and strings, including strings such as ``"NA"``.
+    Relative timestamps, logs, and queries the service rejects for Arrow use CSV with
+    pandas type inference. ``enable_gzip`` controls compression for CSV.
+
     Example:
         ```python
         s = channel_to_series(channel)
@@ -159,6 +167,25 @@ def channel_to_series(
     """
     start_time = ts._MIN_TIMESTAMP if start is None else ts._SecondsNanos.from_flexible(start)
     end_time = ts._MAX_TIMESTAMP if end is None else ts._SecondsNanos.from_flexible(end)
+    if relative_to is None and channel.data_type is not ChannelDataType.LOG:
+        try:
+            with stream_channel_export(
+                channel._clients, [channel], start_time, end_time, file_format="arrow", tags=tags, enable_gzip=False
+            ) as body:
+                # Finish the RPC in Python so late errors propagate before Polars decodes the stream.
+                payload = body.read()
+        except NominalInvalidArgumentError:
+            # Some sources and computed channels cannot be evaluated by the Arrow exporter.
+            logger.debug("Arrow export rejected for %s, retrying as CSV", channel.name)
+        else:
+            if not payload:
+                return pd.Series(
+                    name=channel.name, index=pd.DatetimeIndex([], name="timestamp", tz="UTC"), dtype=object
+                )
+            frame = pl.read_ipc_stream(payload)
+            index = pd.to_datetime(frame["timestamp"].to_numpy(), unit="ns", utc=True).rename("timestamp")
+            return pd.Series(frame["value"].to_numpy(), index=index, name=channel.name, copy=True)
+
     with stream_channel_export(
         channel._clients,
         [channel],

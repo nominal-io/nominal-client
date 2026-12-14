@@ -8,7 +8,6 @@ from conjure_python_client import ServiceConfiguration
 
 from nominal.core._clientsbunch import ClientsBunch
 from nominal.core._utils.dataexport import stream_channel_export
-from nominal.exceptions import NominalPermissionDeniedError
 from nominal.protos.dataexports.v1 import data_exports_pb2 as export_pb
 from nominal.protos.dataexports.v1 import data_exports_pb2_grpc
 from nominal.ts import _MAX_TIMESTAMP, _MIN_TIMESTAMP
@@ -28,19 +27,6 @@ def test_stream_reads_incrementally_and_cancels_on_close(mock_clients, make_chan
         assert stream.read(1) == b"a"
         assert call.__next__.call_count == 2
         assert stream.read() == chunk[1:] + b"b"
-    call.cancel.assert_called_once()
-
-
-def test_stream_iteration_error_is_translated_and_closed(mock_clients, make_channel, fake_rpc_error):
-    """Translate errors received after the first chunk and release the RPC."""
-    call = mock_clients.grpc_dataexport.StreamExport.return_value
-    call.__next__.side_effect = [
-        export_pb.StreamExportResponse(data=b"a"),
-        fake_rpc_error(grpc.StatusCode.PERMISSION_DENIED),
-    ]
-    with pytest.raises(NominalPermissionDeniedError):
-        with stream_channel_export(mock_clients, [make_channel("x")], _MIN_TIMESTAMP, _MAX_TIMESTAMP) as stream:
-            stream.read()
     call.cancel.assert_called_once()
 
 

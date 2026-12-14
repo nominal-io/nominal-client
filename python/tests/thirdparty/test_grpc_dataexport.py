@@ -1,11 +1,15 @@
 import gzip
 from unittest.mock import MagicMock
 
+import grpc
+import pandas as pd
+import polars as pl
 import pytest
 
 from nominal.core._utils.dataexport import MAX_EXPORT_COLUMNS
 from nominal.core.channel import ChannelDataType
 from nominal.core.dataset import Dataset
+from nominal.exceptions import NominalPermissionDeniedError
 from nominal.protos.dataexports.v1 import data_exports_pb2 as export_pb
 from nominal.protos.datasets.v1 import datasets_pb2
 from nominal.protos.types.time import time_pb2
@@ -27,21 +31,74 @@ def _response(data: bytes) -> MagicMock:
     return call
 
 
-def test_channel_csv_preserves_tags_and_nanosecond_bounds(channel, mock_clients):
-    """A tagged series keeps submicrosecond bounds and reads gzip CSV by default."""
+def test_channel_series_preserves_arrow_integers_and_nanosecond_bounds(channel, mock_clients):
+    """A tagged series preserves a counter larger than a double can represent and an exact UTC index."""
     export = mock_clients.grpc_dataexport.StreamExport
-    export.return_value = _response(gzip.compress(b"timestamp,value\n1970-01-01T00:00:00Z,1.5\n"))
+    counter = 2**60 + 1
+    data = pl.DataFrame({"timestamp": [-1], "value": [counter]}).write_ipc_stream(None)
+    export.return_value = _response(data.getvalue())
 
     result = channel_to_series(channel, start=-1, end=1, tags={"vehicle": "a"})
 
-    assert result.tolist() == [1.5]
+    assert result.name == channel.name
+    assert result.tolist() == [counter]
+    assert result.index.equals(pd.DatetimeIndex([pd.Timestamp(-1, unit="ns", tz="UTC")]))
+    assert result.index.name == "timestamp"
     definition = export.call_args.args[0].definition
     assert definition.start_time.ToNanoseconds() == -1
     assert definition.end_time.ToNanoseconds() == 1
     selection = definition.time_domain.columns[0].series.numeric.channel_selection.data_source
     assert selection.data_source.literal == "dataset"
     assert selection.tags.exact_values.values["vehicle"].literal == "a"
-    assert definition.compression == export_pb.EXPORT_COMPRESSION_GZIP
+    assert definition.format.HasField("arrow")
+
+
+def test_channel_series_empty_stream(channel, mock_clients):
+    """A range without samples has no Arrow header and still returns a named empty series."""
+    mock_clients.grpc_dataexport.StreamExport.return_value = _response(b"")
+    result = channel_to_series(channel)
+    assert result.empty and result.name == channel.name
+    assert result.index.name == "timestamp"
+
+
+def test_channel_series_relative_offsets(channel, mock_clients):
+    """Relative reads keep the server's fractional offsets even when the origin is the Unix epoch."""
+    export = mock_clients.grpc_dataexport.StreamExport
+    export.return_value = _response(b"timestamp,value\n0.125,1.5\n")
+
+    result = channel_to_series(channel, relative_to=0, relative_resolution="milliseconds", enable_gzip=False)
+
+    assert result.index.tolist() == [0.125]
+    definition = export.call_args.args[0].definition
+    assert definition.format.HasField("csv")
+    assert definition.time_domain.timestamp_format.relative.unit == time_pb2.TimeUnit.MILLISECONDS
+
+
+def test_channel_series_unsupported_arrow_query(channel, mock_clients, fake_rpc_error):
+    """Queries unsupported by Arrow can still return a compressed CSV series."""
+    export = mock_clients.grpc_dataexport.StreamExport
+    export.side_effect = [
+        fake_rpc_error(grpc.StatusCode.INVALID_ARGUMENT),
+        _response(gzip.compress(b"timestamp,value\n1970-01-01T00:00:00Z,1.5\n")),
+    ]
+    result = channel_to_series(channel)
+    assert result.tolist() == [1.5]
+    first, second = [call.args[0].definition for call in export.call_args_list]
+    assert first.format.HasField("arrow")
+    assert second.format.HasField("csv") and second.compression == export_pb.EXPORT_COMPRESSION_GZIP
+
+
+def test_channel_series_late_error(channel, mock_clients, fake_rpc_error):
+    """A failed RPC after an Arrow batch must not return a partial series."""
+    data = pl.DataFrame({"timestamp": [0], "value": [1.5]}).write_ipc_stream(None)
+    call = mock_clients.grpc_dataexport.StreamExport.return_value
+    call.__next__.side_effect = [
+        export_pb.StreamExportResponse(data=data.getvalue()),
+        fake_rpc_error(grpc.StatusCode.PERMISSION_DENIED),
+    ]
+    with pytest.raises(NominalPermissionDeniedError):
+        channel_to_series(channel)
+    call.cancel.assert_called_once()
 
 
 @pytest.mark.parametrize(("end", "expected"), [(0, 0), (None, _MAX_TIMESTAMP.to_nanoseconds())])

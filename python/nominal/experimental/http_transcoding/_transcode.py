@@ -73,6 +73,7 @@ _HTTP_STATUS_TO_STATUS: dict[int, grpc.StatusCode] = {
 }
 
 _HTTP_BODY = "google.api.HttpBody"
+_STREAM_EXPORT = "nominal.dataexports.v1.DataExportService.StreamExport"
 _QUERY_ID_HEADER = "x-nominal-query-id"
 _STREAM_CHUNK_BYTES = 1024 * 1024
 
@@ -121,7 +122,7 @@ def _validate_response(method: MethodDescriptor, projection: str) -> None:
     name = method.full_name
     output = method.output_type
     if method.server_streaming:
-        if output.full_name == _HTTP_BODY and not projection:
+        if not projection and (output.full_name == _HTTP_BODY or name == _STREAM_EXPORT):
             return
         payload = output.fields_by_name.get(projection)
         if payload is None or payload.type != payload.TYPE_BYTES or payload.is_repeated:
@@ -358,8 +359,15 @@ class _HttpRpc:
         return _HttpResponseStream(self._response_messages(self._bind_request(request)))
 
     def _response_messages(self, request: _HttpRequest) -> Generator[Message, None, None]:
-        """The gateway streams raw bytes and sends first-message metadata as headers."""
+        """Decode unprojected export messages as NDJSON and projected byte streams as raw chunks."""
         with self._channel.send(self._method_desc, request) as resp:
+            if self._method_desc.full_name == _STREAM_EXPORT and not self._response_field:
+                for line in resp.iter_lines(chunk_size=_STREAM_CHUNK_BYTES):
+                    try:
+                        yield json_format.Parse(line, self._response_cls(), ignore_unknown_fields=True)
+                    except json_format.ParseError as error:
+                        raise TranscodeError("Invalid export stream message") from error
+                return
             field = self._response_field or "data"
             first_only: dict[str, str] = {}
             if self._method_desc.output_type.full_name == _HTTP_BODY:
