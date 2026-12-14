@@ -871,6 +871,10 @@ class IngestBuilder:
 
         Args:
             extractor: The containerized extractor to run, as a `ContainerizedExtractor` or its RID.
+
+                **Note:** When you supply arguments, `submit` looks up the active image before uploading.
+                A RID must identify an extractor in the client's default workspace. For another workspace,
+                pass a `ContainerizedExtractor` from that workspace.
             sources: Mapping of each registered extractor input name to a local file or Drive revision.
                 The names must match the extractor's registered inputs exactly.
             arguments: Input arguments; strings are unchanged, booleans use lowercase, numbers use

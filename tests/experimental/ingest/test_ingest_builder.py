@@ -697,6 +697,24 @@ def test_invalid_containerized_argument_stops_all_builder_uploads(client: Nomina
     client._clients.ingest_v2.Ingest.assert_not_called()
 
 
+def test_preflight_resolves_only_rids_with_arguments(client: NominalClient, drive_revision: DriveFileRevision) -> None:
+    """Only a RID with arguments needs an active image lookup in the client's default workspace."""
+    get = client._clients.containerized_extractor.GetContainerizedExtractor
+    response = containerized_extractor_pb2.GetContainerizedExtractorResponse()
+    response.extractor.active_container_image.SetInParent()
+    get.return_value = response
+    builder = IngestBuilder(client, "dataset")
+    builder.add_containerized("no-arguments", {"SOURCE": drive_revision})
+    builder.add_containerized("with-arguments", {"SOURCE": drive_revision}, arguments={"STRIDE": 3})
+    get.assert_not_called()
+
+    builder.submit()
+
+    get.assert_called_once_with(
+        containerized_extractor_pb2.GetContainerizedExtractorRequest(rid="with-arguments", workspace_rid="workspace")
+    )
+
+
 def test_preflight_uses_extractor_workspace_once(client: NominalClient, drive_revision: DriveFileRevision) -> None:
     """An extractor found in another workspace keeps that workspace when its active image is fetched."""
     response = containerized_extractor_pb2.GetContainerizedExtractorResponse()
