@@ -523,10 +523,14 @@ def _load_migration_config(
         source_client,
         m.get("standalone_dataset_rids"),
     )
-    standalone_videos = _load_standalone_videos(
-        source_client,
-        m.get("standalone_video_rids"),
-    )
+    standalone_video_rids = m.get("standalone_video_rids")
+    if asset_inclusion_config.include_video:
+        standalone_videos = _load_standalone_videos(source_client, standalone_video_rids)
+    else:
+        # Don't resolve videos that won't be copied, so an unreadable one can't block the migration.
+        standalone_videos = []
+        if standalone_video_rids:
+            logger.info("include_video is false, so standalone_video_rids is ignored.")
     impersonation_config = load_impersonation_config(m.get("impersonation"))
 
     dataset_config = MigrationDatasetConfig(
@@ -718,8 +722,6 @@ def copy(
         len(migration_resources.source_standalone_datasets),
         len(migration_resources.source_standalone_videos),
     )
-    if migration_resources.source_standalone_videos and not asset_inclusion_config.include_video:
-        logger.info("include_video is false, so standalone videos will not be copied.")
     destination_client_resolver = (
         None if target_client is None else build_destination_client_resolver(target_client, impersonation_config)
     )
@@ -780,9 +782,11 @@ def _collect_asset_scoped_resources(
     datasets_by_rid: dict[str, Dataset] = {}
     video_rids: set[str] = set()
     for asset_rid in asset_rids:
-        asset = client.get_asset(asset_rid)
-        datasets_by_rid.update((dataset.rid, dataset) for _data_scope, dataset in asset.list_datasets())
-        video_rids.update(video.rid for _data_scope, video in asset.list_videos())
+        for _data_scope, scope in client.get_asset(asset_rid).list_data_scopes():
+            if isinstance(scope, Video):
+                video_rids.add(scope.rid)
+            else:
+                datasets_by_rid[scope.rid] = scope
     return datasets_by_rid, video_rids
 
 

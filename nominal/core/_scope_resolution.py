@@ -94,7 +94,7 @@ def resolve_datasets(clients: Dataset._Clients, scopes: Mapping[str, DataScopeRe
 
 
 def resolve_videos(clients: Video._Clients, scopes: Mapping[str, DataScopeRef]) -> Mapping[str, Video]:
-    """The readable videos behind these scopes by scope name, fetched in one request."""
+    """The readable videos behind these scopes by scope name, fetched in bounded batches."""
     rids = [scope.rid for scope in scopes.values()]
     by_rid = {video.rid: video for video in _get_videos(clients, rids)}
     return {

@@ -13,6 +13,7 @@ from typing import BinaryIO, Mapping, Protocol, Self, Sequence, overload
 from nominal_api import api, ingest_api, scout_catalog, scout_video, scout_video_api
 from typing_extensions import deprecated
 
+from nominal._utils import batched
 from nominal.core._clientsbunch import HasScoutParams
 from nominal.core._types import PathLike
 from nominal.core._utils.api_tools import HasRid, RefreshableConjureMixin
@@ -33,6 +34,8 @@ from nominal.protos.uploads.v1 import uploads_pb2_grpc
 from nominal.ts import IntegralNanosecondsUTC, _SecondsNanos
 
 logger = logging.getLogger(__name__)
+
+_MAX_BATCH_VIDEO_RIDS = 1000
 
 # Raised by the manifest builder, which additionally accepts an mcap topic as a timestamp mode.
 _ONE_OF_THREE_MODES_ERROR = "exactly one of 'start', 'frame_timestamps', or 'mcap_topic' must be provided"
@@ -580,11 +583,12 @@ def _build_video_file_timestamp_manifest(
 
 
 def _get_videos(clients: Video._Clients, video_rids: Sequence[str]) -> Sequence[scout_video_api.Video]:
-    """The videos with these RIDs, in one request. Missing or unreadable RIDs are left out."""
-    if not video_rids:
-        return []
-    request = scout_video_api.GetVideosRequest(video_rids=list(video_rids))
-    return list(clients.video.batch_get(clients.auth_header, request).responses)
+    """The unique videos with these RIDs, fetched in bounded batches. Missing or unreadable RIDs are left out."""
+    videos: list[scout_video_api.Video] = []
+    for rids in batched(dict.fromkeys(video_rids), _MAX_BATCH_VIDEO_RIDS):
+        request = scout_video_api.GetVideosRequest(video_rids=list(rids))
+        videos.extend(clients.video.batch_get(clients.auth_header, request).responses)
+    return videos
 
 
 def _create_video(

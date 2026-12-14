@@ -11,7 +11,7 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
-from nominal.core import NominalClient
+from nominal.core import NominalClient, Video
 from nominal.experimental.migration import migration_cli
 from nominal.experimental.migration.config.migration_data_config import AssetInclusionConfig, MigrationDatasetConfig
 from nominal.experimental.migration.config.migration_resources import MigrationResources
@@ -52,6 +52,17 @@ def test_config_loads_standalone_videos_from_source(tmp_path: Path) -> None:
 
     assert [video.rid for video in resources.source_standalone_videos] == ["vid-a", "vid-b"]
     source_client.get_videos.assert_called_once_with(["vid-a", "vid-archived", "vid-b"])
+
+
+def test_config_ignores_standalone_videos_when_video_is_excluded(tmp_path: Path) -> None:
+    """With `include_video: false`, listed videos are not resolved, so an unreadable one cannot block the copy."""
+    source_client = MagicMock()
+    config_path = _write_config(tmp_path, include_video=False, standalone_video_rids=["vid-unreadable"])
+
+    _, resources, *_ = migration_cli._load_migration_config(source_client, config_path)
+
+    assert resources.source_standalone_videos == []
+    source_client.get_videos.assert_not_called()
 
 
 @pytest.mark.parametrize("rids", ["vid-a", [""], [1]], ids=["string", "empty-string", "non-string"])
@@ -107,11 +118,10 @@ def test_runners_copy_standalone_videos_only_when_video_is_included(
 
 def test_prep_lists_orphaned_videos_as_standalone_videos(tmp_path: Path) -> None:
     """`nom migrate prep` lists videos with no scope on a non-archived asset as standalone videos."""
-    scoped = MagicMock(rid="vid-scoped")
-    orphans = [MagicMock(rid="vid-orphan-b"), MagicMock(rid="vid-orphan-a")]
+    scoped = MagicMock(spec=Video, rid="vid-scoped")
+    orphans = [MagicMock(spec=Video, rid="vid-orphan-b"), MagicMock(spec=Video, rid="vid-orphan-a")]
     asset = MagicMock(rid="asset")
-    asset.list_datasets.return_value = []
-    asset.list_videos.return_value = [("scope", scoped)]
+    asset.list_data_scopes.return_value = [("scope", scoped)]
     client = MagicMock()
     client.search_runs.return_value = []
     client.search_workbooks.return_value = []
