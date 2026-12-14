@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/nominal-io/nominal-client/compare/nominal-ibis-v0.1.3...nominal-ibis-v0.1.4) (2026-12-14)
+
+
+### Bug Fixes
+
+* **ibis:** preserve SQL diagnostics and SDK errors over HTTP ([#1405](https://github.com/nominal-io/nominal-client/issues/1405)) ([36612da](https://github.com/nominal-io/nominal-client/commit/36612da1e06cd75657f6c9b3f88eee466e453052))
+
 ## [0.1.3](https://github.com/nominal-io/nominal-client/compare/nominal-ibis-v0.1.2...nominal-ibis-v0.1.3) (2026-12-07)
 
 

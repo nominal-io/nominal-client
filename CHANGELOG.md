@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.191.0](https://github.com/nominal-io/nominal-client/compare/v1.190.0...v1.191.0) (2026-12-14)
+
+
+### Features
+
+* **cli:** opt into HTTP transcoding with a client flag ([#1404](https://github.com/nominal-io/nominal-client/issues/1404)) ([bc865a3](https://github.com/nominal-io/nominal-client/commit/bc865a3df7126f3231529f15b5982045c280cb9e))
+* **experimental:** add HTTP/JSON transcoding shim for gRPC services ([#1374](https://github.com/nominal-io/nominal-client/issues/1374)) ([e56f88e](https://github.com/nominal-io/nominal-client/commit/e56f88e4fbf65df8df1bd2565cdffc5891d1d405))
+
+
+### Bug Fixes
+
+* **ibis:** preserve SQL diagnostics and SDK errors over HTTP ([#1405](https://github.com/nominal-io/nominal-client/issues/1405)) ([36612da](https://github.com/nominal-io/nominal-client/commit/36612da1e06cd75657f6c9b3f88eee466e453052))
+
 ## [1.190.0](https://github.com/nominal-io/nominal-client/compare/v1.189.0...v1.190.0) (2026-12-14)
 
 
