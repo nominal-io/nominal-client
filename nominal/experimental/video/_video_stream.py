@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Mapping, Type
 
 from conjure_python_client import ConjureHTTPError
 from nominal_api import scout_video_api
-from nominal_video import Sink, Src, Stream, StreamOptions
 
 from nominal.core.video import Video
 from nominal.exceptions import (
@@ -19,6 +18,7 @@ from nominal.exceptions import (
     NominalVideoStreamNotOpenError,
 )
 from nominal.ts import IntegralNanosecondsUTC
+from nominal.video import Sink, Src, Stream, StreamOptions
 
 if TYPE_CHECKING:
     from nominal.core.dataset import Dataset

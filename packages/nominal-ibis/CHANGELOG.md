@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/nominal-io/nominal-client/compare/nominal-ibis-v0.1.2...nominal-ibis-v0.1.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* read VARIANT catalog columns as strings in Ibis ([#1310](https://github.com/nominal-io/nominal-client/issues/1310)) ([3a6bf9a](https://github.com/nominal-io/nominal-client/commit/3a6bf9a052bcf4061841991764f3dc98e7661500))
+
 ## [0.1.2](https://github.com/nominal-io/nominal-client/compare/nominal-ibis-v0.1.1...nominal-ibis-v0.1.2) (2026-11-03)
 
 

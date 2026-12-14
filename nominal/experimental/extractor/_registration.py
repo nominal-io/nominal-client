@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import asdict
 from typing import Any, Mapping, TypedDict
@@ -14,9 +15,14 @@ from nominal.core.container_image import (
     FileExtractionParameter,
     FileOutputFormat,
 )
+from nominal.core.containerized_extractor import _extractor_argument_string
 from nominal.experimental.extractor._arguments import _Input, _Parameter
 from nominal.experimental.extractor._definition import _Definition
 from nominal.experimental.extractor._errors import _ErrorMapping
+from nominal.experimental.extractor.types import Choice
+
+_MAX_PARAMETER_DEFAULT_LENGTH = 255
+_MAX_PARAMETER_DESCRIPTION_LENGTH = 512
 
 
 class _RegistrationKwargs(TypedDict):
@@ -60,6 +66,43 @@ def _environment(variable: str) -> str:
     if re.fullmatch(r"[A-Z][A-Z0-9_]*", variable) is None or variable.startswith("_NOMINAL_"):
         raise ValueError(f"invalid catalog environment variable {variable!r}")
     return variable
+
+
+def _catalog_parameter(declaration: _Parameter) -> dict[str, Any]:
+    spec = declaration.spec
+    parameter: dict[str, Any] = {
+        "environment_variable": _environment(spec.environment_variable),
+        "name": spec.name,
+        "required": spec.required,
+    }
+    if spec.description is not None:
+        if len(spec.description) > _MAX_PARAMETER_DESCRIPTION_LENGTH:
+            raise ValueError(
+                f"catalog parameter {spec.name!r} description exceeds {_MAX_PARAMETER_DESCRIPTION_LENGTH} characters"
+            )
+        parameter["description"] = spec.description
+    declared_type = declaration.declared_type
+    match declared_type:
+        case _ if declared_type is bool:
+            parameter["type"] = "boolean"
+        case _ if declared_type is int:
+            parameter["type"] = "integer"
+        case _ if declared_type is float:
+            parameter["type"] = "double"
+    match declaration.default:
+        case str() as default if declared_type is str or type(declared_type) is Choice:
+            encoded = str.__str__(default)
+        case int() | float() as default if "type" in parameter:
+            encoded = _extractor_argument_string(spec.name, default)
+            if declared_type is float and not math.isfinite(float(encoded)):
+                raise ValueError(f"Default for {spec.name!r} must be a finite double")
+        case _:
+            return parameter
+
+    if len(encoded) > _MAX_PARAMETER_DEFAULT_LENGTH:
+        raise ValueError(f"catalog parameter {spec.name!r} default exceeds {_MAX_PARAMETER_DEFAULT_LENGTH} characters")
+    parameter["default"] = encoded
+    return parameter
 
 
 def _catalog_manifest(
@@ -109,26 +152,15 @@ def _catalog_manifest(
                 "required": spec.required,
             }
         )
-    parameters = []
-    for parameter_spec in registration["parameters"]:
-        parameter: dict[str, Any] = {
-            "environment_variable": _environment(parameter_spec.environment_variable),
-            "name": parameter_spec.name,
-            "required": parameter_spec.required,
-        }
-        if parameter_spec.description is not None:
-            if len(parameter_spec.description) > 512:
-                raise ValueError(f"catalog parameter {parameter_spec.name!r} description exceeds 512 characters")
-            parameter["description"] = parameter_spec.description
-        parameters.append(parameter)
-
     return {
         "id": id,
         "version": version,
         "display_name": display_name,
         "description": description,
         "inputs": inputs,
-        "parameters": parameters,
+        "parameters": [
+            _catalog_parameter(argument) for argument in definition.arguments if isinstance(argument, _Parameter)
+        ],
         "output_file_format": registration["output_format"].value,
         "default_timestamp_metadata": {"series_name": column, "timestamp_type": timestamp_type},
         "exit_code_mappings": [asdict(mapping) for mapping in registration["exit_code_mappings"]],

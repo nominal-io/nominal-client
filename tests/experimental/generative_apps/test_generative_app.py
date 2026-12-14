@@ -4,10 +4,13 @@ import io
 import tarfile
 from unittest.mock import MagicMock
 
+import grpc
 import pytest
+from google.api.httpbody_pb2 import HttpBody
 from google.protobuf.timestamp_pb2 import Timestamp
 
 from nominal.core.client import NominalClient
+from nominal.exceptions import NominalNotFoundError
 from nominal.experimental.generative_apps import (
     GenerativeApp,
     GenerativeAppVersion,
@@ -148,6 +151,73 @@ def test_list_versions_reads_every_page_and_converts_each_version() -> None:
         (_APP, False, ""),
         (_APP, True, "next"),
     ]
+
+
+_VERSION = "ri.nova.main.app-version.3"
+
+
+@pytest.mark.parametrize(
+    "version",
+    [_VERSION, GenerativeAppVersion(rid=_VERSION, tag="a", trust=GenerativeAppVersionTrust.SANDBOXED, created_at=0)],
+)
+def test_stream_file_yields_a_given_versions_bytes_in_order(version) -> None:
+    """A version given by RID or object is requested once iterated, and each message's bytes come in order."""
+    app, clients = _app()
+    clients.app_version.GetAppVersionFile.return_value = iter(
+        [HttpBody(content_type="text/plain", data=b"<p>"), HttpBody(data=b"hi</p>")]
+    )
+
+    chunks = app.stream_file("index.html", version=version)
+
+    clients.app_version.GetAppVersionFile.assert_not_called()
+    assert list(chunks) == [b"<p>", b"hi</p>"]
+    clients.app_version.GetAppVersionFile.assert_called_once_with(
+        app_version_pb2.GetAppVersionFileRequest(app_version_rid=_VERSION, path="index.html")
+    )
+    clients.nova.GetApp.assert_not_called()
+
+
+def test_stream_file_reports_a_missing_file_when_iterated(fake_rpc_error) -> None:
+    """A version or file the service can't find surfaces as NominalNotFoundError on the first iteration."""
+    app, clients = _app()
+
+    def refuse(request):
+        raise fake_rpc_error(grpc.StatusCode.NOT_FOUND)
+        yield  # makes this a stream that fails when first read, as the service's does
+
+    clients.app_version.GetAppVersionFile.side_effect = refuse
+
+    chunks = app.stream_file("missing.txt", version=_VERSION)
+
+    with pytest.raises(NominalNotFoundError):
+        next(chunks)
+
+
+def test_stream_file_defaults_to_the_default_version_the_service_reports_now() -> None:
+    """With no version, the default is looked up from the service, so one published after the fetch is read."""
+    app, clients = _app()
+    assert app.default_version_rid is None
+    clients.nova.GetApp.return_value = app_pb2.GetAppResponse(
+        app=app_pb2.App(rid=_APP, default_version_rid="ri.nova.main.app-version.9")
+    )
+    clients.app_version.GetAppVersionFile.return_value = iter([HttpBody(data=b"<p>new</p>")])
+
+    assert list(app.stream_file("index.html")) == [b"<p>new</p>"]
+
+    clients.app_version.GetAppVersionFile.assert_called_once_with(
+        app_version_pb2.GetAppVersionFileRequest(app_version_rid="ri.nova.main.app-version.9", path="index.html")
+    )
+
+
+def test_stream_file_refuses_an_app_with_no_version_when_iterated() -> None:
+    """With no version given, an app with nothing published raises on the first iteration and requests no file."""
+    app, clients = _app()
+    clients.nova.GetApp.return_value = app_pb2.GetAppResponse(app=app_pb2.App(rid=_APP))
+
+    with pytest.raises(NominalNotFoundError, match="no published version"):
+        next(app.stream_file("index.html"))
+
+    clients.app_version.GetAppVersionFile.assert_not_called()
 
 
 @pytest.mark.parametrize("default_version_rid", [None, "ri.nova.main.app-version.3"])

@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
-from nominal_api import ingest_api
 
 from nominal.core.containerized_extractor import ContainerizedExtractor
 from nominal.core.dataset import Dataset, DatasetBounds
 from nominal.core.ingestion_job import IngestionJob
 from nominal.core.retention import KeepForever
 from nominal.protos.ingest.v2 import containerized_extractor_pb2
+from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2
 from nominal.protos.registry.v2 import registry_pb2
 from nominal.protos.types.time import timestamp_parsers_pb2
 
@@ -81,7 +81,7 @@ def test_add_containerized_raises_when_no_active_image() -> None:
 
 
 def test_add_containerized_returns_ingestion_job() -> None:
-    """A successful trigger eagerly returns a populated IngestionJob built from the response's ingest_job_rid."""
+    """Scalar arguments reach the wire as strings and a successful trigger returns an ingestion job."""
     clients = MagicMock()
     dataset = _dataset(clients)
     # Active image with no required inputs, so empty sources passes validation and reaches the ingest trigger.
@@ -90,16 +90,45 @@ def test_add_containerized_returns_ingestion_job() -> None:
     )
     extractor = _extractor(clients, active_image=image)
     clients.ingest.ingest.return_value = MagicMock(ingest_job_rid="ri.ingest-job.1")
-    clients.ingest_jobs.get_ingest_job.return_value = ingest_api.IngestJob(
-        created_by="ri.user",
-        ingest_job_rid="ri.ingest-job.1",
-        ingest_type=ingest_api.IngestType.CONTAINERIZED,
-        org_uuid="org",
-        status=ingest_api.IngestJobStatus.IN_PROGRESS,
+    clients.ingest_jobs.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(
+        ingest_job=ingest_jobs_pb2.IngestJob(
+            created_by="ri.user",
+            rid="ri.ingest-job.1",
+            type=ingest_jobs_pb2.INGEST_JOB_TYPE_CONTAINERIZED,
+            status=ingest_jobs_pb2.INGEST_JOB_STATUS_IN_PROGRESS,
+        )
     )
 
-    job = dataset.add_containerized(extractor, sources={})
+    job = dataset.add_containerized(
+        extractor, sources={}, arguments={"text": " FALSE 001 ", "enabled": False, "count": 0, "scale": 1.25}
+    )
 
     assert isinstance(job, IngestionJob)
     assert job.rid == "ri.ingest-job.1"
-    clients.ingest_jobs.get_ingest_job.assert_called_once_with(clients.auth_header, "ri.ingest-job.1")
+    clients.ingest_jobs.ListIngestJobOrigins.assert_not_called()
+    clients.ingest_jobs.GetIngestJob.assert_called_once_with(
+        ingest_jobs_pb2.GetIngestJobRequest(ingest_job_rid="ri.ingest-job.1")
+    )
+    request = clients.ingest.ingest.call_args.kwargs["trigger_ingest"]
+    assert request.options.containerized.arguments == {
+        "text": " FALSE 001 ",
+        "enabled": "false",
+        "count": "0",
+        "scale": "1.25",
+    }
+
+
+def test_add_containerized_rejects_nonfinite_arguments_before_upload() -> None:
+    """Non-finite arguments fail before source uploads or the ingest trigger."""
+    clients = MagicMock()
+    dataset = _dataset(clients)
+    extractor = _extractor(clients, active_image=_image_proto("INPUT_FILE"))
+
+    with patch("nominal.core.dataset.upload_multipart_file", autospec=True) as upload:
+        with pytest.raises(ValueError, match="scale.*finite"):
+            dataset.add_containerized(
+                extractor, sources={"INPUT_FILE": "./data.bin"}, arguments={"scale": float("nan")}
+            )
+
+    upload.assert_not_called()
+    clients.ingest.ingest.assert_not_called()

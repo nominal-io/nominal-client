@@ -38,10 +38,15 @@ from nominal.core._utils.properties import (
 from nominal.core._utils.query_tools import create_search_dataset_files_query
 from nominal.core.bounds import Bounds
 from nominal.core.channel import BatchAddChannelsResult, Channel, ChannelDataType, CreateChannelRequest
-from nominal.core.containerized_extractor import ContainerizedExtractor, _get_containerized_extractor
-from nominal.core.dataset_file import DatasetFile, _dataset_file_from_proto, _get_dataset_file
+from nominal.core.containerized_extractor import (
+    ContainerizedExtractor,
+    ExtractorArgument,
+    _get_containerized_extractor,
+    _normalize_containerized_arguments,
+)
+from nominal.core.dataset_file import DatasetFile, _get_dataset_file
 from nominal.core.filetype import FileType, FileTypes
-from nominal.core.ingestion_job import IngestionJob
+from nominal.core.ingestion_job import IngestionJob, _get_submitted_ingestion_job, _iter_ingest_job_files
 from nominal.core.log import LogPoint, _write_logs
 from nominal.core.marking import MarkableMixin, Marking
 from nominal.core.retention import (
@@ -52,7 +57,7 @@ from nominal.core.retention import (
 )
 from nominal.core.unit import UnitMapping, _error_on_invalid_units, _unit_symbol_from_unit_like
 from nominal.core.video import _build_video_file_timestamp_manifest
-from nominal.core.video_dataset_file import VideoDatasetFile
+from nominal.core.video_dataset_file import VideoDatasetFile, _dataset_file_from_proto
 from nominal.exceptions import NominalIngestError, NominalVideoTimestampModeError
 from nominal.protos.authentication.users.v1 import users_pb2_grpc
 from nominal.protos.authorization.roles.v1 import roles_pb2_grpc
@@ -325,14 +330,15 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         # Fall back to the ingest job and require exactly one produced video file.
         if response.ingest_job_rid is None:
             raise NominalIngestError("video ingest returned neither a dataset-file id nor an ingest job to track")
-        job_conjure = self._clients.ingest_jobs.get_ingest_job(self._clients.auth_header, response.ingest_job_rid)
-        job = IngestionJob._from_conjure(self._clients, job_conjure)
-        video_files = [f for f in job.dataset_files() if isinstance(f, VideoDatasetFile)]
+        files = _iter_ingest_job_files(self._clients, response.ingest_job_rid)
+        # Offset-based pages can repeat a file while the job is producing outputs.
+        video_files = {file.id: file for file in files if isinstance(file, VideoDatasetFile)}
         if len(video_files) != 1:
             raise NominalIngestError(
                 f"expected exactly one video file from ingest job {response.ingest_job_rid!r}, found {len(video_files)}"
             )
-        return video_files[0]
+        (video_file,) = video_files.values()
+        return video_file
 
     def add_tabular_data(
         self,
@@ -1193,7 +1199,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike],
         *,
-        arguments: Mapping[str, str] | None = None,
+        arguments: Mapping[str, ExtractorArgument] | None = None,
         tags: Mapping[str, str] | None = None,
     ) -> IngestionJob: ...
     @overload
@@ -1202,7 +1208,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike],
         *,
-        arguments: Mapping[str, str] | None = None,
+        arguments: Mapping[str, ExtractorArgument] | None = None,
         tags: Mapping[str, str] | None = None,
         timestamp_column: str,
         timestamp_type: _AnyTimestampType,
@@ -1212,7 +1218,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         extractor: str | ContainerizedExtractor,
         sources: Mapping[str, PathLike],
         *,
-        arguments: Mapping[str, str] | None = None,
+        arguments: Mapping[str, ExtractorArgument] | None = None,
         tags: Mapping[str, str] | None = None,
         timestamp_column: str | None = None,
         timestamp_type: _AnyTimestampType | None = None,
@@ -1235,6 +1241,8 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
 
                 **Note:** These must match the registered inputs of the active container image exactly.
             arguments: Mapping of key-value pairs of input arguments to the extractor.
+                Strings are unchanged, booleans become ``"true"`` or ``"false"``, integers use
+                `str`, and finite floats use `repr`.
             tags: Key-value pairs of tags to apply to all data ingested from the containerized extractor run.
             timestamp_column: the column in the extractor's output that contains the timestamp data.
                 Provided together with `timestamp_type`, overrides the active container image's
@@ -1252,8 +1260,12 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
 
         Returns:
             An `IngestionJob` handle for the asynchronous containerized ingest.
+
+        Raises:
+            ValueError: An argument is a non-finite float.
         """
         _validate_timestamp_pair(timestamp_column, timestamp_type)
+        normalized_arguments = _normalize_containerized_arguments(arguments)
 
         timestamp_metadata = None
         if timestamp_column is not None and timestamp_type is not None:
@@ -1293,7 +1305,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
             trigger_ingest=ingest_api.IngestRequest(
                 options=ingest_api.IngestOptions(
                     containerized=ingest_api.ContainerizedOpts(
-                        arguments={**(arguments or {})},
+                        arguments=normalized_arguments,
                         extractor_rid=extractor.rid,
                         sources={
                             source: ingest_api.IngestSource(s3=ingest_api.S3IngestSource(path=s3_path))
@@ -1313,8 +1325,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
         # handle (not a single dataset file). Return the job; callers pull outputs via `IngestionJob`.
         if resp.ingest_job_rid is None:
             raise NominalIngestError("Containerized ingest did not return an ingest job to track.")
-        job = self._clients.ingest_jobs.get_ingest_job(self._clients.auth_header, resp.ingest_job_rid)
-        return IngestionJob._from_conjure(self._clients, job)
+        return _get_submitted_ingestion_job(self._clients, resp.ingest_job_rid)
 
     def archive(self) -> None:
         """Archive this dataset.

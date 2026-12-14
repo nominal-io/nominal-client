@@ -40,9 +40,11 @@ jobs:
         env:
           PACKAGE: ${{ steps.package.outputs.name }}
         run: uv build --package "$PACKAGE"
-      - name: Publish to PyPI
+      - name: Publish distributions to PyPI with attestations
         if: github.event_name == 'push'
-        run: uv publish --trusted-publishing always
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
 
   conda-bundle:
     needs: publish

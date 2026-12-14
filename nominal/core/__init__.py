@@ -35,7 +35,7 @@ from nominal.core.container_image import (
     FileOutputFormat,
     TimestampMetadata,
 )
-from nominal.core.containerized_extractor import ContainerizedExtractor
+from nominal.core.containerized_extractor import ContainerizedExtractor, ExtractorArgument
 from nominal.core.data_review import CheckViolation, DataReview, DataReviewBuilder
 from nominal.core.dataset import Dataset
 from nominal.core.dataset_file import DatasetFile, IngestWaitType, as_files_ingested, wait_for_files_to_ingest
@@ -116,6 +116,7 @@ __all__ = [
     "EventDisposition",
     "EventType",
     "ExitCodeMapping",
+    "ExtractorArgument",
     "FileExtractionInput",
     "FileExtractionParameter",
     "FileOutputFormat",

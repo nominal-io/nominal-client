@@ -143,12 +143,13 @@ def test_dataset_search_preserves_large_filter_conjunctions(caplog):
     clients = MagicMock()
     clients.datasets.SearchDatasets.return_value = datasets_pb2.SearchDatasetsResponse()
     client = NominalClient(_clients=clients)
-    labels = [f"label-{index}" for index in range(205)]
+    labels = [f"label-{index}" for index in range(10_005)]
     properties = {f"property-{index}": str(index) for index in range(105)}
 
     assert client.search_datasets(labels=labels, properties=properties, workspace=WorkspaceSearchType.ALL) == []
 
-    assert caplog.messages == ["Splitting 311 dataset search clauses into groups of up to 100."]
+    clause_count = 1 + len(labels) + len(properties)
+    assert caplog.messages == [f"Splitting {clause_count} dataset search clauses into groups of up to 100."]
 
     def leaves(query):
         if query.WhichOneof("query") == "and":
@@ -160,8 +161,8 @@ def test_dataset_search_preserves_large_filter_conjunctions(caplog):
     clauses = leaves(clients.datasets.SearchDatasets.call_args.args[0].query)
     assert clauses[0].WhichOneof("query") == "is_archived"
     assert not clauses[0].is_archived
-    assert [clause.label for clause in clauses[1:206]] == labels
-    assert {clause.property.name: clause.property.value for clause in clauses[206:]} == properties
+    assert [clause.label for clause in clauses[1 : len(labels) + 1]] == labels
+    assert {clause.property.name: clause.property.value for clause in clauses[len(labels) + 1 :]} == properties
 
 
 def test_update_bounds_preserves_absolute_nanoseconds_and_refreshes_from_response():

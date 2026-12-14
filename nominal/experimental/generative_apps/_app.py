@@ -3,17 +3,18 @@ from __future__ import annotations
 import io
 import re
 import tarfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Protocol, Self
 
 from nominal.core import NominalClient
 from nominal.core._clientsbunch import HasScoutParams
-from nominal.core._utils.api_tools import HasRid, RefreshableGrpcMixin
+from nominal.core._utils.api_tools import HasRid, RefreshableGrpcMixin, rid_from_instance_or_string
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core._utils.multipart import _put_multipart_upload_to
 from nominal.core._utils.pagination_tools import DEFAULT_PAGE_SIZE, paginate_grpc
+from nominal.exceptions import NominalNotFoundError
 from nominal.protos.nova.v1 import app_pb2, app_pb2_grpc, app_version_pb2, app_version_pb2_grpc
 from nominal.protos.uploads.v1 import uploads_pb2, uploads_pb2_grpc
 from nominal.ts import IntegralNanosecondsUTC
@@ -48,7 +49,7 @@ class GenerativeAppVersionTrust(Enum):
 
 
 @dataclass(frozen=True)
-class GenerativeAppVersion:
+class GenerativeAppVersion(HasRid):
     """One immutable bundle of a generative app, identified within its app by tag."""
 
     rid: str
@@ -169,6 +170,44 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
             for response in paginate_grpc(self._clients.app_version.SearchAppVersions, request_factory=factory)
             for version in response.app_versions
         ]
+
+    def stream_file(self, path: str, *, version: GenerativeAppVersion | str | None = None) -> Iterator[bytes]:
+        """Stream one file of a published version, such as the page that was passed to `publish_html`.
+
+        A version published by `publish_html` holds "index.html" and, when a source was given, "source.txt".
+
+        With no ``version``, the file is read from the version the app serves now: its default version, looked
+        up from the service rather than taken from this object, so a version published after this object was
+        fetched is found.
+
+        Nothing is requested until the result is iterated, so the errors below are raised by the first
+        iteration. The service refuses a missing version or file before sending any content.
+
+        Args:
+            path: The file's path within the version, such as "index.html".
+            version: The version to read, or its RID, as returned by `publish_html` or `list_versions`.
+                Defaults to the version the app serves now.
+
+        Returns:
+            The file's bytes, in order, in chunks of the service's choosing.
+
+        Raises:
+            NominalNotFoundError: If the version doesn't exist, isn't being served, has no file at ``path``, or
+                the user can't view apps in its workspace. Without ``version``, also if the app has no
+                published version or no longer exists.
+            NominalInvalidArgumentError: If ``path`` is not a valid path within a version.
+        """
+        if version is None:
+            app = self._get_latest_api()
+            if not app.HasField("default_version_rid"):
+                raise NominalNotFoundError(f"app {self.rid} has no published version to read")
+            version_rid = app.default_version_rid
+        else:
+            version_rid = rid_from_instance_or_string(version)
+        request = app_version_pb2.GetAppVersionFileRequest(app_version_rid=version_rid, path=path)
+        with translate_grpc_errors():
+            for body in self._clients.app_version.GetAppVersionFile(request):
+                yield body.data
 
     @classmethod
     def _from_proto(cls, clients: _Clients, app: app_pb2.App) -> Self:

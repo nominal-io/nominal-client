@@ -108,7 +108,7 @@ class Extractor(Generic[_CtxT]):
         Timestamp settings describe image defaults; they do not populate local job metadata.
 
         Does not execute the callback or converters, inspect its body, read the environment,
-        upload an image, or activate it. Parameter types/defaults remain runtime-only.
+        upload an image, or activate it. Parameter types/defaults are not included in this export.
         Error mappings require a non-reserved code; omitted messages are derived from the code
         and truncated to 512 characters. Identical exit-code fallbacks are combined, while
         conflicting fallbacks raise ValueError.
@@ -131,7 +131,11 @@ class Extractor(Generic[_CtxT]):
         from their codes and truncated to 512 characters. Error codes must be non-reserved
         catalog identifiers. Identical error fallbacks sharing an exit code are combined;
         conflicting fallbacks are rejected.
-        Input display metadata, converters and defaults have no catalog schema fields.
+        Built-in bool/int/float converters export boolean/integer/double types and string
+        defaults. The built-in str and Choice converters export string defaults. Other
+        converters omit defaults, as do parameters with a missing or None default.
+        An exported default can contain up to 255 Unicode code points. Input display
+        metadata is not included.
         Incomplete or unrepresentable metadata raises ValueError before publication.
         """
         logger.debug("exporting catalog metadata for %s version %s", id, version)

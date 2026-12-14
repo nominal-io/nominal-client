@@ -1,13 +1,11 @@
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from nominal_api import scout_checks_api, scout_versioning_api
 
-from nominal.core import Asset, AssetType, Priority
+from nominal.core import Asset, AssetType, Dataset, Priority
 from nominal.core._utils.query_tools import (
     ArchiveStatusFilter,
-    create_search_ingest_jobs_query,
     create_search_users_query,
 )
 from nominal.core.client import NominalClient, WorkspaceSearchType
@@ -15,9 +13,10 @@ from nominal.core.ingestion_job import IngestionJobStatus
 from nominal.core.user import User
 from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.authentication.users.v1 import users_pb2
+from nominal.protos.datasets.v1 import datasets_pb2
 from nominal.protos.event.v2 import event_pb2
+from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2
 from nominal.protos.run.v1 import run_service_pb2
-from nominal.ts import _SecondsNanos
 
 
 @pytest.mark.parametrize("use_object", [False, True])
@@ -166,71 +165,76 @@ def test_search_data_reviews_passes_archive_status():
     assert mock_reviews.call_args.kwargs["archive_status"] == ArchiveStatusFilter.ANY
 
 
-def test_create_search_ingest_jobs_query_empty_returns_empty_and():
-    """With no filters, the query is an empty AND (match-all)."""
-    result = create_search_ingest_jobs_query()
-    assert result.and_ == []
+def test_search_ingestion_jobs_combines_filters_and_resolves_workspace() -> None:
+    """The public filter arguments preserve creator, status, origin, workspace, and creation time constraints."""
+    clients = MagicMock()
+    clients.resolve_workspace.return_value.rid = "workspace"
+    clients.ingest_jobs.SearchIngestJobs.return_value = ingest_jobs_pb2.SearchIngestJobsResponse()
+    client = NominalClient(_clients=clients)
 
-
-def test_create_search_ingest_jobs_query_single_leaf_wrapped_in_and():
-    """A single filter is wrapped in a one-element AND."""
-    result = create_search_ingest_jobs_query(datasets=["ri.catalog.test.dataset.a"])
-    assert len(result.and_) == 1
-    assert result.and_[0].dataset_rids == ["ri.catalog.test.dataset.a"]
-
-
-def test_create_search_ingest_jobs_query_multiple_leaves_are_anded():
-    """Multiple filters are AND-composed, with statuses converted to wire enums."""
-    result = create_search_ingest_jobs_query(
-        datasets=["ri.catalog.test.dataset.a"],
-        statuses=[IngestionJobStatus.COMPLETED],
+    assert (
+        client.search_ingestion_jobs(
+            datasets=[Dataset._from_proto(clients, datasets_pb2.Dataset(rid="ds1")), "ds2", "ds1"],
+            created_by=[User(rid="user", display_name="Pilot", email="pilot@example.com"), "user"],
+            statuses=[IngestionJobStatus.FAILED] * 17,
+            search_text="flight",
+            start_time_after=0,
+            start_time_before=123,
+            workspace="input",
+        )
+        == []
     )
-    assert len(result.and_) == 2
-    assert result.and_[0].dataset_rids == ["ri.catalog.test.dataset.a"]
-    assert [s.name for s in result.and_[1].statuses] == ["COMPLETED"]
+
+    clients.resolve_workspace.assert_called_once_with("input")
+    request = clients.ingest_jobs.SearchIngestJobs.call_args.args[0]
+    filters = {leaf.WhichOneof("filter"): leaf for leaf in getattr(request.filter, "and").filters}
+    assert list(filters["dataset_rids"].dataset_rids.dataset_rids) == ["ds1", "ds2"]
+    assert list(filters["created_by"].created_by.user_rids) == ["user"]
+    assert list(filters["statuses"].statuses.statuses) == [ingest_jobs_pb2.INGEST_JOB_STATUS_FAILED]
+    assert filters["origin_path_contains"].origin_path_contains == "flight"
+    bounds = filters["create_time_range"].create_time_range
+    assert bounds.HasField("at_or_after") and bounds.at_or_after.ToNanoseconds() == 0
+    assert bounds.before.ToNanoseconds() == 123
+    assert filters["workspace_rid"].workspace_rid == "workspace"
 
 
-def test_create_search_ingest_jobs_query_start_time_after_sets_range():
-    """A start-time bound becomes a single start_time_range leaf with an ISO-8601 timestamp."""
-    result = create_search_ingest_jobs_query(start_time_after="2026-06-25T00:00:00Z")
-    expected = _SecondsNanos.from_flexible("2026-06-25T00:00:00Z").to_iso8601()
-    assert len(result.and_) == 1
-    assert result.and_[0].start_time_range is not None
-    assert result.and_[0].start_time_range.start_time_after == expected
-    assert result.and_[0].start_time_range.start_time_before is None
+def test_search_ingestion_jobs_matches_any_dataset_and_any_creator_across_batches() -> None:
+    """Each RID group matches any listed RID even when both lists exceed one filter arm."""
+    clients = MagicMock()
+    clients.ingest_jobs.SearchIngestJobs.return_value = ingest_jobs_pb2.SearchIngestJobsResponse()
+    rids = [f"rid-{i}" for i in range(1001)]
+    repeated = [*rids, rids[0]]
+    NominalClient(_clients=clients).search_ingestion_jobs(
+        datasets=repeated, created_by=repeated, workspace=WorkspaceSearchType.ALL
+    )
+
+    clients.ingest_jobs.SearchIngestJobs.assert_called_once()
+    query = clients.ingest_jobs.SearchIngestJobs.call_args.args[0].filter
+    datasets, creators = getattr(query, "and").filters
+    assert [list(child.dataset_rids.dataset_rids) for child in getattr(datasets, "or").filters] == [
+        rids[:1000],
+        rids[1000:],
+    ]
+    assert [list(child.created_by.user_rids) for child in getattr(creators, "or").filters] == [rids[:1000], rids[1000:]]
 
 
-def test_create_search_ingest_jobs_query_workspace_rid_sets_workspace():
-    """A workspace RID becomes a single workspace filter leaf."""
-    result = create_search_ingest_jobs_query(workspace_rid="ri.workspace.test.w")
-    assert len(result.and_) == 1
-    assert result.and_[0].workspace == "ri.workspace.test.w"
+def test_unfiltered_job_search_fetches_origins_only_for_the_requested_job() -> None:
+    clients = MagicMock()
+    service = clients.ingest_jobs
+    service.SearchIngestJobs.return_value = ingest_jobs_pb2.SearchIngestJobsResponse(
+        ingest_jobs=[ingest_jobs_pb2.IngestJob(rid="job"), ingest_jobs_pb2.IngestJob(rid="other")]
+    )
+    jobs = NominalClient(_clients=clients).search_ingestion_jobs(workspace=WorkspaceSearchType.ALL, search_text="")
+    assert not service.SearchIngestJobs.call_args.args[0].HasField("filter")
+    assert [job.rid for job in jobs] == ["job", "other"]
+    service.ListIngestJobOrigins.assert_not_called()
 
-
-def test_search_ingestion_jobs_resolves_and_applies_workspace_filter():
-    """search_ingestion_jobs resolves the workspace selector and forwards it as a workspace filter."""
-    client = NominalClient(_clients=MagicMock())
-    client._clients.resolve_workspace.return_value.rid = "ri.workspace.resolved"
-    client._clients.ingest_jobs.search_ingest_jobs.return_value = SimpleNamespace(ingest_jobs=[], next_page_token=None)
-
-    client.search_ingestion_jobs(workspace="ri.workspace.input")
-
-    client._clients.resolve_workspace.assert_called_once_with("ri.workspace.input")
-    request = client._clients.ingest_jobs.search_ingest_jobs.call_args.args[1]
-    assert len(request.filter.and_) == 1
-    assert request.filter.and_[0].workspace == "ri.workspace.resolved"
-
-
-def test_search_ingestion_jobs_forwards_filter_to_the_search_endpoint():
-    """search_ingestion_jobs builds an AND filter from its kwargs and forwards it to the search endpoint."""
-    client = NominalClient(_clients=MagicMock())
-    client._clients.ingest_jobs.search_ingest_jobs.return_value = SimpleNamespace(ingest_jobs=[], next_page_token=None)
-
-    result = client.search_ingestion_jobs(statuses=[IngestionJobStatus.FAILED])
-
-    assert result == []
-    request = client._clients.ingest_jobs.search_ingest_jobs.call_args.args[1]
-    assert [s.name for s in request.filter.and_[0].statuses] == ["FAILED"]
+    service.ListIngestJobOrigins.return_value = ingest_jobs_pb2.ListIngestJobOriginsResponse(paths=["flight.csv"])
+    assert jobs[1].list_origin_files() == ("flight.csv",)
+    service.ListIngestJobOrigins.assert_called_once_with(
+        ingest_jobs_pb2.ListIngestJobOriginsRequest(ingest_job_rid="other")
+    )
+    service.GetIngestJob.assert_not_called()
 
 
 def test_search_users_follows_pagination_cursors_and_ands_filters() -> None:
