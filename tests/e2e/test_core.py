@@ -259,7 +259,8 @@ def test_get_dataset_pandas(exportable_dataset: Dataset, csv_data):
 
     df = datasource_to_dataframe(exportable_dataset)
     df_sorted = df.reindex(expected_data.columns, axis=1)
-    pd.testing.assert_frame_equal(df_sorted, expected_data)
+    # CSV inference can pick microseconds for whole seconds. Parquet retains a nanosecond clock.
+    pd.testing.assert_frame_equal(df_sorted, expected_data.set_axis(expected_data.index.as_unit("ns")))
 
     # channel_exact_match filters to channels whose names contain ALL listed substrings;
     # "relative" AND "minutes" matches only "relative_minutes"

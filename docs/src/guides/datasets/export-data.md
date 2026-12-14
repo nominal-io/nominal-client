@@ -26,6 +26,11 @@ df = datasource_to_dataframe(dataset, channel_exact_match=["temperature"], start
 ```
 
 Leave out the filters to read every channel. `start` and `end` also take datetimes and epoch nanoseconds.
+
+When you select two or more numeric or string channels, the client runs export jobs in your selected workspace. These jobs require object storage. Stored channels with one matching tag set use SQL and Parquet, preserving integer counters and strings such as `"NA"`. Other sources use compute. If a job fails, the call raises an error so you can retry the whole selection.
+
+A single channel or a selection that includes logs uses CSV. For large exports that you want to read in smaller time windows, use the Polars handler below.
+
 For charts of long recordings, read fewer points with [Decimate data](/guides/datasets/decimating-data.md).
 
 ## Export in batches

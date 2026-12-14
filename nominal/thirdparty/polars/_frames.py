@@ -17,6 +17,18 @@ POLARS_TYPES = {ChannelDataType.INT: pl.Int64, ChannelDataType.DOUBLE: pl.Float6
 """Column type for each exportable channel type. Channels of any other type are not exported."""
 
 
+NANOSECONDS_PER_UNIT = {
+    "picoseconds": 0.001,
+    "nanoseconds": 1,
+    "microseconds": 1_000,
+    "milliseconds": 1_000_000,
+    "seconds": 1e9,
+    "minutes": 60e9,
+    "hours": 3600e9,
+    "days": 86400e9,
+}
+
+
 def format_time_col(df: pl.DataFrame, time_col: str, timestamp_type: _AnyExportableTimestampType) -> pl.DataFrame:
     """Convert integer nanoseconds to the requested type: UTC datetimes for ISO 8601, otherwise ``Float64``."""
     timestamp = _to_typed_timestamp_type(timestamp_type)
@@ -26,17 +38,7 @@ def format_time_col(df: pl.DataFrame, time_col: str, timestamp_type: _AnyExporta
     elif isinstance(timestamp, (Epoch, Relative)):
         if isinstance(timestamp, Relative):
             nanos = nanos - _SecondsNanos.from_flexible(timestamp.start).to_nanoseconds()
-        ns_per_unit = {
-            "picoseconds": 0.001,
-            "nanoseconds": 1,
-            "microseconds": 1_000,
-            "milliseconds": 1_000_000,
-            "seconds": 1e9,
-            "minutes": 60e9,
-            "hours": 3600e9,
-            "days": 86400e9,
-        }
-        value = nanos.cast(pl.Float64) / ns_per_unit[timestamp.unit]
+        value = nanos.cast(pl.Float64) / NANOSECONDS_PER_UNIT[timestamp.unit]
     else:
         raise ValueError(f"Unsupported export timestamp type: {timestamp_type!r}")
     return df.with_columns(value.alias(time_col))
