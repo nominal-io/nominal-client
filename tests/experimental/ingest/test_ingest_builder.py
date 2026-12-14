@@ -676,7 +676,7 @@ def test_drive_sources_across_ingest_formats(drive_revision: DriveFileRevision, 
     assert request.items[1].file.ingest.HasField("avro")
 
 
-def test_invalid_containerized_argument_stops_all_builder_uploads(client, write_file):
+def test_invalid_containerized_argument_stops_all_builder_uploads(client: NominalClient, write_file: WriteFile) -> None:
     """A bad extractor argument prevents uploads of earlier items in the same submission."""
     response = containerized_extractor_pb2.GetContainerizedExtractorResponse()
     response.extractor.active_container_image.parameters.add(

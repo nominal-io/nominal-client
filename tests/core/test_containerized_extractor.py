@@ -131,11 +131,13 @@ def test_update_distinguishes_omitted_metadata_from_explicit_values(
 
 
 def test_extractor_refresh_updates_fields_in_place() -> None:
-    """refresh() re-fetches via GetContainerizedExtractor and updates the same instance."""
+    """Refresh uses the extractor’s own workspace and updates the same instance."""
     clients = _clients()
-    extractor = ContainerizedExtractor._from_proto(clients, _ext("ri.ext"))
+    original = _ext("ri.ext")
+    original.workspace_rid = "ri.workspace.other"
+    extractor = ContainerizedExtractor._from_proto(clients, original)
     refreshed = containerized_extractor_pb2.ContainerizedExtractor(
-        rid="ri.ext", workspace_rid="ri.workspace.default", name="renamed", is_archived=True
+        rid="ri.ext", workspace_rid=original.workspace_rid, name="renamed", is_archived=True
     )
     clients.containerized_extractor.GetContainerizedExtractor.return_value = (
         containerized_extractor_pb2.GetContainerizedExtractorResponse(extractor=refreshed)
@@ -146,7 +148,11 @@ def test_extractor_refresh_updates_fields_in_place() -> None:
     assert returned is extractor
     assert extractor.name == "renamed"
     assert extractor.is_archived is True
-    assert clients.containerized_extractor.GetContainerizedExtractor.call_args.args[0].rid == "ri.ext"
+    clients.containerized_extractor.GetContainerizedExtractor.assert_called_once_with(
+        containerized_extractor_pb2.GetContainerizedExtractorRequest(
+            rid=original.rid, workspace_rid=original.workspace_rid
+        )
+    )
 
 
 def test_set_active_image_raises_when_image_not_ready() -> None:

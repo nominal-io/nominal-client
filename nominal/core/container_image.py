@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from datetime import timedelta
 from decimal import Decimal
 from enum import Enum
@@ -269,6 +269,7 @@ class FileExtractionParameter:
     required: bool = False
     """Whether an ingest must provide this parameter to run the extractor."""
 
+    _: KW_ONLY
     type: ExtractorParameterKind | None = None
     """Registered wire type. An absent type accepts arbitrary text."""
     minimum: int | float | None = None

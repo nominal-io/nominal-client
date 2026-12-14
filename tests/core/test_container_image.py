@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -213,7 +214,7 @@ def test_enum_from_proto_falls_back_to_unspecified_on_unknown_value() -> None:
         ),
     ],
 )
-def test_registered_argument_checks_wire_values(spec, valid, invalid):
+def test_registered_argument_checks_wire_values(spec: FileExtractionParameter, valid: str, invalid: str) -> None:
     """Validate scalar spellings, inclusive numeric bounds and case-sensitive choices."""
     spec._validate_argument(valid)
     spec._validate_argument("")
@@ -234,7 +235,9 @@ def test_registered_argument_checks_wire_values(spec, valid, invalid):
         (ExtractorParameterKind.ENUM, {"values": ["🛰" * 256]}, "255"),
     ],
 )
-def test_invalid_parameter_declaration_fails_immediately(kind: ExtractorParameterKind, fields, error: str) -> None:
+def test_invalid_parameter_declaration_fails_immediately(
+    kind: ExtractorParameterKind, fields: dict[str, Any], error: str
+) -> None:
     """Explicit constraints must fit the registry before the caller can start an upload."""
     with pytest.raises(ValueError, match=error):
         FileExtractionParameter("Gain", "GAIN", type=kind, **fields)
