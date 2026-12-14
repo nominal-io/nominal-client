@@ -526,13 +526,13 @@ def test_automatic_window_sizing(
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     sample = mock_client._clients.compute.BatchComputeWithUnits
     sample.return_value = MagicMock(results=[make_compute_result(success=make_numeric_response([10]))])
-    end = 130_000_000_000
+    end = 310_000_000_000
     plan = PolarsExportHandler(mock_client, points_per_dataframe=point_target)._compute_export_jobs(
         [make_channel("signal")], Bounds(0, end), join_batches=join_batches, buckets=buckets
     )
     bounds = [job.bounds for window in plan for job in window]
     if fixed_windows:
-        assert bounds == [Bounds(0, 119_999_999_999), Bounds(120_000_000_000, end)]
+        assert bounds == [Bounds(0, 299_999_999_999), Bounds(300_000_000_000, end)]
         sample.assert_not_called()
     else:
         assert bounds == [Bounds(0, end)]
@@ -540,8 +540,46 @@ def test_automatic_window_sizing(
 
 
 @pytest.mark.parametrize(
-    ("count", "expected_windows"),
-    [(6000, 1), (30_240_000, 31), (None, 5040), ("paged", 5040)],
+    ("kinds", "multiple_tags", "first_window_seconds"),
+    [
+        pytest.param(["INT64"], False, 300, id="multiple-files"),
+        pytest.param(["INT64"], True, 120, id="multiple-tags"),
+        pytest.param(["INT64", "DOUBLE"], False, 120, id="mixed-storage"),
+    ],
+)
+def test_native_windows_across_files(
+    mock_client,
+    mock_clients,
+    make_channel,
+    make_enriched_dataset,
+    make_series_count_response,
+    kinds,
+    multiple_tags,
+    first_window_seconds,
+):
+    """Only widen across files when the window cannot change the source or numeric type."""
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([2])
+    set_storage_types(
+        mock_client, [("counter", kind) for kind in kinds], multiple_tags={"counter"} if multiple_tags else ()
+    )
+    mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
+    plan = PolarsExportHandler(mock_client)._compute_export_jobs(
+        [make_channel("counter")], Bounds(0, 3600 * 10**9), join_batches=False
+    )
+    (first,) = next(plan)
+    assert first.bounds == Bounds(0, first_window_seconds * 10**9 - 1)
+    assert first.raw_kind is not None
+    mock_client._clients.compute.BatchComputeWithUnits.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("minutes", "count", "expected_windows"),
+    [
+        pytest.param(35, 6000, 1, id="sparse-within-one-wave"),
+        pytest.param(7 * 1440, 30_240_000, 31, id="week-at-50-hz"),
+        pytest.param(7 * 1440, None, 2016, id="missing"),
+        pytest.param(7 * 1440, "paged", 2016, id="paged"),
+    ],
 )
 def test_long_native_numeric_export_uses_complete_counts(
     mock_client,
@@ -551,10 +589,11 @@ def test_long_native_numeric_export_uses_complete_counts(
     make_series_count_response,
     make_numeric_response,
     make_compute_result,
+    minutes,
     count,
     expected_windows,
 ):
-    """A week of steady 50 Hz data should not need 5,040 two-minute jobs."""
+    """Only complete counts can widen the default window for sparse numeric data."""
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
     set_storage_types(mock_client, [("signal", "DOUBLE")])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
@@ -568,7 +607,7 @@ def test_long_native_numeric_export_uses_complete_counts(
         compute.return_value.results = (
             [] if count is None else [make_compute_result(success=make_numeric_response([count]))]
         )
-    end = 7 * 86400 * 10**9 - 1
+    end = minutes * 60 * 10**9 - 1
     plan = PolarsExportHandler(mock_client)._compute_export_jobs(
         [make_channel("signal")], Bounds(0, end), join_batches=False
     )

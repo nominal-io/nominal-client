@@ -84,8 +84,10 @@ Closing the iterator stops the client from waiting. An in-flight request can fin
 
 | Export | Window |
 | --- | --- |
-| `join_batches=False` at full resolution, with every channel readable by raw SQL | Two minutes by default. For up to 200 numeric channels with one series each, a complete count can widen the window to target one million samples. This check runs for ranges longer than 32 minutes with the default eight workers. |
+| `join_batches=False` at full resolution, with every channel eligible for raw SQL | Five minutes by default. The handler uses two minutes if a channel mixes integer and floating-point storage or matches multiple series without a confirmed single tag set. |
 | Any other export | Sized from sampled channel rates to hold about 25 million samples. |
+
+For long, sparse exports, the handler can widen the five-minute window to target one million samples. It checks counts for up to 200 numeric channels with one series each when the range exceeds four minutes per worker (32 minutes with eight workers). Incomplete counts leave the window at five minutes.
 
 Set `points_per_dataframe` to change the sample target. Setting it also switches the first kind of export to rate-based sizing.
 
@@ -126,7 +128,7 @@ for dataset in (engine_dataset, pump_dataset):
 
 For hundreds of slow channels alongside a few high-rate channels, pass all the channels in one call with `join_batches=False`. Within each raw SQL job and time window, channels with identical timestamps share a frame. A dropped sample or a clock offset can put two channels of the same nominal rate into separate frames. Each frame contains only channels with samples in that window. Compute jobs yield one frame per job.
 
-Four 10 kHz channels contribute 4.8 million samples per two-minute window. Shorten the window or lower `num_workers` to reduce peak memory. For long, sparse recordings, a longer `batch_duration` can put hours of data in a single job.
+Four 10 kHz channels contribute 12 million samples per five-minute window. To reduce peak memory, set `batch_duration=datetime.timedelta(minutes=2)` for 4.8 million samples from those channels per window, or lower `num_workers`. For long, sparse recordings, a longer `batch_duration` can put hours of data in a single job.
 
 ```python
 frames = PolarsExportHandler(client).export(

@@ -85,7 +85,11 @@ DEFAULT_EXPORTED_TIMESTAMP_COL_NAME = "timestamp"
 """Name of the timestamp column, unless a requested channel already has that name."""
 
 # Window length for full-resolution, unjoined exports that skip rate sampling.
-_NATIVE_WINDOW_NS = 120_000_000_000
+_NATIVE_WINDOW_NS = 300_000_000_000
+# Keep finer boundaries where widening can change the data source or coerce integers to floats.
+_SHORT_WINDOW_NS = 120_000_000_000
+# Keep sparse detection independent of the window used for dense exports.
+_SPARSE_CHECK_NS_PER_WORKER = 240_000_000_000
 # Widen sparse numeric windows up to this target to avoid thousands of tiny jobs.
 _NATIVE_WINDOW_POINTS = 1_000_000
 # Channels per series-count request. Larger batches are more likely to exceed service limits.
@@ -328,6 +332,7 @@ class PolarsExportHandler:
             sources,
             join_batches=join_batches,
             any_multi_series=bool(multi_series),
+            ambiguous_tags=bool(ambiguous),
         )
 
         # A summary can bound the total and locate bursts only for a single raw series.
@@ -393,6 +398,7 @@ class PolarsExportHandler:
         *,
         join_batches: bool,
         any_multi_series: bool,
+        ambiguous_tags: bool,
     ) -> tuple[int, dict[_ChannelKey, PointEstimate] | None]:
         """Return the window length in nanoseconds and per-channel sizes if rates were sampled.
 
@@ -409,9 +415,13 @@ class PolarsExportHandler:
 
         no_size_options = fixed_ns is None and self._points_per_request is None and self._points_per_dataframe is None
         if not join_batches and no_size_options and all(_key(ch) in sources for ch in channels):
-            if any_multi_series:
-                return _NATIVE_WINDOW_NS, None
-            return self._native_window_size(channels, bounds, tags, sources), None
+            if ambiguous_tags or "mixed_numeric" in sources.values():
+                window_ns = _SHORT_WINDOW_NS
+            elif any_multi_series or "points_string" in sources.values():
+                window_ns = _NATIVE_WINDOW_NS
+            else:
+                window_ns = self._numeric_window_size(channels, bounds, tags)
+            return window_ns, None
 
         sizes = estimate_export_sizes(
             self._client,
@@ -428,17 +438,14 @@ class PolarsExportHandler:
         window_ns = max(1, int(target * 1e9 / rate)) if rate else span
         return min(span, window_ns), sizes
 
-    def _native_window_size(
+    def _numeric_window_size(
         self,
         channels: Sequence[Channel],
         bounds: Bounds,
         tags: Mapping[str, str],
-        sources: Mapping[_ChannelKey, RawSource],
     ) -> int:
-        """Widen two-minute windows when one summary request can save many waves of small jobs."""
-        if bounds.duration <= 2 * self._num_workers * _NATIVE_WINDOW_NS or len(channels) > SAMPLE_BATCH_SIZE:
-            return _NATIVE_WINDOW_NS
-        if any(source not in ("points_int", "points_double") for source in sources.values()):
+        """Widen long, single-series numeric exports when one summary confirms sparse data."""
+        if bounds.duration <= self._num_workers * _SPARSE_CHECK_NS_PER_WORKER or len(channels) > SAMPLE_BATCH_SIZE:
             return _NATIVE_WINDOW_NS
         samples = sample_sizes(self._client, [(ch, bounds) for ch in channels], tags)
         totals = [size.total for size in samples.values() if size.total is not None]
@@ -512,10 +519,11 @@ class PolarsExportHandler:
             end: End of the export time range (nanoseconds UTC).
             tags: Exact tags to match. Export sizing uses the :ref:`compute-filter-limits`.
             batch_duration: Time covered by each output window. With no explicit size options,
-                unjoined full-resolution exports use two-minute windows when all channels have
-                known series counts in stored datasets without a default aggregation. Long numeric
-                exports can use wider windows targeting one million samples. Other exports
-                estimate the window from the channel rates, targeting 25 million samples by default.
+                unjoined full-resolution exports eligible for raw SQL use five-minute windows.
+                Mixed numeric storage or multiple series with unresolved tags shorten the window
+                to two minutes. Long numeric exports can use wider windows targeting one million
+                samples. Other exports estimate the window from the channel rates, targeting
+                25 million samples by default.
             timestamp_type: Output timestamp representation (`epoch_seconds`, `iso_8601`, etc.).
             buckets: Decimate each channel to at most this many buckets per request. Mutually
                 exclusive with `resolution`.
