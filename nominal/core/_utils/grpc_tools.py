@@ -50,6 +50,21 @@ from nominal.exceptions import (
 TStub_co = TypeVar("TStub_co", covariant=True)
 
 
+class GrpcChannelFactory(Protocol):
+    """Builds the channel a client binds its gRPC services to. `create_grpc_channel` is the default one."""
+
+    def __call__(
+        self,
+        *,
+        api_base_url: str,
+        service_config: ServiceConfiguration,
+        user_agent: str,
+        auth_header: str,
+        header_provider: HeaderProvider | None,
+        no_retry_methods: tuple[tuple[str, str], ...],
+    ) -> grpc.Channel: ...
+
+
 class GRPCStub(Protocol[TStub_co]):
     """A generated gRPC stub class, viewed as a callable that binds itself to a channel.
 

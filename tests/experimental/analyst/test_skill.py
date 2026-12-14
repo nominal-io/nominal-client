@@ -21,6 +21,7 @@ from nominal.exceptions import (
 )
 from nominal.experimental import analyst
 from nominal.experimental.analyst import Skill
+from nominal.experimental.http_transcoding import with_http_shim
 from nominal.protos.file_store.v1 import file_store_pb2, files_pb2
 from nominal.protos.skills.v1 import skills_pb2
 from nominal.protos.uploads.v1 import uploads_pb2
@@ -257,6 +258,26 @@ def test_create_removes_the_revisions_it_saved_when_the_skill_cant_be_registered
     assert (removal.drive_rid, removal.failure_policy) == (_DRIVE, files_pb2.FAILURE_POLICY_ABORT)
     # The revisions come from the save, not from listing the folder again.
     assert clients.drive_files.ListFiles.call_count == 1
+    assert not getattr(raised.value, "__notes__", [])
+
+
+def test_create_removes_the_revisions_it_saved_when_the_refusal_arrives_over_http(
+    uploads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal that comes through the HTTP shim is recognized as one, so create still removes what it saved."""
+    client, clients = _client()
+    refusal = requests.Response()
+    refusal.status_code = 409
+    refusal.headers["content-type"] = "application/json"
+    refusal._content = b'{"errorCode": "CONFLICT", "errorName": "NominalSkillsV1:SkillErrorSkillAlreadyExists"}'
+    monkeypatch.setattr(requests.Session, "send", MagicMock(return_value=refusal))
+    shim = with_http_shim(NominalClient.from_token("test", "https://api.example.test/api"))
+    clients.skills.CreateSkill = shim._clients.skills.CreateSkill
+
+    with pytest.raises(NominalAlreadyExistsError) as raised:
+        analyst.create_skill(client, _SKILL_MD)
+
+    assert clients.drive_files.ApplyFileChanges.call_count == 2
     assert not getattr(raised.value, "__notes__", [])
 
 
