@@ -715,6 +715,25 @@ def test_preflight_resolves_only_rids_with_arguments(client: NominalClient, driv
     )
 
 
+def test_external_extractor_forwards_arguments_without_a_registry_image(
+    client: NominalClient, drive_revision: DriveFileRevision
+) -> None:
+    """An external extractor can run with arguments even when the lookup returns no active image."""
+    get = client._clients.containerized_extractor.GetContainerizedExtractor
+    get.return_value = containerized_extractor_pb2.GetContainerizedExtractorResponse(
+        extractor=containerized_extractor_pb2.ContainerizedExtractor(rid="external", workspace_rid="workspace")
+    )
+    builder = IngestBuilder(client, "dataset")
+    for stride in (2, 4):
+        builder.add_containerized("external", {"SOURCE": drive_revision}, arguments={"STRIDE": stride})
+
+    builder.submit()
+
+    get.assert_called_once()
+    (request,) = client._clients.ingest_v2.Ingest.call_args.args
+    assert [dict(item.containerized.arguments) for item in request.items] == [{"STRIDE": "2"}, {"STRIDE": "4"}]
+
+
 def test_preflight_uses_extractor_workspace_once(client: NominalClient, drive_revision: DriveFileRevision) -> None:
     """An extractor found in another workspace keeps that workspace when its active image is fetched."""
     response = containerized_extractor_pb2.GetContainerizedExtractorResponse()

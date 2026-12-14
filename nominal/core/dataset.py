@@ -1282,7 +1282,11 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
             extractor = _get_containerized_extractor(
                 self._clients, extractor.rid, workspace_rid=extractor._workspace_rid
             )
-        image = extractor._require_active_image()
+        image = extractor.active_image
+        if image is None:
+            raise ValueError(
+                f"Extractor {extractor.name!r} has no active container image; register and activate one first."
+            )
         image._validate_arguments(normalized_arguments)
         for image_input in image.inputs:
             if image_input.required and image_input.environment_variable not in sources:

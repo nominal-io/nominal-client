@@ -872,9 +872,10 @@ class IngestBuilder:
         Args:
             extractor: The containerized extractor to run, as a `ContainerizedExtractor` or its RID.
 
-                **Note:** When you supply arguments, `submit` looks up the active image before uploading.
+                **Note:** When you supply arguments, `submit` looks up the extractor before uploading.
                 A RID must identify an extractor in the client's default workspace. For another workspace,
-                pass a `ContainerizedExtractor` from that workspace.
+                pass a `ContainerizedExtractor` from that workspace. If the lookup returns no active image,
+                as with external registries, the service handles argument validation.
             sources: Mapping of each registered extractor input name to a local file or Drive revision.
                 The names must match the extractor's registered inputs exactly.
             arguments: Input arguments; strings are unchanged, booleans use lowercase, numbers use
@@ -917,7 +918,7 @@ class IngestBuilder:
         return self
 
     def _validate_extractor_arguments(self) -> None:
-        images: dict[tuple[str, str], ContainerImage] = {}
+        images: dict[tuple[str, str], ContainerImage | None] = {}
         for item in self._pending:
             if not isinstance(item, _ContainerizedItem) or not item.arguments:
                 continue
@@ -927,8 +928,10 @@ class IngestBuilder:
                 extractor = _get_containerized_extractor(
                     self._client._clients, item.extractor_rid, workspace_rid=workspace
                 )
-                images[key] = extractor._require_active_image()
-            images[key]._validate_arguments(item.arguments)
+                # External registry extractors have no nested image. The service validates their arguments.
+                images[key] = extractor.active_image
+            if (image := images[key]) is not None:
+                image._validate_arguments(item.arguments)
 
     def submit(self, *, allow_partial: bool = False, runs_to_expand: Sequence[Run | str] | None = None) -> IngestionJob:
         """Upload local files and submit them alongside Drive revisions in one ingest job.
@@ -965,7 +968,8 @@ class IngestBuilder:
                 or upload failures left no eligible items when it is true. Members carry
                 per-file detail.
             ValueError: No files have been added, or an extractor argument violates its registered type.
-                Extractor arguments are checked before any batch uploads, including with `allow_partial=True`.
+                The builder checks arguments against available active images before any batch uploads,
+                including with ``allow_partial=True``.
         """
         if self._submitted:
             raise NominalIngestError(

@@ -24,6 +24,10 @@ through to the extractor. A container can apply additional limits, such as Pytho
 when converting a decimal string to an integer. Register and activate a new image tag to add
 types to an older image.
 
+For extractors hosted in an external registry, use the ingestion builder. If the extractor lookup
+returns no active image, the builder forwards the arguments for server-side validation.
+{py:meth}`nominal.core.Dataset.add_containerized` requires an active image in the Nominal registry.
+
 For direct image registration, set {py:attr}`nominal.core.FileExtractionParameter.type` to an
 {py:class}`nominal.core.ExtractorParameterKind`. For example, use `ExtractorParameterKind.ENUM` with
 `values=("fast", "precise")`. See {py:class}`nominal.core.FileExtractionParameter` for the registry's
