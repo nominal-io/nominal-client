@@ -729,7 +729,7 @@ def test_mixed_raw_job_resolves_ambiguous_channels_for_its_own_window(
 
 
 def test_multifile_channel_can_use_sql_on_its_own(
-    mock_client, mock_clients, make_channel, make_enriched_dataset, make_series_count_response
+    mock_client, mock_clients, make_channel, make_enriched_dataset, make_series_count_response, caplog
 ):
     """Multiple files with the same tags do not need per-window count requests."""
     channel = make_channel("fast")
@@ -745,6 +745,7 @@ def test_multifile_channel_can_use_sql_on_its_own(
         "points_double",
     ]
     counts.assert_called_once()
+    assert "multiple series" not in caplog.text
 
 
 def test_missing_series_count_uses_compute(mock_client, mock_clients, make_channel, make_series_count_response):
@@ -962,6 +963,22 @@ def no_stop(monkeypatch):
     stop = threading.Event()
     monkeypatch.setattr(stop, "wait", lambda seconds: False)
     return stop
+
+
+def test_poll_deadline_stops_a_stuck_job(mock_client, no_stop, monkeypatch):
+    """A job that stays in progress times out without another poll or submission."""
+    service = mock_client._clients.export_jobs
+    service.CreateExportJob.return_value.export_job.export_id = "stuck"
+    running = jobs.ExportJob(export_id="stuck", status=jobs.EXPORT_JOB_STATUS_IN_PROGRESS)
+    service.GetExportJob.side_effect = [jobs.GetExportJobResponse(export_job=running), AssertionError("extra poll")]
+    clock = MagicMock()
+    clock.monotonic.side_effect = lambda: 3600.0 if service.GetExportJob.called else 0.0
+    monkeypatch.setattr("nominal.thirdparty.polars._export_jobs.time", clock)
+
+    with pytest.raises(TimeoutError, match="stuck"):
+        with download_export(mock_client, jobs.CreateExportJobRequest(), no_stop):
+            pytest.fail("A stuck job cannot produce a file")
+    service.CreateExportJob.assert_called_once()
 
 
 def test_poll_outlasts_a_transient_service_failure(mock_client, no_stop, monkeypatch, fake_rpc_error):

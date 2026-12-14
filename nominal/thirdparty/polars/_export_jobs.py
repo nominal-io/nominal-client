@@ -35,6 +35,7 @@ from nominal.core.client import NominalClient
 from nominal.protos.compute.v1 import expressions_pb2
 from nominal.protos.dataexports.v1 import data_exports_pb2 as data
 from nominal.protos.exportjobs.v1 import export_jobs_pb2 as jobs
+from nominal.protos.exportjobs.v1.export_jobs_pb2_grpc import ExportJobServiceStub
 from nominal.protos.sql.v1 import sql_pb2
 from nominal.protos.types import common_pb2
 from nominal.protos.types.time import time_pb2
@@ -50,6 +51,7 @@ MAX_SQL_QUERY_LENGTH = 100_000
 
 _POLL_INITIAL_SECONDS = 0.25
 _POLL_MAX_SECONDS = 2.0
+_POLL_TIMEOUT_SECONDS = 3600
 # Consecutive status polls that may fail with a retryable code, each after the channel's own
 # retries. A gateway restart can outlast those retries while the job keeps running.
 _POLL_FAILURES_TOLERATED = 10
@@ -270,6 +272,36 @@ def _fetch(
     return None
 
 
+def _wait_for_export(service: ExportJobServiceStub, export_id: str, stop: threading.Event) -> jobs.ExportJob:
+    """Poll a submitted job under a single deadline, including any transient retries."""
+    lookup = jobs.GetExportJobRequest(export_id=export_id)
+    deadline = time.monotonic() + _POLL_TIMEOUT_SECONDS
+    interval = _POLL_INITIAL_SECONDS
+    failures = 0
+    while time.monotonic() < deadline:
+        try:
+            job = service.GetExportJob(lookup).export_job
+        except grpc.RpcError as error:
+            failures += 1
+            if error.code().name not in _RETRYABLE_STATUS or failures > _POLL_FAILURES_TOLERATED:
+                raise
+            logger.debug("Polling export job %s again after %s", export_id, error.code().name)
+        else:
+            failures = 0
+            if job.status == jobs.EXPORT_JOB_STATUS_COMPLETED:
+                return job
+            if job.status not in (jobs.EXPORT_JOB_STATUS_SUBMITTED, jobs.EXPORT_JOB_STATUS_IN_PROGRESS):
+                status = jobs.ExportJobStatus.Name(job.status)
+                raise RuntimeError(f"Export job {export_id} ended with status {status}")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        if stop.wait(min(interval, remaining)):
+            raise RuntimeError(f"Stopped waiting for export job {export_id} because the export ended")
+        interval = min(interval * 2, _POLL_MAX_SECONDS)
+    raise TimeoutError(f"Timed out waiting for export job {export_id} after {_POLL_TIMEOUT_SECONDS} seconds")
+
+
 @contextmanager
 def download_export(
     client: NominalClient, request: jobs.CreateExportJobRequest, stop: threading.Event
@@ -286,6 +318,7 @@ def download_export(
         stop: Set this to stop waiting. A job that has not finished is then abandoned with an error.
 
     Raises:
+        TimeoutError: If the job is still pending after an hour of polling.
         RuntimeError: If the job does not complete, the wait is stopped, or the download keeps failing.
         NominalError: If the job cannot be created, or its status cannot be read.
     """
@@ -295,27 +328,7 @@ def download_export(
     service = client._clients.export_jobs
     with translate_grpc_errors():
         export_id = service.CreateExportJob(request).export_job.export_id
-        lookup = jobs.GetExportJobRequest(export_id=export_id)
-        interval = _POLL_INITIAL_SECONDS
-        failures = 0
-        while True:
-            try:
-                job = service.GetExportJob(lookup).export_job
-            except grpc.RpcError as error:
-                failures += 1
-                if error.code().name not in _RETRYABLE_STATUS or failures > _POLL_FAILURES_TOLERATED:
-                    raise
-                logger.debug("Polling export job %s again after %s", export_id, error.code().name)
-            else:
-                failures = 0
-                if job.status == jobs.EXPORT_JOB_STATUS_COMPLETED:
-                    break
-                if job.status not in (jobs.EXPORT_JOB_STATUS_SUBMITTED, jobs.EXPORT_JOB_STATUS_IN_PROGRESS):
-                    status = jobs.ExportJobStatus.Name(job.status)
-                    raise RuntimeError(f"Export job {export_id} ended with status {status}")
-            if stop.wait(interval):
-                raise RuntimeError(f"Stopped waiting for export job {export_id} because the export ended")
-            interval = min(interval * 2, _POLL_MAX_SECONDS)
+        job = _wait_for_export(service, export_id, stop)
 
     # Both compute and SQL write a single object. Only GetExportJob supplies the URL.
     if len(job.files) != 1 or not job.files[0].download_url:

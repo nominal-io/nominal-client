@@ -301,15 +301,13 @@ class PolarsExportHandler:
         started = time.monotonic()
         tags = dict(tags or {})
 
-        matches = list(
-            _channels_with_series_counts(
-                channels,
-                tags=tags,
-                start_time=time_range.start,
-                end_time=time_range.end,
-                num_workers=min(self._num_workers, 4),
-                batch_size=_SERIES_COUNT_BATCH_SIZE,
-            )
+        matches = _channels_with_series_counts(
+            channels,
+            tags=tags,
+            start_time=time_range.start,
+            end_time=time_range.end,
+            num_workers=min(self._num_workers, 4),
+            batch_size=_SERIES_COUNT_BATCH_SIZE,
         )
         if not matches:
             return
@@ -539,7 +537,9 @@ class PolarsExportHandler:
                 mixes floats and integers that cannot be represented together without losing
                 precision, or when a joined raw window has several samples for one channel at the
                 same timestamp.
-            RuntimeError: During iteration if an export job does not complete or its result cannot
+            TimeoutError: If a job is still pending after an hour of polling. The job can continue
+                on the server. The limit applies to each job separately.
+            RuntimeError: During iteration if an export job fails or its result cannot
                 be downloaded. Also raised before any job starts if rate-based sizing is needed and
                 a channel cannot be sized while a point budget is set, or no channel can be sized.
         """

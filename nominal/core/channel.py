@@ -723,11 +723,14 @@ def filter_channels_with_data(
     Yields:
         Channel objects for each input channel confirmed to have data in the range.
     """
-    for channel, count in _channels_with_series_counts(
+    matches = _channels_with_series_counts(
         channels, tags=tags, start_time=start_time, end_time=end_time, num_workers=num_workers, batch_size=batch_size
-    ):
-        if count is not None:
-            yield channel
+    )
+    multiple = [ch.name for ch, count in matches if count is not None and count > 1]
+    if multiple:
+        suffix = f", ... ({len(multiple) - 10} more)" if len(multiple) > 10 else ""
+        logger.warning("%d channels matched multiple series: %s%s", len(multiple), ", ".join(multiple[:10]), suffix)
+    yield from (ch for ch, count in matches if count is not None)
 
 
 def _channels_with_series_counts(
@@ -738,10 +741,10 @@ def _channels_with_series_counts(
     end_time: datetime | IntegralNanosecondsUTC,
     num_workers: int,
     batch_size: int = 200,
-) -> Iterator[tuple[Channel, int | None]]:
-    """Yield matched channels with their series count, or None if the check failed."""
+) -> list[tuple[Channel, int | None]]:
+    """Return matches in input order with their series count, or None if the check failed."""
     if not channels:
-        return
+        return []
 
     clients = channels[0]._clients
     api_start = _SecondsNanos.from_flexible(start_time).to_api()
@@ -794,20 +797,4 @@ def _channels_with_series_counts(
         )
         counts.update(((ch.data_source, ch.name), None) for ch in still_failing)
 
-    multiple_series = [name for (_, name), count in counts.items() if count is not None and count > 1]
-    if multiple_series:
-        sample = multiple_series[:10]
-        joined = ", ".join(sample)
-        suffix = f", ... ({len(multiple_series) - 10} more)" if len(multiple_series) > 10 else ""
-        logger.warning(
-            "%d channels matched multiple series: %s%s",
-            len(multiple_series),
-            joined,
-            suffix,
-        )
-
-    # Yield in original input order
-    for channel in channels:
-        key = (channel.data_source, channel.name)
-        if key in counts:
-            yield channel, counts[key]
+    return [(ch, counts[key]) for ch in channels if (key := (ch.data_source, ch.name)) in counts]

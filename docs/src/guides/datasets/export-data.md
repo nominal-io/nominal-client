@@ -74,7 +74,9 @@ Each window runs one or more export jobs. A job covers up to 256 channels of one
 
 A channel can span several ingest files and still have one set of tags. The handler reads it with raw SQL, even when a window crosses a file boundary. When tags vary, the handler checks each window and can still use SQL if only one series matches there.
 
-Nothing is requested until you read the first DataFrame. Closing the iterator stops the client from waiting. An in-flight request can finish in the background, and jobs already submitted can continue on the server.
+Nothing is requested until you read the first DataFrame. The client polls each job for up to one hour. If a job is still pending, iteration raises `TimeoutError` with the job ID. The limit applies separately to each job and excludes the file download.
+
+Closing the iterator stops the client from waiting. An in-flight request can finish in the background, and jobs already submitted can continue on the server after a timeout or early close.
 
 ### Choose the window size
 
