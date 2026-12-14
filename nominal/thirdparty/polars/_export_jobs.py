@@ -1,4 +1,4 @@
-"""Build export job requests and download their results.
+"""Read small SQL results directly and download larger SQL and compute results as export jobs.
 
 An export job runs on the server and writes one file to object storage. A job reads from one
 of two sources:
@@ -20,18 +20,23 @@ import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from typing import BinaryIO, Literal
+from typing import BinaryIO, Literal, cast
 
 import grpc
 import requests
+from conjure_python_client import ConjureHTTPError
+from google.protobuf.message import DecodeError
 from google.protobuf.timestamp_pb2 import Timestamp
+from google.rpc import error_details_pb2, status_pb2
 from nominal_api import scout_catalog
 from urllib3.exceptions import HTTPError
 
+import polars as pl
 from nominal.core._utils.grpc_tools import _RETRYABLE_STATUS, translate_grpc_errors
 from nominal.core.bounds import Bounds
 from nominal.core.channel import Channel
 from nominal.core.client import NominalClient
+from nominal.exceptions import NominalInvalidArgumentError
 from nominal.protos.compute.v1 import expressions_pb2
 from nominal.protos.dataexports.v1 import data_exports_pb2 as data
 from nominal.protos.exportjobs.v1 import export_jobs_pb2 as jobs
@@ -48,6 +53,10 @@ logger = logging.getLogger(__name__)
 
 MAX_SQL_QUERY_LENGTH = 100_000
 """Longest SQL query the export and SQL services accept, in characters."""
+
+# With a numeric channel index, six million rows take about 120 MB before compression.
+# Leave room below the SQL service's 1 GiB limit and for other concurrent reads.
+DIRECT_SQL_POINTS = 6_000_000
 
 _POLL_INITIAL_SECONDS = 0.25
 _POLL_MAX_SECONDS = 2.0
@@ -92,16 +101,20 @@ def raw_storage_types(
             yield from raw_storage_types(client, channels[:middle], tags)
             yield from raw_storage_types(client, channels[middle:], tags)
         return  # A single oversized predicate already requires compute.
+    for line in _query_json(client, query).splitlines():
+        row = json.loads(line)
+        yield row["channel"], frozenset(row["kinds"]), row["tag_sets"]
+
+
+def _query_json(client: NominalClient, query: str) -> bytes:
+    """Read a small SQL metadata or count result."""
     request = sql_pb2.SqlServiceQueryRequest(
         workspace_rid=client._clients.resolve_default_workspace_rid(),
         query=query,
         result_format=sql_pb2.SQL_SERVICE_QUERY_RESULT_FORMAT_JSON_LINES,
     )
     with translate_grpc_errors():
-        payload = b"".join(part.payload for part in client._clients.sql.Query(request))
-    for line in payload.splitlines():
-        row = json.loads(line)
-        yield row["channel"], frozenset(row["kinds"]), row["tag_sets"]
+        return b"".join(part.payload for part in client._clients.sql.Query(request))
 
 
 RawSource = Literal["points_int", "points_double", "points_string", "mixed_numeric"]
@@ -159,20 +172,20 @@ def raw_sources(
     return sources, single_tag_set
 
 
-def raw_export_query(kind: RawSource, channels: Sequence[Channel], bounds: Bounds, tags: Mapping[str, str]) -> str:
-    """Return SQL for one long-format row per sample, ordered by time, within inclusive bounds.
-
-    The result has ``ts``, ``channel`` and ``value`` columns. A ``mixed_numeric`` result also has
-    ``integer_value``, and each row fills exactly one of the two value columns.
-    """
+def raw_filter(channels: Sequence[Channel], bounds: Bounds, tags: Mapping[str, str]) -> str:
+    """Use identical inclusive bounds and channel filters for counting, reading and retrying."""
     # All caller-controlled strings are SQL literals.
     start_literal, end_literal = (
         _SecondsNanos.from_nanoseconds(ns).to_iso8601().removesuffix("Z").replace("T", " ")
         for ns in (bounds.start, bounds.end)
     )
-    where = (
+    return (
         _channel_filter(channels, tags) + f" AND ts >= TIMESTAMP '{start_literal}' AND ts <= TIMESTAMP '{end_literal}'"
     )
+
+
+def raw_export_query(kind: RawSource, where: str) -> str:
+    """Return SQL for one long-format row per sample, ordered by time, within inclusive bounds."""
     if kind != "mixed_numeric":
         source = f'SELECT ts, channel, "value" FROM {kind}' + where
     else:
@@ -183,6 +196,78 @@ def raw_export_query(kind: RawSource, channels: Sequence[Channel], bounds: Bound
         )
         source = f"SELECT * FROM ({floats} UNION ALL {integers}) AS samples"
     return source + " ORDER BY ts, channel"
+
+
+def _result_too_large(error: NominalInvalidArgumentError) -> bool:
+    """Only the SQL result limit warrants replaying the query as a job."""
+    cause = error.__cause__
+    if isinstance(cause, ConjureHTTPError):
+        return cause.error_name in ("Sql:ResultSizeExceeded", "NominalSqlV1:SqlErrorResultSizeExceeded")
+    if not isinstance(cause, grpc.RpcError):
+        return False
+    metadata = cast(Sequence[tuple[str, str | bytes]], cause.trailing_metadata() or ())
+    for key, value in metadata:
+        if key != "grpc-status-details-bin" or not isinstance(value, bytes):
+            continue
+        try:
+            for detail in status_pb2.Status.FromString(value).details:
+                info = error_details_pb2.ErrorInfo()
+                if detail.Unpack(info) and info.domain in ("sql", "nominal.sql.v1"):
+                    if info.reason == "SQL_ERROR_RESULT_SIZE_EXCEEDED":
+                        return True
+        except DecodeError:
+            continue
+    return False
+
+
+def direct_points(
+    client: NominalClient,
+    kind: RawSource,
+    channels: Sequence[Channel],
+    where: str,
+    point_count: int | None,
+    stop: threading.Event,
+) -> pl.DataFrame | None:
+    """Read a small numeric batch as Arrow. Return None when it needs a Parquet job."""
+    if kind not in ("points_int", "points_double"):
+        return None
+    if point_count is not None and point_count > DIRECT_SQL_POINTS:
+        return None
+    # Repeating a long channel name on every row can exceed the uncompressed SQL result limit.
+    cases = " ".join(f"WHEN channel = {_sql_string(ch.name)} THEN {i}" for i, ch in enumerate(channels))
+    query = f'SELECT ts, CASE {cases} END AS channel, "value" FROM {kind}{where} ORDER BY ts, channel'
+    if len(query) > MAX_SQL_QUERY_LENGTH:
+        return None
+    if stop.is_set():
+        raise RuntimeError("Export stopped before SQL query")
+    started = time.monotonic()
+    if point_count is None:
+        # Stop the count as soon as the batch is too large. Never cap the data query itself.
+        count = f"SELECT count(*) AS n FROM (SELECT ts FROM {kind}{where} LIMIT {DIRECT_SQL_POINTS + 1}) AS samples"
+        if int(json.loads(_query_json(client, count))["n"]) > DIRECT_SQL_POINTS:
+            return None
+    request = sql_pb2.SqlServiceQueryRequest(
+        workspace_rid=client._clients.resolve_default_workspace_rid(),
+        query=query,
+        result_format=sql_pb2.SQL_SERVICE_QUERY_RESULT_FORMAT_ARROW_STREAM,
+    )
+    with tempfile.TemporaryFile() as file:
+        if stop.is_set():
+            raise RuntimeError("Export stopped before SQL query")
+        try:
+            with translate_grpc_errors():
+                for part in client._clients.sql.Query(request):
+                    if stop.is_set():
+                        raise RuntimeError("Export stopped during SQL query")
+                    file.write(part.payload)
+        except NominalInvalidArgumentError as error:
+            if not _result_too_large(error):
+                raise
+            logger.debug("Direct SQL exceeded the result size limit, retrying as a Parquet job")
+            return None
+        logger.debug("Direct SQL read %d bytes in %.3fs", file.tell(), time.monotonic() - started)
+        file.seek(0)
+        return pl.read_ipc_stream(file)
 
 
 def compute_export_request(

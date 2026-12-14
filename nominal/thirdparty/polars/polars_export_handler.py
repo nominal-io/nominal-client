@@ -6,7 +6,7 @@
 #    channels raw SQL can read, choose the length of each output window, and group channels into
 #    jobs. Planning is lazy: the jobs of a window are built when the export reaches that window.
 # 2. Run (PolarsExportHandler._export_dataframes). Submit jobs to a bounded worker pool in
-#    plan order. Each worker creates the export job, waits for it, and downloads its file
+#    plan order. Each worker reads SQL directly or runs a job and downloads its file
 #    (nominal.thirdparty.polars._export_jobs).
 # 3. Assemble (nominal.thirdparty.polars._frames). Decode each file into frames, then either
 #    join all frames of a window into one frame or yield them as they are.
@@ -37,11 +37,14 @@ from nominal.core.channel import (
 from nominal.core.client import NominalClient
 from nominal.protos.exportjobs.v1 import export_jobs_pb2 as jobs_api
 from nominal.thirdparty.polars._export_jobs import (
+    DIRECT_SQL_POINTS,
     MAX_SQL_QUERY_LENGTH,
     RawSource,
     compute_export_request,
+    direct_points,
     download_export,
     raw_export_query,
+    raw_filter,
     raw_sources,
 )
 from nominal.thirdparty.polars._frames import (
@@ -129,6 +132,7 @@ class _ExportJob:
         ambiguous_channels: Names of multi-series channels that may have distinct tag sets.
             Raw SQL cannot merge series, so each job checks these again for its own bounds.
         reserved_names: All requested column names in a joined export, including empty channels.
+        point_count: Sample count or upper bound from an existing summary, if available.
     """
 
     channels: Sequence[Channel]
@@ -140,6 +144,7 @@ class _ExportJob:
     raw_kind: RawSource | None = None
     ambiguous_channels: frozenset[str] = frozenset()
     reserved_names: frozenset[str] = frozenset()
+    point_count: int | None = None
 
     def resolve_sources(self) -> Iterator[Self]:
         """Yield the jobs to run in place of this one, moving channels to compute where needed.
@@ -192,10 +197,15 @@ class _ExportJob:
                 yield from dataclasses.replace(self, channels=group).fit_query_limit()
 
     @functools.cached_property
+    def sql_filter(self) -> str:
+        """Restrict the count and data queries to this batch."""
+        return raw_filter(self.channels, self.bounds, self.tags)
+
+    @functools.cached_property
     def sql_query(self) -> str:
         """SQL for a raw job. Only valid when ``raw_kind`` is set."""
         assert self.raw_kind is not None
-        return raw_export_query(self.raw_kind, self.channels, self.bounds, self.tags)
+        return raw_export_query(self.raw_kind, self.sql_filter)
 
 
 def _get_exported_timestamp_channel(channel_names: list[str]) -> str:
@@ -216,15 +226,20 @@ def _export_job(
     frames = []
     for batch in job.resolve_sources():
         if batch.raw_kind is not None:
-            request = jobs_api.CreateExportJobRequest(
-                workspace_rid=workspace,
-                sql=jobs_api.SqlExportSource(query=batch.sql_query),
-                settings=jobs_api.ExportSettings(file_format=jobs_api.EXPORT_FILE_FORMAT_PARQUET),
-            )
-            with download_export(client, request, stop) as file:
-                frames.extend(
-                    read_raw_frames(file, batch.channels, time_col, join_batches, batch.raw_kind == "mixed_numeric")
+            points = direct_points(client, batch.raw_kind, batch.channels, batch.sql_filter, batch.point_count, stop)
+            mixed_numeric = batch.raw_kind == "mixed_numeric"
+            if points is None:
+                request = jobs_api.CreateExportJobRequest(
+                    workspace_rid=workspace,
+                    sql=jobs_api.SqlExportSource(query=batch.sql_query),
+                    settings=jobs_api.ExportSettings(file_format=jobs_api.EXPORT_FILE_FORMAT_PARQUET),
                 )
+                columns = None
+                if not join_batches and len(batch.channels) == 1:
+                    columns = ["ts", "value", "integer_value"] if mixed_numeric else ["ts", "value"]
+                with download_export(client, request, stop) as file:
+                    points = pl.read_parquet(file, columns=columns)
+            frames.extend(read_raw_frames(points, batch.channels, time_col, join_batches, mixed_numeric))
         else:
             # Short column names keep the request small. They map back to channel names when the file is read.
             wire_channels = {str(i): ch for i, ch in enumerate(batch.channels)}
@@ -253,7 +268,7 @@ def _export_job(
 class PolarsExportHandler:
     """Streams data out of Nominal into Polars DataFrames.
 
-    Raw channels can share a typed Parquet SQL job when each matches one tag set within
+    Stored channels can share a SQL query when each matches one tag set within
     its time window. Derived, external, decimated, and unresolved multi-series channels
     use compute jobs. The default joins each output window on integer nanosecond timestamps
     before conversion to the requested time format.
@@ -374,7 +389,14 @@ class PolarsExportHandler:
         for (_, kind, _), compatible_channels in compatible.items():
             for batch, oversized in self._channel_groups(compatible_channels, sizes, window_ns, single_series):
                 recheck = frozenset(ch.name for ch in batch if _key(ch) in ambiguous)
-                groups.append((batch, kind, recheck, oversized))
+                total = None
+                if sizes and all(_key(ch) in single_series for ch in batch):
+                    total = _total_points(sizes[_key(ch)] for ch in batch)
+                    # A small total bounds every slice. A large total tells us little about a single slice.
+                    sliced = window_ns < time_range.duration or oversized is not None
+                    if sliced and total is not None and total > DIRECT_SQL_POINTS:
+                        total = None
+                groups.append((batch, kind, recheck, oversized, total))
         logger.debug(
             "Export plan: %d channels, window %.3fs, %d channel groups, %d workers, planning %.3fs",
             len(channels),
@@ -385,7 +407,7 @@ class PolarsExportHandler:
         )
 
         def jobs_for_window(window: Bounds) -> Iterator[_ExportJob]:
-            for batch, kind, recheck, oversized in groups:
+            for batch, kind, recheck, oversized, total in groups:
                 slices = (
                     oversized.request_slices(window, budget)
                     if oversized is not None and budget is not None
@@ -401,6 +423,7 @@ class PolarsExportHandler:
                         raw_kind=kind,
                         ambiguous_channels=recheck,
                         reserved_names=reserved_names,
+                        point_count=total,
                     )
                     yield from job.fit_query_limit()
 
@@ -434,13 +457,14 @@ class PolarsExportHandler:
 
         no_size_options = fixed_ns is None and self._points_per_request is None and self._points_per_dataframe is None
         if not join_batches and no_size_options and all(_key(ch) in sources for ch in channels):
+            sizes = None
             if ambiguous_tags or "mixed_numeric" in sources.values():
                 window_ns = _SHORT_WINDOW_NS
             elif not all_single_series or "points_string" in sources.values():
                 window_ns = _NATIVE_WINDOW_NS
             else:
-                window_ns = self._numeric_window_size(channels, bounds, tags)
-            return window_ns, None
+                window_ns, sizes = self._numeric_window_size(channels, bounds, tags)
+            return window_ns, sizes
 
         sizes = estimate_export_sizes(
             self._client,
@@ -468,18 +492,18 @@ class PolarsExportHandler:
         channels: Sequence[Channel],
         bounds: Bounds,
         tags: Mapping[str, str],
-    ) -> int:
+    ) -> tuple[int, dict[_ChannelKey, PointEstimate] | None]:
         """Widen long, single-series numeric exports when one summary confirms sparse data."""
         if bounds.duration <= self._num_workers * _SPARSE_CHECK_NS_PER_WORKER or len(channels) > SAMPLE_BATCH_SIZE:
-            return _NATIVE_WINDOW_NS
+            return _NATIVE_WINDOW_NS, None
         samples = sample_sizes(self._client, [(ch, bounds) for ch in channels], tags)
         total = _total_points(samples.values())
         if len(samples) != len(channels) or total is None:
-            return _NATIVE_WINDOW_NS
+            return _NATIVE_WINDOW_NS, None
         if total <= _NATIVE_WINDOW_POINTS:
-            return bounds.duration
+            return bounds.duration, samples
         rate = sum(size.peak_rate for size in samples.values())
-        return max(_NATIVE_WINDOW_NS, int(_NATIVE_WINDOW_POINTS * 1e9 / rate))
+        return max(_NATIVE_WINDOW_NS, int(_NATIVE_WINDOW_POINTS * 1e9 / rate)), samples
 
     def _channel_groups(
         self,
@@ -530,10 +554,12 @@ class PolarsExportHandler:
 
         Only DOUBLE, INT, and STRING channels flow through the export pipeline; channels of any
         other data type are filtered out with a warning. A channel passed more than once is
-        exported once. Each batch requires export jobs and object storage in the client's selected
-        workspace.
+        exported once. Small numeric SQL batches return Arrow data directly. If a result exceeds
+        the SQL service's size limit, the client retries the batch as a Parquet job. Larger batches,
+        strings, mixed storage types and compute operations use jobs from the start. Jobs require
+        object storage in the client's selected workspace.
 
-        Nothing is requested until the first DataFrame is read. Job and download failures
+        Nothing is requested until the first DataFrame is read. Query, job and download failures
         propagate during iteration, including after earlier batches have been yielded. Closing
         the iterator early stops waiting for jobs that are still running.
 
@@ -555,8 +581,8 @@ class PolarsExportHandler:
             resolution: Decimate each channel to samples at this interval (nanoseconds).
                 Mutually exclusive with `buckets`.
             join_batches: If True (default), each yielded DataFrame is the outer-joined merge of
-                all channel groups for a single time slice. If False, raw SQL jobs yield frames
-                of channels with identical sample timestamps within that job and time slice.
+                all channel groups for a single time slice. If False, raw SQL batches yield frames
+                of channels with identical sample timestamps within that batch and time slice.
                 Only sampled channels appear. Compute jobs yield their original channel groups.
                 Within a window, unjoined jobs can yield frames in any order.
 
@@ -570,6 +596,7 @@ class PolarsExportHandler:
                 mixes floats and integers that cannot be represented together without losing
                 precision, or when a joined raw window has several samples for one channel at the
                 same timestamp.
+            NominalError: If a SQL query fails or the client cannot create a job or read its status.
             TimeoutError: If a job is still pending after an hour of polling. The job can continue
                 on the server. The limit applies to each job separately.
             RuntimeError: During iteration if an export job fails or its result cannot

@@ -324,10 +324,12 @@ def datasource_to_dataframe(
 ) -> pd.DataFrame:
     """Read selected channels into one pandas DataFrame indexed by timestamp.
 
-    Two or more uniquely named numeric or string channels use export jobs in the selected workspace.
-    Stored channels with one matching tag set use SQL and Parquet. Other sources use
-    compute. Jobs require object storage. Integer columns with gaps use pandas' nullable
-    ``Int64`` dtype. A failed job raises instead of returning a partial DataFrame.
+    Two or more uniquely named numeric or string channels use the Polars exporter in the
+    selected workspace. It reads small stored numeric batches directly through SQL.
+    Larger reads, strings and compute operations use export jobs that require object storage.
+    Integer columns with gaps use pandas' nullable ``Int64`` dtype. If the SQL result exceeds
+    the service size limit, the exporter retries the batch as a Parquet job. Other failures
+    raise instead of returning a partial DataFrame.
 
     Single-channel requests and selections that include logs or repeated names use CSV.
     Channels with the same name use separate batches in request order. If a batch fails
@@ -354,7 +356,7 @@ def datasource_to_dataframe(
 
     Returns:
         A DataFrame with a UTC timestamp index or numeric offsets when ``relative_to`` is set.
-        Export jobs use ``int64`` for nanoseconds, Python integers in an ``object`` index for
+        The Polars exporter uses ``int64`` for nanoseconds, Python integers in an ``object`` index for
         picoseconds, and ``float64`` for coarser units.
         Empty results retain the requested index type and channel names.
 
@@ -362,7 +364,7 @@ def datasource_to_dataframe(
         ValueError: If a joined export cannot represent the selected samples without loss,
             including when a tag-expanded name matches another requested channel or a
             repeated-name selection cannot be matched to its CSV columns.
-        NominalError: If the client cannot create an export job or read its status.
+        NominalError: If a SQL query fails or the client cannot create a job or read its status.
         TimeoutError: If a job is still pending after an hour. It can continue on the server.
         RuntimeError: If a job fails, its result cannot be downloaded, or CSV batches cannot be joined.
 

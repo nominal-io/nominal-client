@@ -130,14 +130,14 @@ def test_dataframe_converts_large_relative_offsets_exactly(
 
 
 @pytest.mark.parametrize("relative_to", [None, 2**60])
-def test_dataframe_parquet_preserves_sparse_counters(
-    relative_to, dataset, mock_clients, make_channel, make_series_count_response, make_enriched_dataset, monkeypatch
+def test_dataframe_direct_sql_preserves_sparse_counters(
+    relative_to, dataset, mock_clients, make_channel, make_series_count_response, make_enriched_dataset
 ):
-    """Two stored channels share a Parquet job and keep exact counters even with gaps and a timestamp name clash."""
+    """Direct SQL keeps exact counters even with gaps, chunked Arrow bytes and a timestamp name clash."""
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
     mock_clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset(dataset.rid)]
     mock_clients.resolve_default_workspace_rid.return_value = "workspace"
-    mock_clients.sql.Query.return_value = [
+    catalog = [
         MagicMock(
             payload=b'{"channel":"timestamp","kinds":["INT64"],"tag_sets":1}\n'
             b'{"channel":"count","kinds":["INT64"],"tag_sets":1}'
@@ -145,19 +145,15 @@ def test_dataframe_parquet_preserves_sparse_counters(
     ]
     counter = 2**60 + 1
     payload = BytesIO()
-    pl.DataFrame({"ts": [-1, 0], "channel": ["timestamp", "count"], "value": [counter, counter + 1]}).with_columns(
+    pl.DataFrame({"ts": [-1, 0], "channel": [0, 1], "value": [counter, counter + 1]}).with_columns(
         pl.col("ts").cast(pl.Datetime("ns"))
-    ).write_parquet(payload)
-
-    requests = []
-
-    @contextmanager
-    def download(_, request, _stop):
-        requests.append(request)
-        payload.seek(0)
-        yield payload
-
-    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
+    ).write_ipc_stream(payload)
+    data = payload.getvalue()
+    mock_clients.sql.Query.side_effect = [
+        catalog,
+        [MagicMock(payload=b'{"n":2}')],
+        [MagicMock(payload=data[:13]), MagicMock(payload=data[13:])],
+    ]
     result = datasource_to_dataframe(
         dataset,
         channels=[make_channel("timestamp"), make_channel("count")],
@@ -167,10 +163,14 @@ def test_dataframe_parquet_preserves_sparse_counters(
         tags={"flight": "a"},
     )
 
-    (request,) = requests
-    assert request.settings.file_format == jobs.EXPORT_FILE_FORMAT_PARQUET
-    assert "FROM points_int" in request.sql.query and "tags['flight'] = 'a'" in request.sql.query
-    assert "ts <= TIMESTAMP '1970-01-01 00:00:00" in request.sql.query
+    mock_clients.export_jobs.CreateExportJob.assert_not_called()
+    _, count, read = mock_clients.sql.Query.call_args_list
+    assert "LIMIT 6000001" in count.args[0].query
+    for call in (count, read):
+        query = call.args[0].query
+        assert "FROM points_int" in query and "tags['flight'] = 'a'" in query
+        assert "ts <= TIMESTAMP '1970-01-01 00:00:00" in query
+    assert "LIMIT" not in read.args[0].query
     expected = pd.DataFrame(
         {"timestamp": pd.array([counter, None], dtype="Int64"), "count": pd.array([None, counter + 1], dtype="Int64")},
         index=pd.DatetimeIndex([-1, 0], dtype="datetime64[ns, UTC]", name="timestamp"),

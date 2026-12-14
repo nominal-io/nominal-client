@@ -55,7 +55,10 @@ def _native_clock_frames(points: pl.DataFrame, names: Sequence[str], time_col: s
     frames = []
     for i in range(clocks.height):
         samples = clocks["value"][i]
-        values = {name: samples[j].alias(name) for j, name in enumerate(clocks["channel"][i])}
+        values = {}
+        for j, column in enumerate(clocks["channel"][i]):
+            name = names[column] if isinstance(column, int) else column
+            values[name] = samples[j].alias(name)
         columns = [values[name] for name in names if name in values]
         frames.append(pl.DataFrame([clocks["ts"][i].alias(time_col), *columns]))
     return frames
@@ -89,18 +92,18 @@ def _wide_frame(df: pl.DataFrame, time_col: str, schema: Mapping[str, type[pl.Da
 
 
 def read_raw_frames(
-    file: BinaryIO, channels: Sequence[Channel], time_col: str, joined: bool, mixed_numeric: bool
+    points: pl.DataFrame, channels: Sequence[Channel], time_col: str, joined: bool, mixed_numeric: bool
 ) -> list[pl.DataFrame]:
     """Turn one raw SQL result into frames with one column per channel.
 
     Args:
-        file: Parquet file of long-format samples, as selected by `raw_export_query`.
+        points: Long-format samples keyed by channel name (Parquet) or request index (Arrow).
         channels: Channels the job requested, all from one dataset.
         time_col: Name for the integer nanosecond timestamp column.
         joined: If True, return one frame holding every requested channel, with nulls where a
             channel has no sample. If False, return one frame per distinct set of sample times,
             holding only channels that have samples.
-        mixed_numeric: Whether the file carries the extra ``integer_value`` column of a channel
+        mixed_numeric: Whether the result carries the extra ``integer_value`` column of a channel
             stored as both integers and floats.
 
     Raises:
@@ -108,10 +111,6 @@ def read_raw_frames(
             joined result has two samples for the same channel and timestamp.
     """
     names = [ch.name for ch in channels]
-    columns = None
-    if not joined and len(names) == 1:
-        columns = ["ts", "value", "integer_value"] if mixed_numeric else ["ts", "value"]
-    points = pl.read_parquet(file, columns=columns)
     if points.is_empty():
         if not joined:
             return []
@@ -135,6 +134,9 @@ def read_raw_frames(
             "A channel has several samples at the same timestamp, which a joined frame cannot hold. "
             "Use join_batches=False."
         ) from error
+    if points.schema["channel"].is_integer():
+        # Restore names once per column, after pivoting. An empty channel has no pivot column.
+        wide = wide.rename({col: names[int(col)] for col in wide.columns if col != time_col})
     return [_wide_frame(wide, time_col, dict.fromkeys(names, points.schema["value"]))]
 
 
