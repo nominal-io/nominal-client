@@ -1,3 +1,4 @@
+import gzip
 from contextlib import contextmanager
 from io import BytesIO
 from unittest.mock import MagicMock
@@ -6,6 +7,7 @@ import pandas as pd
 import polars as pl
 import pytest
 
+from nominal.core.channel import ChannelDataType
 from nominal.core.dataset import Dataset
 from nominal.protos.datasets.v1 import datasets_pb2
 from nominal.protos.exportjobs.v1 import export_jobs_pb2 as jobs
@@ -15,6 +17,21 @@ from nominal.thirdparty.pandas import datasource_to_dataframe
 @pytest.fixture
 def dataset(mock_clients):
     return Dataset._from_proto(mock_clients, datasets_pb2.Dataset(rid="ds-1"))
+
+
+def test_dataframe_log_selection_uses_each_csv_batch_clock(dataset, mock_clients, make_channel):
+    """A channel named timestamp changes the CSV time column only in its own request."""
+    channels = [make_channel("timestamp"), make_channel("event", ChannelDataType.LOG)]
+    mock_clients.dataexport.export_channel_data.side_effect = [
+        BytesIO(b"timestamp.1,timestamp\n2026-01-01T00:00:00Z,12.5\n"),
+        BytesIO(b"timestamp,event\n2026-01-01T00:00:00Z,start\n"),
+    ]
+    result = datasource_to_dataframe(dataset, channels=channels, channel_batch_size=1, enable_gzip=False)
+    assert result.index.name == "timestamp"
+    assert result.index.tolist() == [pd.Timestamp("2026-01-01T00:00:00Z")]
+    assert result["timestamp"].tolist() == [12.5]
+    assert result["event"].tolist() == ["start"]
+    mock_clients.export_jobs.CreateExportJob.assert_not_called()
 
 
 @pytest.mark.parametrize("relative_to", [None, 2**60])
@@ -68,14 +85,44 @@ def test_dataframe_parquet_preserves_sparse_counters(
     pd.testing.assert_frame_equal(result, expected)
 
 
-def test_dataframe_no_matching_series(dataset, mock_clients, make_channel, make_series_count_response):
-    """A multi-channel selection with no matching data keeps its columns and creates no jobs."""
+@pytest.mark.parametrize(
+    ("origin", "unit", "dtype"),
+    [(None, "nanoseconds", "datetime64[ns, UTC]"), (0, "nanoseconds", "int64"), (0, "milliseconds", "float64")],
+)
+def test_dataframe_no_matching_series(
+    dataset, mock_clients, make_channel, make_series_count_response, origin, unit, dtype
+):
+    """An empty selection keeps its columns and requested clock without starting a job."""
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([0, 0])
-    result = datasource_to_dataframe(dataset, channels=[make_channel("a"), make_channel("b")])
-    assert result.empty and result.columns.tolist() == ["a", "b"]
-    assert result.index.name == "timestamp"
+    result = datasource_to_dataframe(
+        dataset, channels=[make_channel("timestamp"), make_channel("b")], relative_to=origin, relative_resolution=unit
+    )
+    assert result.empty and result.columns.tolist() == ["timestamp", "b"]
+    pd.testing.assert_index_equal(result.index, pd.Index([], dtype=dtype, name="timestamp"))
     mock_clients.export_jobs.CreateExportJob.assert_not_called()
     mock_clients.dataexport.export_channel_data.assert_not_called()
+
+
+def test_dataframe_compute_keeps_string_values_and_column_order(
+    dataset, mock_clients, make_channel, make_series_count_response, monkeypatch
+):
+    """Compute preserves literal strings, fractional offsets and an unsampled column in selection order."""
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([None, 0, None])
+    mock_clients.resolve_default_workspace_rid.return_value = "workspace"
+
+    @contextmanager
+    def download(_, request, _stop):
+        assert request.HasField("compute")
+        yield BytesIO(gzip.compress(b"timestamp,0,1\n0,NA,2.5\n1500000,001,3.5\n"))
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
+    channels = [make_channel("code", ChannelDataType.STRING), make_channel("missing"), make_channel("speed")]
+    result = datasource_to_dataframe(dataset, channels=channels, relative_to=0, relative_resolution="milliseconds")
+    assert result.columns.tolist() == ["code", "missing", "speed"]
+    assert result["code"].tolist() == ["NA", "001"]
+    assert result["missing"].isna().all()
+    assert result["speed"].tolist() == [2.5, 3.5]
+    pd.testing.assert_index_equal(result.index, pd.Index([0.0, 1.5], name="timestamp"))
 
 
 def test_dataframe_propagates_compute_job_failure(dataset, mock_clients, make_channel, make_series_count_response):

@@ -241,13 +241,19 @@ def _to_pandas_timestamp(timestamp: time_pb2.Timestamp) -> pd.Timestamp:
     return pd.Timestamp(timestamp.seconds, unit="s", tz="UTC") + pd.Timedelta(timestamp.nanos, unit="ns")
 
 
-_EXPORTED_TIMESTAMP_COL_NAME = "timestamp"
+def _empty_dataframe(names: Sequence[str], timestamp_type: _AnyExportableTimestampType) -> pd.DataFrame:
+    """Keep the requested time axis and channel names even when there are no rows."""
+    dtype = "datetime64[ns, UTC]"
+    if isinstance(timestamp_type, ts.Relative):
+        dtype = "int64" if timestamp_type.unit == "nanoseconds" else "float64"
+    return pd.DataFrame(columns=list(dict.fromkeys(names)), index=pd.Index([], dtype=dtype, name="timestamp"))
 
 
 def _joined_dataframe(
-    frame: pl.DataFrame, time_column: str, names: list[str], timestamp_type: _AnyExportableTimestampType
+    frame: pl.DataFrame, names: list[str], timestamp_type: _AnyExportableTimestampType
 ) -> pd.DataFrame:
     """Convert one joined export without requiring PyArrow or rounding nullable integers."""
+    time_column, *columns = frame.columns
     # Convert the physical clock first. Polars 1.0 can crash on timezone-aware to_numpy().
     clock = pd.to_datetime(frame[time_column].cast(pl.Int64).to_numpy(), unit="ns", utc=True).rename("timestamp")
     index: pd.Index = clock
@@ -260,18 +266,20 @@ def _joined_dataframe(
         index = pd.Index(offsets, name="timestamp")
 
     data: dict[str, object] = {}
-    for name in frame.columns:
-        if name == time_column:
-            continue
+    for name in columns:
         values = frame[name]
         if values.dtype == pl.Int64 and values.null_count():
             # NumPy represents an integer column with gaps as floats, losing precision above 2**53.
-            data[name] = pd.arrays.IntegerArray(values.fill_null(0).to_numpy(), values.is_null().to_numpy())
+            # Use expressions because Polars 1.34's Series.fill_null and is_null return None on Python 3.15.
+            column = pl.lit(values)
+            integers, missing = pl.select(
+                column.fill_null(0).alias("values"), column.is_null().alias("mask")
+            ).get_columns()
+            data[name] = pd.arrays.IntegerArray(integers.to_numpy(), missing.to_numpy())
         else:
             data[name] = values.to_numpy()
     # The planner skips channels without data and compute can expand a name into several tagged columns.
-    columns = list(dict.fromkeys([*names, *data]))
-    return pd.DataFrame(data, index=index, columns=columns)
+    return pd.DataFrame(data, index=index, columns=list(dict.fromkeys([*names, *data])))
 
 
 def datasource_to_dataframe(
@@ -318,6 +326,7 @@ def datasource_to_dataframe(
 
     Returns:
         A DataFrame with a UTC timestamp index or numeric offsets when ``relative_to`` is set.
+        Empty results retain the requested index type and channel names.
 
     Raises:
         ValueError: If a joined export cannot represent the selected samples without loss.
@@ -348,13 +357,12 @@ def datasource_to_dataframe(
             "are provided to 'datasource_to_dataframe'."
         )
 
+    names = [channel.name for channel in channels]
+    timestamp_type = ts._to_export_timestamp_type(relative_to, relative_resolution)
     if not channels:
         logger.warning("Requested data for no columns: returning empty dataframe")
-        return pd.DataFrame({_EXPORTED_TIMESTAMP_COL_NAME: []}).set_index(_EXPORTED_TIMESTAMP_COL_NAME)
+        return _empty_dataframe(names, timestamp_type)
 
-    names = [channel.name for channel in channels]
-    renamed_timestamp_col = _get_exported_timestamp_channel(names)
-    timestamp_type = ts._to_export_timestamp_type(relative_to, relative_resolution)
     if len(channels) > 1 and all(ch.data_type in POLARS_TYPES for ch in channels):
         # Dataset exposes only its resource protocol, but carries the originating client's full bundle.
         client = NominalClient(cast(ClientsBunch, datasource._clients))
@@ -371,9 +379,9 @@ def datasource_to_dataframe(
             )
         )
         if not frames:
-            return pd.DataFrame(columns=names, index=pd.Index([], name="timestamp"))
+            return _empty_dataframe(names, timestamp_type)
         (frame,) = frames
-        return _joined_dataframe(frame, renamed_timestamp_col, names, timestamp_type)
+        return _joined_dataframe(frame, names, timestamp_type)
 
     def _export_channel_batch(channel_batch: tuple[Channel, ...]) -> pd.DataFrame:
         export_request = _construct_export_request(
@@ -388,22 +396,20 @@ def datasource_to_dataframe(
             BinaryIO,
             datasource._clients.dataexport.export_channel_data(datasource._clients.auth_header, export_request),
         )
-        batch_df = pd.DataFrame(pd.read_csv(export_response, compression="gzip" if enable_gzip else "infer"))
+        channel_names = [ch.name for ch in channel_batch]
+        batch_df = pd.read_csv(export_response, compression="gzip" if enable_gzip else "infer")
         if batch_df.empty:
-            channel_names = [ch.name for ch in channel_batch]
             logger.warning(
                 "No data found for export for channels %s from datasource %s",
                 channel_names,
                 datasource.rid,
             )
-            return pd.DataFrame({col: [] for col in channel_names + [_EXPORTED_TIMESTAMP_COL_NAME]}).set_index(
-                _EXPORTED_TIMESTAMP_COL_NAME
-            )
-        else:
-            if relative_to is None:
-                batch_df[renamed_timestamp_col] = pd.to_datetime(batch_df[renamed_timestamp_col], format="ISO8601")
+            return _empty_dataframe(channel_names, timestamp_type)
 
-            return batch_df.set_index(renamed_timestamp_col)
+        time_col = _get_exported_timestamp_channel(channel_names)
+        if relative_to is None:
+            batch_df[time_col] = pd.to_datetime(batch_df[time_col], format="ISO8601", utc=True)
+        return batch_df.set_index(time_col).rename_axis("timestamp")
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=num_workers) as pool:
         df_futures = {
@@ -428,21 +434,15 @@ def datasource_to_dataframe(
                 all_dataframes.append(df_future.result())
 
     if not all_dataframes:
-        logger.warning(f"No data found for export from datasource {datasource.rid}")
-        all_column_names = [_EXPORTED_TIMESTAMP_COL_NAME] + [ch.name for ch in channels]
-        return pd.DataFrame({col: [] for col in all_column_names}).set_index(_EXPORTED_TIMESTAMP_COL_NAME)
+        logger.warning("No data found for export from datasource %s", datasource.rid)
+        return _empty_dataframe(names, timestamp_type)
 
     try:
-        result_df = pd.concat(all_dataframes, axis=1, join="outer", sort=True)
+        return pd.concat(all_dataframes, axis=1, join="outer", sort=True)
     except Exception as ex:
         raise RuntimeError(
             "Failed to join dataframe chunks-- ensure you have properly specified the tags for your datascope"
         ) from ex
-
-    if renamed_timestamp_col is not None:
-        result_df.index = result_df.index.rename(_EXPORTED_TIMESTAMP_COL_NAME)
-
-    return result_df
 
 
 def _construct_export_request(
