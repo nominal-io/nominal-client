@@ -245,7 +245,7 @@ def _empty_dataframe(names: Sequence[str], timestamp_type: _AnyExportableTimesta
     """Keep the requested time axis and channel names even when there are no rows."""
     dtype = "datetime64[ns, UTC]"
     if isinstance(timestamp_type, ts.Relative):
-        dtype = "int64" if timestamp_type.unit == "nanoseconds" else "float64"
+        dtype = "int64" if timestamp_type.unit in ("nanoseconds", "picoseconds") else "float64"
     return pd.DataFrame(columns=list(dict.fromkeys(names)), index=pd.Index([], dtype=dtype, name="timestamp"))
 
 
@@ -261,8 +261,18 @@ def _joined_dataframe(
         # The Polars relative format uses floats, which round large nanosecond offsets.
         origin = ts._SecondsNanos.from_flexible(timestamp_type.start).to_nanoseconds()
         offsets = (clock - pd.Timestamp(origin, unit="ns", tz="UTC")).to_numpy(dtype="int64")
-        if timestamp_type.unit != "nanoseconds":
-            offsets = offsets / NANOSECONDS_PER_UNIT[timestamp_type.unit]
+        if timestamp_type.unit == "picoseconds":
+            # Promote to Python integers before multiplying if the result would overflow int64.
+            if abs(offsets).max() > (2**63 - 1) // 1000:
+                offsets = offsets.astype(object)
+            offsets = offsets * 1000
+        elif timestamp_type.unit != "nanoseconds":
+            # Dividing nanoseconds as floats can turn an exact microsecond into a fraction.
+            scale = int(NANOSECONDS_PER_UNIT[timestamp_type.unit])
+            whole, rest = divmod(abs(offsets), scale)
+            scaled = whole + rest / scale if rest.any() else whole
+            scaled[offsets < 0] *= -1
+            offsets = scaled
         index = pd.Index(offsets, name="timestamp")
 
     data: dict[str, object] = {}
@@ -299,12 +309,15 @@ def datasource_to_dataframe(
 ) -> pd.DataFrame:
     """Read selected channels into one pandas DataFrame indexed by timestamp.
 
-    Two or more numeric or string channels use export jobs in the selected workspace.
+    Two or more uniquely named numeric or string channels use export jobs in the selected workspace.
     Stored channels with one matching tag set use SQL and Parquet. Other sources use
     compute. Jobs require object storage. Integer columns with gaps use pandas' nullable
     ``Int64`` dtype. A failed job raises instead of returning a partial DataFrame.
 
-    Single-channel requests and selections that include logs use CSV.
+    Single-channel requests and selections that include logs or repeated names use CSV.
+    With repeated names, each channel gets a separate column in request order and a
+    failed request raises to preserve that order. Other CSV requests log and omit failed
+    batches, so the result can be partial or empty.
 
     Args:
         datasource: The datasource to download data from
@@ -329,8 +342,11 @@ def datasource_to_dataframe(
         Empty results retain the requested index type and channel names.
 
     Raises:
-        ValueError: If a joined export cannot represent the selected samples without loss.
-        RuntimeError: If an export job fails or its result cannot be downloaded.
+        ValueError: If a joined export cannot represent the selected samples without loss,
+            including when a tag-expanded name matches another requested channel.
+        NominalError: If the client cannot create an export job or read its status.
+        TimeoutError: If a job is still pending after an hour. It can continue on the server.
+        RuntimeError: If a job fails, its result cannot be downloaded, or CSV batches cannot be joined.
 
     Example:
         ```python
@@ -363,7 +379,11 @@ def datasource_to_dataframe(
         logger.warning("Requested data for no columns: returning empty dataframe")
         return _empty_dataframe(names, timestamp_type)
 
-    if len(channels) > 1 and all(ch.data_type in POLARS_TYPES for ch in channels):
+    repeated_names = len(set(names)) != len(names)
+    if repeated_names:
+        # Joined jobs require unique names. Keep duplicate labels in separate CSV batches.
+        channel_batch_size = 1
+    elif len(channels) > 1 and all(ch.data_type in POLARS_TYPES for ch in channels):
         # Dataset exposes only its resource protocol, but carries the originating client's full bundle.
         client = NominalClient(cast(ClientsBunch, datasource._clients))
         handler = PolarsExportHandler(client, num_workers=num_workers, channels_per_request=channel_batch_size)
@@ -418,11 +438,12 @@ def datasource_to_dataframe(
         }
 
         all_dataframes = []
-        for df_future in concurrent.futures.as_completed(df_futures):
-            channel_batch = df_futures[df_future]
-
+        for df_future, channel_batch in df_futures.items():
             ex = df_future.exception()
             if ex is not None:
+                if repeated_names:
+                    # Dropping a column could silently identify the next one as the wrong dataset.
+                    raise ex
                 logger.error(
                     "Failed exporting data for channels %s from datasource %s",
                     [ch.name for ch in channel_batch],

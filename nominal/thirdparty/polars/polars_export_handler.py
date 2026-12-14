@@ -128,6 +128,7 @@ class _ExportJob:
         raw_kind: Point table to read with raw SQL, or None to use compute.
         ambiguous_channels: Names of multi-series channels that may have distinct tag sets.
             Raw SQL cannot merge series, so each job checks these again for its own bounds.
+        reserved_names: All requested column names in a joined export, including empty channels.
     """
 
     channels: Sequence[Channel]
@@ -138,6 +139,7 @@ class _ExportJob:
 
     raw_kind: RawSource | None = None
     ambiguous_channels: frozenset[str] = frozenset()
+    reserved_names: frozenset[str] = frozenset()
 
     def resolve_sources(self) -> Iterator[Self]:
         """Yield the jobs to run in place of this one, moving channels to compute where needed.
@@ -235,7 +237,7 @@ def _export_job(
                 batch.resolution,
             )
             with download_export(client, request, stop) as file:
-                frames.extend(read_compute_frames(file, wire_channels, time_col, join_batches))
+                frames.extend(read_compute_frames(file, wire_channels, time_col, join_batches, batch.reserved_names))
     if logger.isEnabledFor(logging.DEBUG):
         logger.debug(
             "Export window [%d, %d], %d channels returned %d frames, %d bytes before joining",
@@ -315,6 +317,7 @@ class PolarsExportHandler:
         """
         started = time.monotonic()
         tags = dict(tags or {})
+        reserved_names = frozenset(ch.name for ch in channels) if join_batches else frozenset()
 
         matches = _channels_with_series_counts(
             channels,
@@ -390,7 +393,14 @@ class PolarsExportHandler:
                 )
                 for bounds in slices:
                     job = _ExportJob(
-                        batch, bounds, tags, buckets, resolution, raw_kind=kind, ambiguous_channels=recheck
+                        batch,
+                        bounds,
+                        tags,
+                        buckets,
+                        resolution,
+                        raw_kind=kind,
+                        ambiguous_channels=recheck,
+                        reserved_names=reserved_names,
                     )
                     yield from job.fit_query_limit()
 

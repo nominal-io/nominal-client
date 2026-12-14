@@ -27,9 +27,15 @@ df = datasource_to_dataframe(dataset, channel_exact_match=["temperature"], start
 
 Leave out the filters to read every channel. `start` and `end` also take datetimes and epoch nanoseconds.
 
-When you select two or more numeric or string channels, the client runs export jobs in your selected workspace. These jobs require object storage. Stored channels with one matching tag set use SQL and Parquet, preserving integer counters and strings such as `"NA"`. Other sources use compute. If a job fails, the call raises an error so you can retry the whole selection.
+When you select two or more uniquely named numeric or string channels, the client runs export jobs in your selected workspace. Stored channels with one matching tag set use SQL and Parquet, preserving integer counters and strings such as `"NA"`. Other sources use compute. If a job fails, the call raises an error so you can retry the whole selection.
 
-A single channel or a selection that includes logs uses CSV. For large exports that you want to read in smaller time windows, use the Polars handler below.
+```{note}
+If you're upgrading from CSV exports, select a workspace and ask your administrator to configure object storage for export jobs. The client doesn't retry failed jobs over CSV.
+```
+
+Single channels and selections that include logs still use CSV. The client logs and skips failed CSV batches, so check that the result contains all the columns you requested.
+
+Repeated names also use CSV. If two datasets each have an `rpm` channel, passing both in `channels` returns two `rpm` columns in the order requested. Use `df.iloc[:, 0]` and `df.iloc[:, 1]` to distinguish them. The call raises if either request fails so the columns can't shift position.
 
 For charts of long recordings, read fewer points with [Decimate data](/guides/datasets/decimating-data.md).
 

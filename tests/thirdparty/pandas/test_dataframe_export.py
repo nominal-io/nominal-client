@@ -34,6 +34,78 @@ def test_dataframe_log_selection_uses_each_csv_batch_clock(dataset, mock_clients
     mock_clients.export_jobs.CreateExportJob.assert_not_called()
 
 
+def test_dataframe_same_name_across_datasets_preserves_selection_order(dataset, mock_clients, make_channel):
+    """Channels with the same name can still be read as separate CSV columns."""
+    channels = [make_channel("rpm", data_source=rid) for rid in ("engine", "pump")]
+    mock_clients.dataexport.export_channel_data.side_effect = [
+        BytesIO(b"timestamp,rpm\n2026-01-01T00:00:00Z,100\n"),
+        BytesIO(b"timestamp,rpm\n2026-01-01T00:00:00Z,200\n"),
+    ]
+    result = datasource_to_dataframe(dataset, channels=channels, enable_gzip=False)
+    assert result.columns.tolist() == ["rpm", "rpm"]
+    assert result.iloc[0].tolist() == [100, 200]
+    mock_clients.export_jobs.CreateExportJob.assert_not_called()
+
+
+def test_dataframe_does_not_shift_same_name_columns_after_failure(dataset, mock_clients, make_channel):
+    """A missing first column would make the pump look like the engine."""
+    channels = [make_channel("rpm", data_source=rid) for rid in ("engine", "pump")]
+    mock_clients.dataexport.export_channel_data.side_effect = [
+        RuntimeError("engine failed"),
+        BytesIO(b"timestamp,rpm\n2026-01-01T00:00:00Z,200\n"),
+    ]
+    with pytest.raises(RuntimeError, match="engine failed"):
+        datasource_to_dataframe(dataset, channels=channels, enable_gzip=False)
+
+
+def test_tag_expansion_cannot_impersonate_an_empty_channel(
+    dataset, mock_clients, make_channel, make_series_count_response, monkeypatch
+):
+    """An omitted channel still reserves its name against other channels' tag suffixes."""
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([None, 0])
+    mock_clients.resolve_default_workspace_rid.return_value = "workspace"
+
+    @contextmanager
+    def download(_, request, _stop):
+        yield BytesIO(gzip.compress(b"timestamp,0_region_eu\n1,3.5\n"))
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
+    with pytest.raises(ValueError, match="speed_region_eu"):
+        datasource_to_dataframe(dataset, channels=[make_channel("speed"), make_channel("speed_region_eu")])
+
+
+@pytest.mark.parametrize(
+    ("ns", "unit", "expected"),
+    [
+        (1_767_225_600_000_016_000, "microseconds", 1_767_225_600_000_016),
+        (86_400_000_000_001, "picoseconds", 86_400_000_000_001_000),
+        (1_767_225_600_000_000_001, "picoseconds", 1_767_225_600_000_000_001_000),
+        (-1, "seconds", -1e-9),
+    ],
+)
+def test_dataframe_converts_large_relative_offsets_exactly(
+    dataset, mock_clients, make_channel, make_series_count_response, monkeypatch, ns, unit, expected
+):
+    """Scale offsets before floating-point conversion, including picoseconds beyond int64."""
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([None, None])
+    mock_clients.resolve_default_workspace_rid.return_value = "workspace"
+
+    @contextmanager
+    def download(_, request, _stop):
+        yield BytesIO(gzip.compress(f"timestamp,0,1\n{ns},1,2\n".encode()))
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
+    result = datasource_to_dataframe(
+        dataset,
+        channels=[make_channel("a"), make_channel("b")],
+        start=ns,
+        end=ns,
+        relative_to=0,
+        relative_resolution=unit,
+    )
+    assert result.index.tolist() == [expected]
+
+
 @pytest.mark.parametrize("relative_to", [None, 2**60])
 def test_dataframe_parquet_preserves_sparse_counters(
     relative_to, dataset, mock_clients, make_channel, make_series_count_response, make_enriched_dataset, monkeypatch

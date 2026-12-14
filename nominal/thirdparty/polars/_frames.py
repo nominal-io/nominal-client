@@ -139,7 +139,11 @@ def read_raw_frames(
 
 
 def read_compute_frames(
-    file: BinaryIO, channels: Mapping[str, Channel], time_col: str, joined: bool
+    file: BinaryIO,
+    channels: Mapping[str, Channel],
+    time_col: str,
+    joined: bool,
+    reserved_names: frozenset[str] = frozenset(),
 ) -> list[pl.DataFrame]:
     """Turn one compute result into a single typed frame, or no frame for an empty unjoined result.
 
@@ -149,6 +153,7 @@ def read_compute_frames(
         channels: Requested channels keyed by their column name in the file.
         time_col: Name for the integer nanosecond timestamp column.
         joined: Whether an empty result should still yield a frame with the requested columns.
+        reserved_names: Names a tag expansion cannot use, even if they are absent from this job.
 
     Raises:
         ValueError: If a per-series column would take the name of another requested channel.
@@ -165,7 +170,7 @@ def read_compute_frames(
         wire_name, separator, tags = column.partition("_")
         name = channels[wire_name].name
         output_name = name + separator + tags
-        if separator and output_name in schema:
+        if separator and (output_name in schema or output_name in reserved_names):
             raise ValueError(f"Tag-expanded column {output_name!r} matches a requested channel name")
         columns.append(pl.col(column).cast(schema[name]).alias(output_name))
     return [_wide_frame(csv.select(columns), time_col, schema)]
