@@ -21,6 +21,7 @@ from __future__ import annotations
 from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
+from time import monotonic, sleep
 from typing import Callable
 from uuid import uuid4
 
@@ -33,8 +34,8 @@ from nominal.core.dataset import Dataset
 from nominal.core.retention import KeepForever, KeepUntilExpiry
 from nominal.exceptions import NominalFailedPreconditionError, NominalPermissionDeniedError
 from nominal.thirdparty.pandas import channel_to_series, datasource_to_dataframe
-from nominal.ts import ISO_8601, _SecondsNanos
-from tests.e2e import POLL_INTERVAL, DefaultBackedDatasets, _create_random_start_end, create_legacy_dataset
+from nominal.ts import _SecondsNanos
+from tests.e2e import DefaultBackedDatasets, _create_random_start_end
 
 ArchiveFn = Callable[[object], None]
 
@@ -224,9 +225,20 @@ def test_get_channel(ingested_dataset: Dataset):
     assert c.description is None
 
 
-def test_get_channel_pandas(ingested_dataset: Dataset, csv_data):
+@pytest.fixture(scope="module")
+def exportable_dataset(ingested_dataset: Dataset) -> Dataset:
+    """Wait once for the export service to see the ingested CSV before testing pandas conversions."""
+    deadline = monotonic() + 90
+    while datasource_to_dataframe(ingested_dataset).empty:
+        if monotonic() >= deadline:
+            pytest.fail(f"Dataset {ingested_dataset.rid} still exported zero rows 90 seconds after ingestion")
+        sleep(1)
+    return ingested_dataset
+
+
+def test_get_channel_pandas(exportable_dataset: Dataset, csv_data):
     """Converting a channel to a pandas Series produces values identical to the original CSV."""
-    c = ingested_dataset.get_channel("temperature")
+    c = exportable_dataset.get_channel("temperature")
     s = channel_to_series(c)
     assert s.name == c.name == "temperature"
     assert s.index.name == "timestamp"
@@ -239,19 +251,19 @@ def test_get_channel_pandas(ingested_dataset: Dataset, csv_data):
     assert s.equals(df["temperature"])
 
 
-def test_get_dataset_pandas(ingested_dataset: Dataset, csv_data):
+def test_get_dataset_pandas(exportable_dataset: Dataset, csv_data):
     """Converting a full dataset to a DataFrame matches the original CSV; channel_exact_match filters columns."""
     expected_data = pd.read_csv(BytesIO(csv_data), index_col="timestamp", parse_dates=["timestamp"])
     for col in expected_data.columns:
         expected_data[col] = expected_data[col].astype(float)
 
-    df = datasource_to_dataframe(ingested_dataset)
+    df = datasource_to_dataframe(exportable_dataset)
     df_sorted = df.reindex(expected_data.columns, axis=1)
     pd.testing.assert_frame_equal(df_sorted, expected_data)
 
     # channel_exact_match filters to channels whose names contain ALL listed substrings;
     # "relative" AND "minutes" matches only "relative_minutes"
-    df2 = datasource_to_dataframe(ingested_dataset, channel_exact_match=["relative", "minutes"])
+    df2 = datasource_to_dataframe(exportable_dataset, channel_exact_match=["relative", "minutes"])
     pd.testing.assert_frame_equal(df2, expected_data[["relative_minutes"]])
 
 
@@ -343,16 +355,9 @@ def test_add_video_to_asset_and_get_by_scope_name(client: NominalClient, archive
     assert asset.get_video(VIDEO_REF).rid == video.rid
 
 
-def test_download_dataset_file_roundtrips_to_disk(
-    client: NominalClient, csv_data: bytes, tmp_path: Path, archive: Callable[..., None]
-) -> None:
-    """Uploading a CSV and downloading it via MultipartFileDownloader produces byte-identical content on disk."""
-    ds = create_legacy_dataset(client, f"dataset-{uuid4()}")
-    archive(ds)
-
-    dataset_file = ds.add_from_io(BytesIO(csv_data), "timestamp", ISO_8601)
-    dataset_file.poll_until_ingestion_completed(interval=POLL_INTERVAL)
-
+def test_download_dataset_file_roundtrips_to_disk(ingested_dataset: Dataset, csv_data: bytes, tmp_path: Path) -> None:
+    """Downloading the shared ingested CSV produces byte-identical content on disk."""
+    (dataset_file,) = ingested_dataset.list_files()
     output_path = dataset_file.download(tmp_path)
 
     assert output_path.exists()

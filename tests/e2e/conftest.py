@@ -17,8 +17,7 @@ Shared data fixtures
 
 Shared resource fixtures
 ------------------------
-``ingested_dataset`` — a single session-scoped dataset ingested from csv_data; shared
-                       by all read-only channel/pandas tests to avoid redundant ingest calls.
+``ingested_dataset`` — the single-file dataset from default_backed_datasets used for read-only checks.
 ``default_backed_datasets`` — the datasets ingested into the environment's default backing,
                        uploaded together so their ingest waits overlap.
 
@@ -41,7 +40,7 @@ import pytest
 from nominal.core import NominalClient
 from nominal.core.dataset import Dataset
 from nominal.core.dataset_file import DatasetFile, IngestStatus
-from tests.e2e import POLL_INTERVAL, DefaultBackedDatasets, create_legacy_dataset
+from tests.e2e import POLL_INTERVAL, DefaultBackedDatasets
 from tests.e2e.credentials import with_temporary_api_key
 
 
@@ -97,17 +96,9 @@ def archive(request):
 
 
 @pytest.fixture(scope="session")
-def ingested_dataset(client: NominalClient, csv_data: bytes) -> Iterator[Dataset]:
-    """A LEGACY-backed dataset shared across the read-only channel/pandas tests."""
-    ds = create_legacy_dataset(client, f"dataset-e2e-readonly-{uuid4().hex[:8]}")
-    try:
-        dataset_file = ds.add_from_io(BytesIO(csv_data), "timestamp", "iso_8601").poll_until_ingestion_completed(
-            interval=POLL_INTERVAL
-        )
-        assert dataset_file.ingest_status == IngestStatus.SUCCESS
-        yield ds
-    finally:
-        ds.archive()
+def ingested_dataset(default_backed_datasets: DefaultBackedDatasets) -> Dataset:
+    """The default-backed dataset containing exactly one copy of csv_data."""
+    return default_backed_datasets.vehicle_a
 
 
 def _archive_all(datasets: Sequence[Dataset]) -> None:
