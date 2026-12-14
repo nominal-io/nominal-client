@@ -148,20 +148,16 @@ def channel_to_series(
     enable_gzip: bool = True,
     tags: Mapping[str, str] | None = None,
 ) -> pd.Series[Any]:
-    """Retrieve the channel data as a pandas.Series.
+    """Read the channel as a pandas Series named after the channel.
 
-    The index of the series is the timestamp of the data.
-    The index name is "timestamp" and the series name is the channel name.
-
-    Use `relative_to` and `relative_resolution` to return timestamps relative to the given epoch.
+    The ``timestamp`` index uses UTC even when the series is empty. Pass ``relative_to`` to
+    get numeric offsets from that time in the units specified by ``relative_resolution``.
 
     Example:
         ```python
         s = channel_to_series(channel)
         print(s.name, "mean:", s.mean())
         ```
-
-
     """
     start_time = ts._MIN_TIMESTAMP.to_api() if start is None else ts._SecondsNanos.from_flexible(start).to_api()
     end_time = ts._MAX_TIMESTAMP.to_api() if end is None else ts._SecondsNanos.from_flexible(end).to_api()
@@ -173,9 +169,10 @@ def channel_to_series(
         enable_gzip=enable_gzip,
         tags=tags,
     )
-    df = pd.read_csv(
-        body, parse_dates=["timestamp"], index_col="timestamp", compression="gzip" if enable_gzip else "infer"
-    )
+    df = pd.read_csv(body, index_col="timestamp", compression="gzip" if enable_gzip else "infer")
+    if relative_to is None:
+        # Exported ISO timestamps vary in fractional-second precision, so a single inferred format can't parse them.
+        df.index = pd.to_datetime(df.index, format="ISO8601", utc=True)
     return df[channel.name]
 
 
