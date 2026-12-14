@@ -11,7 +11,7 @@ from nominal.protos.datasets.v1 import datasets_pb2
 from nominal.protos.types.time import time_pb2
 from nominal.thirdparty.matlab import export_channels_to_matlab
 from nominal.thirdparty.pandas import channel_to_series, datasource_to_dataframe
-from nominal.ts import Relative
+from nominal.ts import _MAX_TIMESTAMP, Relative
 
 ONE_SECOND_NS = 1_000_000_000
 
@@ -42,6 +42,20 @@ def test_channel_csv_preserves_tags_and_nanosecond_bounds(channel, mock_clients)
     assert selection.data_source.literal == "dataset"
     assert selection.tags.exact_values.values["vehicle"].literal == "a"
     assert definition.compression == export_pb.EXPORT_COMPRESSION_GZIP
+
+
+@pytest.mark.parametrize(("end", "expected"), [(0, 0), (None, _MAX_TIMESTAMP.to_nanoseconds())])
+def test_dataframe_distinguishes_epoch_end_from_omitted_end(end, expected, channel, mock_clients):
+    """Only an omitted end extends the export to the maximum timestamp."""
+    dataset = Dataset._from_proto(mock_clients, datasets_pb2.Dataset(rid="dataset"))
+    export = mock_clients.grpc_dataexport.StreamExport
+    export.return_value = _response(b"timestamp,value\n1969-12-31T23:59:59.5Z,1.5\n")
+
+    datasource_to_dataframe(dataset, channels=[channel], start=-ONE_SECOND_NS, end=end, enable_gzip=False)
+
+    definition = export.call_args.args[0].definition
+    assert definition.HasField("end_time")
+    assert definition.end_time.ToNanoseconds() == expected
 
 
 def test_dataframe_splits_wide_exports_without_losing_columns(make_channel, mock_clients):

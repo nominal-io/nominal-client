@@ -285,8 +285,8 @@ def datasource_to_dataframe(
         channels: List of channels to fetch data for. If provided, supercedes search parameters of
             `channel_exact_match` and `channel_fuzzy_search_text`.
         tags: Dictionary of tags to filter channels by
-        start: The minimum data updated time to filter channels by
-        end: The maximum data start time to filter channels by
+        start: Start of the export range. Integers are nanoseconds since the Unix epoch.
+        end: End of the export range. Pass ``0`` for the Unix epoch or ``None`` for the maximum timestamp.
         enable_gzip: If true, use gzip when exporting data from Nominal. This will almost always make export
             faster and use less bandwidth.
         num_workers: Use this many parallel processes for performing export requests against the backend. This should
@@ -315,8 +315,8 @@ def datasource_to_dataframe(
 
 
     """
-    start_time = ts._SecondsNanos.from_flexible(start) if start else ts._MIN_TIMESTAMP
-    end_time = ts._SecondsNanos.from_flexible(end) if end else ts._MAX_TIMESTAMP
+    start_time = ts._MIN_TIMESTAMP if start is None else ts._SecondsNanos.from_flexible(start)
+    end_time = ts._MAX_TIMESTAMP if end is None else ts._SecondsNanos.from_flexible(end)
 
     # Get all channels from the datasource
     if channels is None:
