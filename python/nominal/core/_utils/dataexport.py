@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import io
-from typing import TYPE_CHECKING, BinaryIO, Literal, Mapping, Protocol, Sequence, cast
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Iterator, Literal, Mapping, Sequence
 
 from typing_extensions import Buffer
 
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.protos.compute.v1 import expressions_pb2
-from nominal.protos.dataexports.v1 import data_exports_pb2, data_exports_pb2_grpc
+from nominal.protos.dataexports.v1 import data_exports_pb2
 from nominal.protos.types import common_pb2
 from nominal.protos.types.time import time_pb2
 from nominal.ts import (
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
 MAX_EXPORT_COLUMNS = 10_000
 
 
+@contextmanager
 def stream_channel_export(
     clients: Channel._Clients,
     channels: Sequence[Channel],
@@ -39,7 +41,7 @@ def stream_channel_export(
     enable_gzip: bool = True,
     buckets: int | None = None,
     resolution: int | None = None,
-) -> BinaryIO:
+) -> Iterator[io.BufferedReader[_ExportStream]]:
     """Stream channel columns in a shared timestamp domain."""
     if buckets is not None and resolution is not None:
         raise ValueError("Only one of buckets or resolution may be provided")
@@ -49,19 +51,22 @@ def stream_channel_export(
         export_resolution = data_exports_pb2.ExportResolution(step=_to_proto_duration(resolution, common_pb2.Duration))
     else:
         export_resolution = data_exports_pb2.ExportResolution(full=data_exports_pb2.FullResolution())
+    if forward_fill_lookback:
+        gap_fill = data_exports_pb2.GapFill(
+            forward_fill=data_exports_pb2.ForwardFill(
+                max_fill_duration=_to_proto_duration(forward_fill_lookback, common_pb2.Duration)
+            )
+        )
+    else:
+        gap_fill = data_exports_pb2.GapFill(leave_empty=data_exports_pb2.LeaveEmpty())
+
     definition = data_exports_pb2.ExportDefinition(
         time_domain=data_exports_pb2.TimeDomainColumns(
             columns=[
                 data_exports_pb2.ExportColumn(name=channel.name, series=channel._to_proto_compute_series(tags=tags))
                 for channel in channels
             ],
-            gap_fill=data_exports_pb2.GapFill(leave_empty=data_exports_pb2.LeaveEmpty())
-            if forward_fill_lookback is None or forward_fill_lookback == 0
-            else data_exports_pb2.GapFill(
-                forward_fill=data_exports_pb2.ForwardFill(
-                    max_fill_duration=_to_proto_duration(forward_fill_lookback, common_pb2.Duration)
-                )
-            ),
+            gap_fill=gap_fill,
             timestamp_format=export_timestamp_format(timestamp_type),
         ),
         context=expressions_pb2.ComputeContext(),
@@ -75,18 +80,19 @@ def stream_channel_export(
         if enable_gzip
         else data_exports_pb2.EXPORT_COMPRESSION_UNSPECIFIED,
     )
-    return stream_export(clients.grpc_dataexport, definition)
-
-
-class _ExportCall(Protocol):
-    def __next__(self) -> data_exports_pb2.StreamExportResponse: ...
-    def cancel(self) -> bool: ...
+    with translate_grpc_errors():
+        call = clients.grpc_dataexport.StreamExport(data_exports_pb2.StreamExportRequest(definition=definition))
+    try:
+        with io.BufferedReader(_ExportStream(call)) as stream:
+            yield stream
+    finally:
+        call.cancel()
 
 
 class _ExportStream(io.RawIOBase):
     """Adapt an export RPC to a binary stream, retaining at most one unread response chunk."""
 
-    def __init__(self, call: _ExportCall) -> None:
+    def __init__(self, call: Iterator[data_exports_pb2.StreamExportResponse]) -> None:
         super().__init__()
         self._call = call
         self._pending = memoryview(b"")
@@ -110,21 +116,6 @@ class _ExportStream(io.RawIOBase):
         target[:size] = self._pending[:size]
         self._pending = self._pending[size:]
         return size
-
-    def close(self) -> None:
-        if not self.closed:
-            self._call.cancel()
-            self._pending = memoryview(b"")
-        super().close()
-
-
-def stream_export(
-    service: data_exports_pb2_grpc.DataExportServiceStub, definition: data_exports_pb2.ExportDefinition
-) -> BinaryIO:
-    """Open an export as a buffered binary stream; the caller owns closing and cancellation."""
-    with translate_grpc_errors():
-        call = service.StreamExport(data_exports_pb2.StreamExportRequest(definition=definition))
-    return cast(BinaryIO, io.BufferedReader(_ExportStream(call)))
 
 
 def export_timestamp_format(timestamp_type: _AnyExportableTimestampType) -> data_exports_pb2.ExportTimestampFormat:
