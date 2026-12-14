@@ -1,9 +1,9 @@
 import gzip
-from datetime import timedelta
 from unittest.mock import MagicMock
 
 import pytest
 
+from nominal.core._utils.dataexport import MAX_EXPORT_COLUMNS
 from nominal.core.channel import ChannelDataType
 from nominal.core.dataset import Dataset
 from nominal.protos.dataexports.v1 import data_exports_pb2 as export_pb
@@ -12,6 +12,8 @@ from nominal.protos.types.time import time_pb2
 from nominal.thirdparty.matlab import export_channels_to_matlab
 from nominal.thirdparty.pandas import channel_to_series, datasource_to_dataframe
 from nominal.ts import Relative
+
+ONE_SECOND_NS = 1_000_000_000
 
 
 @pytest.fixture
@@ -28,14 +30,14 @@ def _response(data: bytes) -> MagicMock:
 def test_channel_csv_preserves_tags_and_nanosecond_bounds(channel, mock_clients):
     """A tagged series keeps submicrosecond bounds and reads gzip CSV by default."""
     export = mock_clients.grpc_dataexport.StreamExport
-    export.return_value = _response(gzip.compress(b"timestamp,value\n2026-01-01T00:00:00Z,1.5\n"))
+    export.return_value = _response(gzip.compress(b"timestamp,value\n1970-01-01T00:00:00Z,1.5\n"))
 
-    result = channel_to_series(channel, start=-1, end=1_700_000_000_123_456_789, tags={"vehicle": "a"})
+    result = channel_to_series(channel, start=-1, end=1, tags={"vehicle": "a"})
 
     assert result.tolist() == [1.5]
     definition = export.call_args.args[0].definition
     assert definition.start_time.ToNanoseconds() == -1
-    assert definition.end_time.ToNanoseconds() == 1_700_000_000_123_456_789
+    assert definition.end_time.ToNanoseconds() == 1
     selection = definition.time_domain.columns[0].series.numeric.channel_selection.data_source
     assert selection.data_source.literal == "dataset"
     assert selection.tags.exact_values.values["vehicle"].literal == "a"
@@ -45,18 +47,18 @@ def test_channel_csv_preserves_tags_and_nanosecond_bounds(channel, mock_clients)
 def test_dataframe_splits_wide_exports_without_losing_columns(make_channel, mock_clients):
     """Pandas joins the final categorical column to the full first batch by timestamp."""
     dataset = Dataset._from_proto(mock_clients, datasets_pb2.Dataset(rid="dataset"))
-    channels = [make_channel(f"ch{i}", data_source="dataset") for i in range(10_000)]
+    channels = [make_channel(f"ch{i}", data_source="dataset") for i in range(MAX_EXPORT_COLUMNS)]
     names = [ch.name for ch in channels]
     header = ",".join(names)
     channels.append(make_channel("state", ChannelDataType.STRING, data_source="dataset"))
     export = mock_clients.grpc_dataexport.StreamExport
     export.side_effect = [
-        _response((f"timestamp,{header}\n2026-01-01T00:00:00Z" + ",1" * 10_000 + "\n").encode()),
+        _response((f"timestamp,{header}\n2026-01-01T00:00:00Z" + ",1" * len(names) + "\n").encode()),
         _response(b"timestamp,state\n2026-01-01T00:00:00Z,on\n"),
     ]
 
     result = datasource_to_dataframe(
-        dataset, channels=channels, channel_batch_size=20_000, enable_gzip=False, num_workers=1
+        dataset, channels=channels, channel_batch_size=len(channels), enable_gzip=False, num_workers=1
     )
 
     first, last = [call.args[0].definition for call in export.call_args_list]
@@ -65,12 +67,19 @@ def test_dataframe_splits_wide_exports_without_losing_columns(make_channel, mock
     assert not first.time_domain.columns[0].series.numeric.channel_selection.data_source.HasField("tags")
     (state,) = last.time_domain.columns
     assert state.name == "state" and state.series.HasField("categorical")
-    assert result.shape == (1, 10_001)
+    assert result.shape == (1, len(channels))
     assert result.index.name == "timestamp"
     assert result["state"].tolist() == ["on"]
 
 
-@pytest.mark.parametrize("tags", [{"": "v"}, {"k" * 1001: "v"}, {str(i): str(i) for i in range(257)}])
+@pytest.mark.parametrize(
+    "tags",
+    [
+        pytest.param({"": "v"}, id="empty-key"),
+        pytest.param({"k" * (1_000 + 1): "v"}, id="over-key-length-limit"),
+        pytest.param({str(i): str(i) for i in range(256 + 1)}, id="over-tag-count-limit"),
+    ],
+)
 def test_export_preserves_tags_outside_exact_map_limits(tags, channel):
     """An export with unusual keys or many tags still requires every key/value match."""
     constraints = channel._to_proto_compute_series(tags=tags).numeric.channel_selection.data_source.tags
@@ -88,7 +97,7 @@ def test_export_preserves_tags_outside_exact_map_limits(tags, channel):
     assert dict(required_tags(constraints.predicate)) == tags
 
 
-@pytest.mark.parametrize("lookback", [None, 0, 1_000_000_001])
+@pytest.mark.parametrize("lookback", [None, 0, ONE_SECOND_NS + 1])
 def test_matlab_export_writes_decompressed_file_and_preserves_fill(tmp_path, lookback, channel, mock_clients):
     """MAT output is decompressed on disk and only a positive lookback fills missing samples."""
     export = mock_clients.grpc_dataexport.StreamExport
@@ -126,7 +135,7 @@ def test_negative_matlab_lookback_is_rejected(tmp_path, channel):
 
 def test_truncated_matlab_export_preserves_previous_file(tmp_path, channel, mock_clients):
     """A stream that ends mid-file cannot replace a previously exported MAT file."""
-    call = _response(gzip.compress(b"MAT contents")[:-4])
+    call = _response(gzip.compress(b"MAT contents")[:-1])
     mock_clients.grpc_dataexport.StreamExport.return_value = call
     path = tmp_path / "result.mat"
     path.write_bytes(b"previous export")

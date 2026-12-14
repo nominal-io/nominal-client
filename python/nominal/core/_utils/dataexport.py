@@ -51,6 +51,7 @@ def stream_channel_export(
         export_resolution = data_exports_pb2.ExportResolution(step=_to_proto_duration(resolution, common_pb2.Duration))
     else:
         export_resolution = data_exports_pb2.ExportResolution(full=data_exports_pb2.FullResolution())
+
     if forward_fill_lookback:
         gap_fill = data_exports_pb2.GapFill(
             forward_fill=data_exports_pb2.ForwardFill(
@@ -67,7 +68,7 @@ def stream_channel_export(
                 for channel in channels
             ],
             gap_fill=gap_fill,
-            timestamp_format=export_timestamp_format(timestamp_type),
+            timestamp_format=_export_timestamp_format(timestamp_type),
         ),
         context=expressions_pb2.ComputeContext(),
         start_time=start.to_google_timestamp(),
@@ -118,17 +119,15 @@ class _ExportStream(io.RawIOBase):
         return size
 
 
-def export_timestamp_format(timestamp_type: _AnyExportableTimestampType) -> data_exports_pb2.ExportTimestampFormat:
+def _export_timestamp_format(timestamp_type: _AnyExportableTimestampType) -> data_exports_pb2.ExportTimestampFormat:
     timestamp = _to_typed_timestamp_type(timestamp_type)
     if isinstance(timestamp, Iso8601):
         return data_exports_pb2.ExportTimestampFormat(iso8601=data_exports_pb2.Iso8601Timestamps())
     if isinstance(timestamp, (Relative, Epoch)):
-        offset = (
-            _SecondsNanos.from_flexible(timestamp.start) if isinstance(timestamp, Relative) else _SecondsNanos(0, 0)
-        )
+        origin = timestamp.start if isinstance(timestamp, Relative) else 0
         return data_exports_pb2.ExportTimestampFormat(
             relative=data_exports_pb2.RelativeTimestamps(
-                relative_to=offset.to_google_timestamp(),
+                relative_to=_SecondsNanos.from_flexible(origin).to_google_timestamp(),
                 unit=time_pb2.TimeUnit.Value(timestamp.unit.upper()),
             )
         )

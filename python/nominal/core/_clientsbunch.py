@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Protocol, Self, TypeVar
 
 from conjure_python_client import Service, ServiceConfiguration
@@ -341,7 +342,9 @@ class ClientsBunch:
             auth_header=f"Bearer {token}",
             header_provider=header_provider,
             # A channel export can keep streaming long after the ordinary request deadline.
-            minimum_timeouts={"/nominal.dataexports.v1.DataExportService/StreamExport": 3600.0},
+            minimum_timeouts={
+                "/nominal.dataexports.v1.DataExportService/StreamExport": timedelta(hours=1).total_seconds()
+            },
             # Replaying a committed write can duplicate a run or export job, trigger incorrect
             # skill-file cleanup, or make a successful app version creation look like a taken tag.
             no_retry_methods=(
