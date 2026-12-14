@@ -182,17 +182,53 @@ class ExtractorParameterKind(Enum):
     DOUBLE = "double"
     ENUM = "enum"
 
+    @classmethod
+    def _from_constraints(
+        cls,
+        kind: ExtractorParameterKind | None,
+        *,
+        minimum: int | float | None,
+        maximum: int | float | None,
+        values: tuple[str, ...],
+    ) -> Self | None:
+        """Resolve the registered kind and validate its bounds and choices."""
+        if kind is not None:
+            kind = cls(kind)
+        if kind is cls.ENUM:
+            _validate_parameter_choices(values)
+            if len(values) > 64:
+                raise _UnsupportedParameterConstraint("Enum parameters accept at most 64 choices")
+            if any(len(choice) > 255 for choice in values):
+                raise _UnsupportedParameterConstraint("Enum choices must be at most 255 characters")
+        elif values:
+            raise ValueError("Only enum extractor parameters accept values")
 
-def _parameter_choices(choices: Iterable[str]) -> tuple[str, ...]:
-    """Freeze a nonempty collection of unique choice strings."""
-    if isinstance(choices, str):
-        raise TypeError("choices must be a collection of strings")
-    values = tuple(choices)
+        if kind is cls.INTEGER:
+            _validate_integer_bound(minimum)
+            _validate_integer_bound(maximum)
+        elif kind is cls.DOUBLE:
+            _validate_double_bound(minimum)
+            _validate_double_bound(maximum)
+        elif minimum is not None or maximum is not None:
+            raise ValueError("Only numeric extractor parameters accept bounds")
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError("Parameter minimum must not exceed maximum")
+        return kind
+
+
+def _snapshot_parameter_values(values: Sequence[str]) -> tuple[str, ...]:
+    """Reject strings and mappings before copying the sequence for validation and registration."""
+    if not isinstance(values, Sequence) or isinstance(values, str):
+        raise TypeError("Enum choices must be a sequence of strings")
+    return tuple(values)
+
+
+def _validate_parameter_choices(values: tuple[str, ...]) -> None:
+    """Check the choice constraints shared by the extractor and registry."""
     if not values or any(not isinstance(value, str) for value in values):
         raise ValueError("choices must contain strings and must not be empty")
     if len(set(values)) != len(values):
         raise ValueError("choices must be unique")
-    return values
 
 
 class _UnsupportedParameterConstraint(ValueError):
@@ -221,36 +257,6 @@ def _validate_double_bound(bound: int | float | None) -> None:
         value = math.inf
     if not math.isfinite(value) or value != bound:
         raise _UnsupportedParameterConstraint("Double parameter bounds must be exactly representable as finite doubles")
-
-
-def _validated_parameter_kind(
-    kind: ExtractorParameterKind | None, minimum: int | float | None, maximum: int | float | None, values: Sequence[str]
-) -> ExtractorParameterKind | None:
-    """Resolve the kind and check its constraints for both declaration and registration."""
-    if kind is not None:
-        kind = ExtractorParameterKind(kind)
-    if not isinstance(values, Sequence) or isinstance(values, str):
-        raise TypeError("Enum choices must be a sequence of strings")
-    if kind is ExtractorParameterKind.ENUM:
-        choices = _parameter_choices(values)
-        if len(choices) > 64:
-            raise _UnsupportedParameterConstraint("Enum parameters accept at most 64 choices")
-        if any(len(choice) > 255 for choice in choices):
-            raise _UnsupportedParameterConstraint("Enum choices must be at most 255 characters")
-    elif values:
-        raise ValueError("Only enum extractor parameters accept values")
-
-    if kind is ExtractorParameterKind.INTEGER:
-        _validate_integer_bound(minimum)
-        _validate_integer_bound(maximum)
-    elif kind is ExtractorParameterKind.DOUBLE:
-        _validate_double_bound(minimum)
-        _validate_double_bound(maximum)
-    elif minimum is not None or maximum is not None:
-        raise ValueError("Only numeric extractor parameters accept bounds")
-    if minimum is not None and maximum is not None and minimum > maximum:
-        raise ValueError("Parameter minimum must not exceed maximum")
-    return kind
 
 
 def _parse_boolean_argument(value: str) -> bool | None:
@@ -340,19 +346,24 @@ class FileExtractionParameter:
             ValueError: Constraints conflict with the type or exceed registry limits.
             TypeError: Enum choices are not a sequence of strings.
         """
+        choices = _snapshot_parameter_values(values)
+        kind = ExtractorParameterKind._from_constraints(type, minimum=minimum, maximum=maximum, values=choices)
         return cls(
             name,
             environment_variable,
             description,
             required,
-            type=_validated_parameter_kind(type, minimum, maximum, values),
+            type=kind,
             minimum=minimum,
             maximum=maximum,
-            values=tuple(values),
+            values=choices,
         )
 
     def _type_proto(self) -> registry_pb2.ParameterType | None:
-        kind = _validated_parameter_kind(self.type, self.minimum, self.maximum, self.values)
+        choices = _snapshot_parameter_values(self.values)
+        kind = ExtractorParameterKind._from_constraints(
+            self.type, minimum=self.minimum, maximum=self.maximum, values=choices
+        )
         match kind:
             case None:
                 return None
@@ -372,7 +383,7 @@ class FileExtractionParameter:
                     double=registry_pb2.DoubleParameterType(minimum=self.minimum, maximum=self.maximum)
                 )
             case ExtractorParameterKind.ENUM:
-                return registry_pb2.ParameterType(enum=registry_pb2.EnumParameterType(values=self.values))
+                return registry_pb2.ParameterType(enum=registry_pb2.EnumParameterType(values=choices))
             case _:
                 assert_never(kind)
 

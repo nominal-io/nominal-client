@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import timedelta
 from typing import Any
 from unittest.mock import MagicMock
@@ -243,10 +244,24 @@ def test_invalid_parameter_declaration_fails_immediately(
         FileExtractionParameter.create("Gain", "GAIN", type=kind, **fields)
 
 
+class _ChangingChoices(list[str]):
+    """Simulate a source list that changes after its first read."""
+
+    def __iter__(self) -> Iterator[str]:
+        yield from super().__iter__()
+        self.clear()
+
+
 def test_create_parameter_snapshots_choices() -> None:
-    """A typed declaration freezes the author's choices before registration."""
-    choices = ["fast", "precise"]
+    """The factory keeps the exact choices it validated, even if the source changes."""
+    choices = _ChangingChoices(["fast", "precise"])
     parameter = FileExtractionParameter.create("Mode", "MODE", type=ExtractorParameterKind.ENUM, values=choices)
-    choices.clear()
     assert parameter.values == ("fast", "precise")
+    assert list(parameter._to_proto().type.enum.values) == ["fast", "precise"]
+
+
+def test_direct_registration_serializes_the_validated_choices() -> None:
+    """Registering a plain dataclass sends exactly the values checked before upload."""
+    choices = _ChangingChoices(["fast", "precise"])
+    parameter = FileExtractionParameter("Mode", "MODE", type=ExtractorParameterKind.ENUM, values=choices)
     assert list(parameter._to_proto().type.enum.values) == ["fast", "precise"]

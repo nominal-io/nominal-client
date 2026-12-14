@@ -6,7 +6,7 @@ import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from nominal.core.container_image import _parameter_choices, _parse_boolean_argument
+from nominal.core.container_image import _parse_boolean_argument, _validate_parameter_choices
 
 
 class BadParameter(ValueError):
@@ -24,7 +24,11 @@ class Choice:
 
     def __init__(self, choices: Iterable[str]) -> None:
         """Snapshot the allowed strings so subsequent collection changes have no effect."""
-        object.__setattr__(self, "choices", _parameter_choices(choices))
+        if isinstance(choices, str):
+            raise TypeError("choices must be a collection of strings")
+        values = tuple(choices)
+        _validate_parameter_choices(values)
+        object.__setattr__(self, "choices", values)
 
     def _validate(self, value: object) -> None:
         if not isinstance(value, str) or value not in self.choices:

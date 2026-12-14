@@ -7,7 +7,6 @@ both to invoke your callback and to describe the image for registration.
 
 from __future__ import annotations
 
-import builtins
 from typing import Callable, Sequence, overload
 
 from nominal import ts
@@ -118,11 +117,10 @@ def parameter(
     or TypeError to sanitize them, or BadParameter with a message safe to display.
     """
     variable, display = _names(argument, envvar, name)
-    if type is _MISSING:
-        inferred = builtins.type(default)
-        type = inferred if inferred in (str, int, float, bool) else str
     try:
-        return _Parameter.from_declaration(argument, display, variable, description, type, default)
+        return _Parameter.from_declaration(
+            argument, name=display, variable=variable, description=description, declared_type=type, default=default
+        )
     except TypeError as error:
         raise TypeError(f"invalid declaration for parameter {argument!r}: {error}") from None
     except ValueError as error:

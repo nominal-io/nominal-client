@@ -13,7 +13,7 @@ from nominal.core.container_image import (
     _UnsupportedParameterConstraint,
 )
 from nominal.exceptions import ExtractorError
-from nominal.experimental.extractor._definition import _MISSING, _declare, _DeclaredCallback
+from nominal.experimental.extractor._definition import _MISSING, _declare, _DeclaredCallback, _Missing
 from nominal.experimental.extractor.context import ExtractorContext
 from nominal.experimental.extractor.types import BadParameter, Choice, FloatRange, IntRange, _boolean
 
@@ -75,13 +75,18 @@ class _Parameter:
     def from_declaration(
         cls,
         argument: str,
+        *,
         name: str,
         variable: str,
         description: str | None,
-        declared_type: Callable[[str], object],
+        declared_type: Callable[[str], object] | _Missing,
         default: object,
     ) -> Self:
         """Build the registration spec and runtime converter from one declaration."""
+        if declared_type is _MISSING:
+            inferred = type(default)
+            declared_type = inferred if inferred in (str, int, float, bool) else str
+
         converter = declared_type
         if converter is int:
             converter = IntRange()
