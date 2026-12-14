@@ -269,3 +269,27 @@ def test_direct_registration_serializes_the_validated_choices() -> None:
     choices = _ChangingChoices(["fast", "precise"])
     parameter = FileExtractionParameter("Mode", "MODE", type=ExtractorParameterKind.ENUM, values=choices)
     assert list(parameter._to_proto().type.enum.values) == ["fast", "precise"]
+
+
+def test_argument_debug_logs_explain_preflight_without_values(caplog: pytest.LogCaptureFixture) -> None:
+    """Show which checks ran without disclosing supplied text, enum choices, or unknown keys."""
+    msg = _img("ri.img.1")
+    msg.parameters.add(environment_variable="STRIDE").type.integer.SetInParent()
+    msg.parameters.add(environment_variable="LIMIT").type.double.SetInParent()
+    msg.parameters.add(environment_variable="TOKEN")
+    msg.parameters.add(environment_variable="MODE").type.enum.values.append("private-choice")
+    image = ContainerImage._from_proto(_clients(), "ri.ws", msg)
+
+    with caplog.at_level("DEBUG", logger="nominal.core.container_image"):
+        image._validate_arguments({"STRIDE": "93752", "LIMIT": "", "TOKEN": "private-token", "private-key": "extra"})
+        with pytest.raises(ValueError, match="MODE"):
+            image._validate_arguments({"MODE": "private-invalid"})
+
+    assert "ri.img.1" in caplog.text
+    assert "validated STRIDE as integer" in caplog.text
+    assert "empty optional argument LIMIT" in caplog.text
+    assert "untyped argument TOKEN" in caplog.text
+    assert "1 unregistered argument" in caplog.text
+    assert "rejected MODE" in caplog.text
+    assert "93752" not in caplog.text
+    assert "private-" not in caplog.text

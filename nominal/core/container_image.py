@@ -8,6 +8,7 @@ carries identity and selects exactly one registered image as active.
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import time
@@ -27,6 +28,8 @@ from nominal.core._utils.query_tools import create_search_container_images_query
 from nominal.exceptions import NominalContainerImageError
 from nominal.protos.registry.v2 import registry_pb2, registry_pb2_grpc
 from nominal.ts import IntegralNanosecondsUTC
+
+logger = logging.getLogger(__name__)
 
 
 class FileOutputFormat(Enum):
@@ -421,12 +424,16 @@ class FileExtractionParameter:
                 assert_never(kind)
 
     def _validate_argument(self, value: str) -> None:
-        if not value and not self.required:
-            return
         name = self.environment_variable
+        if not value and not self.required:
+            logger.debug("passing through empty optional argument %s", name)
+            return
         match self.type:
-            case None | ExtractorParameterKind.STRING:
+            case None:
+                logger.debug("passing through untyped argument %s", name)
                 return
+            case ExtractorParameterKind.STRING:
+                pass
             case ExtractorParameterKind.INTEGER | ExtractorParameterKind.DOUBLE:
                 number = _parse_numeric_argument(self.type, name, value)
                 if self.minimum is not None and number < self.minimum:
@@ -441,6 +448,7 @@ class FileExtractionParameter:
                     raise ValueError(f"Extractor argument {name!r} must be one of the registered choices")
             case _:
                 assert_never(self.type)
+        logger.debug("validated %s as %s", name, self.type.value)
 
 
 RESERVED_EXTRACTOR_ERROR_CODES = frozenset(
@@ -607,9 +615,24 @@ class ContainerImage(HasRid, RefreshableMixin[registry_pb2.ContainerImage]):
             )
 
     def _validate_arguments(self, arguments: Mapping[str, str]) -> None:
+        if not arguments:
+            return
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "checking arguments for extractor %s against image %s before upload", self.extractor_rid, self.rid
+            )
+            unknown = arguments.keys() - {p.environment_variable for p in self.parameters}
+            if unknown:
+                logger.debug("passing through %d unregistered argument(s)", len(unknown))
         for parameter in self.parameters:
-            if parameter.environment_variable in arguments:
-                parameter._validate_argument(arguments[parameter.environment_variable])
+            name = parameter.environment_variable
+            if name not in arguments:
+                continue
+            try:
+                parameter._validate_argument(arguments[name])
+            except ValueError:
+                logger.debug("rejected %s before upload (registered type %s)", name, parameter.type)
+                raise
 
     def poll_until_ready(self, interval: timedelta = timedelta(seconds=1)) -> Self:
         """Block until this image has finished processing server-side, refreshing in place.

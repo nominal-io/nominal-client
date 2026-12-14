@@ -928,8 +928,11 @@ class IngestBuilder:
                 extractor = _get_containerized_extractor(
                     self._client._clients, item.extractor_rid, workspace_rid=workspace
                 )
-                # External registry extractors have no nested image. The service validates their arguments.
                 images[key] = extractor.active_image
+                if extractor.active_image is None:
+                    logger.debug(
+                        "extractor %s has no active image, deferring to server-side validation", item.extractor_rid
+                    )
             if (image := images[key]) is not None:
                 image._validate_arguments(item.arguments)
 

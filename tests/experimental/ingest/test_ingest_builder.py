@@ -721,7 +721,7 @@ def test_preflight_resolves_only_rids_with_arguments(client: NominalClient, driv
 
 
 def test_external_extractor_forwards_arguments_without_a_registry_image(
-    client: NominalClient, drive_revision: DriveFileRevision
+    client: NominalClient, drive_revision: DriveFileRevision, caplog: pytest.LogCaptureFixture
 ) -> None:
     """An external extractor can run with arguments even when the lookup returns no active image."""
     get = client._clients.containerized_extractor.GetContainerizedExtractor
@@ -732,8 +732,11 @@ def test_external_extractor_forwards_arguments_without_a_registry_image(
     for stride in (2, 4):
         builder.add_containerized("external", {"SOURCE": drive_revision}, arguments={"STRIDE": stride})
 
-    builder.submit()
+    with caplog.at_level(logging.DEBUG, logger="nominal.experimental.ingest"):
+        builder.submit()
 
+    assert caplog.text.count("external has no active image") == 1
+    assert "server-side validation" in caplog.text
     get.assert_called_once()
     (request,) = client._clients.ingest_v2.Ingest.call_args.args
     assert [dict(item.containerized.arguments) for item in request.items] == [{"STRIDE": "2"}, {"STRIDE": "4"}]

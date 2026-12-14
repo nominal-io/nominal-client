@@ -38,7 +38,12 @@ class _Input:
         path = ctx._resolve_input(self.spec.environment_variable, optional=not self.spec.required, envvar_only=True)
         if path is not None and not path.is_file():
             raise ExtractorError(f"input {self.argument!r} ({self.spec.environment_variable}) is not a file")
-        logger.debug("input %s is %s", self.argument, "omitted" if path is None else "resolved")
+        logger.debug(
+            "%s input %s is %s",
+            "required" if self.spec.required else "optional",
+            self.argument,
+            "omitted" if path is None else "resolved",
+        )
         return path
 
     def __call__(self, fn: Callable[_P, None]) -> _DeclaredCallback[_P]:
@@ -119,7 +124,7 @@ class _Parameter:
                 case _:
                     raise TypeError("parameter type must be callable")
         except _UnsupportedParameterConstraint:
-            # Keep the runtime converter for declarations the registry cannot express.
+            logger.debug("declared %s as untyped because its constraints exceed registry limits", variable)
             spec = create()
         return cls(argument, spec, converter, default, declared_type)
 
@@ -133,7 +138,11 @@ class _Parameter:
             logger.debug("using default for parameter %s", self.argument)
             return self.default
         try:
-            logger.debug("converting supplied parameter %s", self.argument)
+            logger.debug(
+                "converting supplied parameter %s as %s",
+                self.argument,
+                self.spec.type.value if self.spec.type is not None else "untyped (runtime converter)",
+            )
             return self.converter(raw)
         except BadParameter as error:
             raise ExtractorError(

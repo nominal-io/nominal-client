@@ -911,6 +911,24 @@ The keys of `sources` are the input environment variables you registered, and th
 active image's inputs exactly. `timestamp_column` / `timestamp_type` on this call override the image's
 default for this ingest.
 
+### Tracing argument checks before upload
+
+Enable these loggers in the process that submits the ingest, before calling
+`Dataset.add_containerized` or `IngestBuilder.submit`.
+
+```python
+import logging
+
+logging.basicConfig()
+logging.getLogger("nominal.core.container_image").setLevel(logging.DEBUG)
+logging.getLogger("nominal.experimental.ingest").setLevel(logging.DEBUG)
+```
+
+The client identifies the active image and reports which arguments it validates, passes
+through, or rejects. For example, `validated STRIDE as integer` means the value passed the
+registered integer checks. If the builder finds no active image, it logs that the service
+handles validation. These messages omit argument values and input paths.
+
 ## Getting the container's logs
 
 The extractor's stdout and stderr land in a log dataset in your workspace, capped at 1 MiB per job. The
@@ -927,12 +945,13 @@ logging.getLogger("nominal.experimental.extractor").setLevel(logging.DEBUG)
 convert.run()
 ```
 
-DEBUG events describe context lookup sources, argument binding, supplied-versus-default
-parameter selection, callback invocation, output finalization, registration/catalog export,
-and error mapping and termination-log writes. Binding logs include argument and environment
-variable names, but never parameter values or defaults. Existing output logs include file names;
-exception reporting still includes the exception message and traceback. Your logging handlers
-must also allow DEBUG records if you configure handler-level filters.
+DEBUG events show where the runtime looks up inputs, which files it resolves or omits,
+and whether it uses a default or converts a supplied parameter. They also trace callback
+invocation, output finalization, registration and catalog export, and error handling.
+
+Binding logs include argument and environment variable names. They omit parameter values,
+defaults, and input paths. Output logs can include file names, and exception reports include
+the exception message and traceback. If you configure handler-level filters, allow DEBUG records.
 
 ## Migrating context-based extractors
 
