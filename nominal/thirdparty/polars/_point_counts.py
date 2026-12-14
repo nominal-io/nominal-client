@@ -176,7 +176,7 @@ def sample_sizes(
     client: NominalClient,
     ranges: Sequence[tuple[Channel, Bounds]],
     tags: Mapping[str, str] | None,
-    bucket_count: int,
+    bucket_count: int = _RATE_BUCKETS,
     point_budget: int | None = None,
 ) -> dict[tuple[str, str], PointEstimate]:
     """Sample channel rates and retain complete totals when the response includes them."""
@@ -223,7 +223,6 @@ def estimate_export_sizes(
         client,
         point_budget=point_budget,
         tags=tags,
-        bucket_count=_RATE_BUCKETS,
     )
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(num_workers, 2)) as pool:
         sizes = {

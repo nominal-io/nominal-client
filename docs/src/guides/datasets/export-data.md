@@ -69,12 +69,12 @@ Each window runs one or more export jobs. A job covers up to 256 channels of one
 
 | Path | Used for | Result |
 | --- | --- | --- |
-| Raw SQL | Full-resolution channels of a stored dataset that match one series in the window | Each channel's own timestamps and stored value type |
-| Compute | Decimated exports, derived or external datasets, datasets with a default aggregation, and channels that match several series | Values in the channel's reported type, with one column per series when a channel matches several |
+| Raw SQL | Full-resolution channels of a stored dataset that match one tag set in the window | Each channel's own timestamps and stored value type |
+| Compute | Decimated exports, derived or external datasets, datasets with a default aggregation, and channels with unresolved series or multiple tag sets | Values in the channel's reported type, with one column per series when a channel matches several |
 
-A channel split across ingest files often matches one series per window. When the export has more than one window, the handler checks such a channel for each window and uses raw SQL wherever exactly one series matches.
+A channel can span several ingest files and still have one set of tags. The handler reads it with raw SQL, even when a window crosses a file boundary. When tags vary, the handler checks each window and can still use SQL if only one series matches there.
 
-Nothing is requested until you read the first DataFrame. If you stop iterating early, the handler stops waiting for jobs that are still running.
+Nothing is requested until you read the first DataFrame. Closing the iterator stops the client from waiting. An in-flight request can finish in the background, and jobs already submitted can continue on the server.
 
 ### Choose the window size
 
@@ -82,7 +82,7 @@ Nothing is requested until you read the first DataFrame. If you stop iterating e
 
 | Export | Window |
 | --- | --- |
-| `join_batches=False` at full resolution, with every channel readable by raw SQL | Two minutes. A sparse numeric export can run as a single window instead: up to 200 channels that each match one series, at most one million samples in total, over a range longer than about half an hour with the default workers. |
+| `join_batches=False` at full resolution, with every channel readable by raw SQL | Two minutes by default. For up to 200 numeric channels with one series each, a complete count can widen the window to target one million samples. This check runs for ranges longer than 32 minutes with the default eight workers. |
 | Any other export | Sized from sampled channel rates to hold about 25 million samples. |
 
 Set `points_per_dataframe` to change the sample target. Setting it also switches the first kind of export to rate-based sizing.
@@ -96,7 +96,8 @@ Joined exports work on two adjacent windows at once. With `join_batches=False`, 
 - The default epoch timestamps are `Float64`. Use `timestamp_type="iso_8601"` for UTC datetimes with nanosecond precision.
 - Batches outer-join channels on timestamp by default, so missing values are nulls.
 - Raw SQL returns the stored value type. A channel reported as `DOUBLE` can hold signed integers, and its frames then keep `Int64` values, including counters above `2**53`.
-- A stored type with no exact Polars equivalent, such as `UINT64`, raises `ValueError` before any job starts.
+- Compute uses the reported channel type. For a `DOUBLE` channel, this can round stored integers above `2**53` before the file reaches Polars. For exact counters, use full resolution and filter to one tag set.
+- Raw SQL raises `ValueError` before any job starts if the available point tables cannot represent the stored type losslessly. This includes `UINT64` and channels that contain both strings and numbers.
 - If a channel changes between signed integers and floats, a window that contains both uses `Float64` when every integer converts exactly. Otherwise iteration raises `ValueError`. Select a tag or a window that isolates one storage type to export those samples separately.
 - A joined export raises `ValueError` if a raw channel has several samples at the same timestamp. Use `join_batches=False` for that data.
 

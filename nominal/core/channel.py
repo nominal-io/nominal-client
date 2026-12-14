@@ -794,14 +794,14 @@ def _channels_with_series_counts(
         )
         counts.update(((ch.data_source, ch.name), None) for ch in still_failing)
 
-    all_underconstrained = [name for (_, name), count in counts.items() if count is not None and count > 1]
-    if all_underconstrained:
-        sample = all_underconstrained[:10]
+    multiple_series = [name for (_, name), count in counts.items() if count is not None and count > 1]
+    if multiple_series:
+        sample = multiple_series[:10]
         joined = ", ".join(sample)
-        suffix = f", ... ({len(all_underconstrained) - 10} more)" if len(all_underconstrained) > 10 else ""
+        suffix = f", ... ({len(multiple_series) - 10} more)" if len(multiple_series) > 10 else ""
         logger.warning(
-            "%d channels have underconstrained tags (multiple series matched): %s%s",
-            len(all_underconstrained),
+            "%d channels matched multiple series: %s%s",
+            len(multiple_series),
             joined,
             suffix,
         )

@@ -5,9 +5,9 @@ of two sources:
 
 - **Raw SQL** selects stored points from the typed point tables and returns Parquet. It keeps
   each channel's own timestamps and physical value type, but it can only read a stored dataset
-  and cannot merge several series into one channel.
+  and cannot distinguish several tag sets for one channel.
 - **Compute** evaluates each channel as a compute series and returns gzipped CSV. It handles
-  derived and external datasets, decimation, and channels that match several series.
+  derived and external datasets, decimation, and channels that match several tag sets.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ from __future__ import annotations
 import collections
 import json
 import logging
-import shutil
 import tempfile
 import threading
 import time
@@ -78,9 +77,13 @@ def _channel_filter(channels: Sequence[Channel], tags: Mapping[str, str]) -> str
 
 def raw_storage_types(
     client: NominalClient, channels: Sequence[Channel], tags: Mapping[str, str]
-) -> Iterator[tuple[str, str]]:
-    """Read the physical types for one dataset. The logical channel type can mask signed and unsigned storage."""
-    query = "SELECT DISTINCT channel, data_type FROM channels" + _channel_filter(channels, tags)
+) -> Iterator[tuple[str, frozenset[str], int]]:
+    """Read physical types and distinct tag counts. Several files can hold the same tagged channel."""
+    query = (
+        "SELECT channel, ARRAY_AGG(DISTINCT data_type) AS kinds, COUNT(DISTINCT tags) AS tag_sets FROM channels"
+        + _channel_filter(channels, tags)
+        + " GROUP BY channel"
+    )
     if len(query) > MAX_SQL_QUERY_LENGTH:
         if len(channels) > 1:
             middle = len(channels) // 2
@@ -96,7 +99,7 @@ def raw_storage_types(
         payload = b"".join(part.payload for part in client._clients.sql.Query(request))
     for line in payload.splitlines():
         row = json.loads(line)
-        yield row["channel"], row["data_type"]
+        yield row["channel"], frozenset(row["kinds"]), row["tag_sets"]
 
 
 RawSource = Literal["points_int", "points_double", "points_string", "mixed_numeric"]
@@ -113,21 +116,25 @@ _RAW_SOURCES: dict[frozenset[str], RawSource] = {
 
 def raw_sources(
     client: NominalClient, channels: Sequence[Channel], tags: Mapping[str, str]
-) -> dict[tuple[str, str], RawSource]:
+) -> tuple[dict[tuple[str, str], RawSource], set[tuple[str, str]]]:
     """Map each channel that raw SQL can export to its point table, keyed by dataset RID and name.
 
     A channel is left out, and so exported through compute, when its dataset is derived, external,
     or has a default aggregation, or when the SQL catalog does not list it.
 
+    Returns:
+        The raw sources and the subset of keys known to match a single tag set.
+
     Raises:
-        ValueError: If a listed channel has a physical type with no lossless Polars column type.
+        ValueError: If a listed channel cannot be read losslessly from the supported point tables.
     """
     by_dataset: dict[str, list[Channel]] = collections.defaultdict(list)
     for ch in channels:
         by_dataset[ch.data_source].append(ch)
     if not by_dataset:
-        return {}
+        return {}, set()
     sources = {}
+    single_tag_set = set()
     clients = client._clients
     # The enriched catalog records external connections, which the gRPC dataset message omits.
     request = scout_catalog.GetDatasetsRequest(dataset_rids=list(by_dataset))
@@ -138,17 +145,16 @@ def raw_sources(
             or ds.default_group_by_and_aggregation_config is not None
         ):
             continue
-        storage: dict[str, set[str]] = collections.defaultdict(set)
-        for name, kind in raw_storage_types(client, by_dataset[ds.rid], tags):
-            storage[name].add(kind)
-        for name, kinds in storage.items():
-            source = _RAW_SOURCES.get(frozenset(kinds))
+        for name, kinds, tag_sets in raw_storage_types(client, by_dataset[ds.rid], tags):
+            source = _RAW_SOURCES.get(kinds)
             if source is None:
                 raise ValueError(
                     f"Cannot export channel {name!r} from {ds.rid} with physical storage types {sorted(kinds)}"
                 )
             sources[ds.rid, name] = source
-    return sources
+            if tag_sets == 1:
+                single_tag_set.add((ds.rid, name))
+    return sources, single_tag_set
 
 
 def raw_export_query(kind: RawSource, channels: Sequence[Channel], bounds: Bounds, tags: Mapping[str, str]) -> str:
@@ -234,13 +240,17 @@ def compute_export_request(
     return jobs.CreateExportJobRequest(workspace_rid=workspace, compute=jobs.ComputeExportSource(definition=definition))
 
 
-def _fetch(url: str, file: BinaryIO, verify: str | None, expected_bytes: int) -> tuple[str, bool] | None:
+def _fetch(
+    url: str, file: BinaryIO, verify: str | None, expected_bytes: int, stop: threading.Event
+) -> tuple[str, bool] | None:
     """Download ``url`` into ``file`` from its start.
 
     Returns:
         None on success. Otherwise why the attempt failed and whether another attempt could succeed.
         The reason never includes the URL, which is signed and therefore a credential.
     """
+    if stop.is_set():
+        return "export stopped", False
     file.seek(0)
     file.truncate()
     try:
@@ -249,7 +259,10 @@ def _fetch(url: str, file: BinaryIO, verify: str | None, expected_bytes: int) ->
                 # Storage rejects an expired or invalid URL with a 4xx status every time.
                 transient = response.status_code in _TRANSIENT_STATUSES or response.status_code >= 500
                 return f"HTTP {response.status_code}", transient
-            shutil.copyfileobj(response.raw, file, length=_DOWNLOAD_CHUNK_BYTES)
+            while chunk := response.raw.read(_DOWNLOAD_CHUNK_BYTES):
+                if stop.is_set():
+                    return "export stopped", False
+                file.write(chunk)
     except (requests.RequestException, HTTPError) as error:
         return type(error).__name__, True
     if expected_bytes and file.tell() != expected_bytes:
@@ -276,6 +289,8 @@ def download_export(
         RuntimeError: If the job does not complete, the wait is stopped, or the download keeps failing.
         NominalError: If the job cannot be created, or its status cannot be read.
     """
+    if stop.is_set():
+        raise RuntimeError("Export stopped before job creation")
     started = time.monotonic()
     service = client._clients.export_jobs
     with translate_grpc_errors():
@@ -309,7 +324,7 @@ def download_export(
     ready = time.monotonic()
     with tempfile.TemporaryFile() as file:
         for attempt in range(1, _DOWNLOAD_ATTEMPTS + 1):
-            failure = _fetch(result.download_url, file, client._clients.trust_store_path, result.size_bytes)
+            failure = _fetch(result.download_url, file, client._clients.trust_store_path, result.size_bytes, stop)
             if failure is None:
                 break
             reason, transient = failure

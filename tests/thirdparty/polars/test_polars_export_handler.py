@@ -64,9 +64,15 @@ def test_single_sample_estimate(kind):
     assert _estimate_response(result, TEN_SECONDS_NS, 100) == PointEstimate(0.1, 1)
 
 
-def set_storage_types(mock_client, rows):
+def set_storage_types(mock_client, rows, *, multiple_tags=()):
     mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
-    payload = "\n".join(json.dumps({"channel": name, "data_type": kind}) for name, kind in rows).encode()
+    types = {}
+    for name, kind in rows:
+        types.setdefault(name, []).append(kind)
+    payload = "\n".join(
+        json.dumps({"channel": name, "kinds": kinds, "tag_sets": 2 if name in multiple_tags else 1})
+        for name, kinds in types.items()
+    ).encode()
     mock_client._clients.sql.Query.return_value = [MagicMock(payload=payload)]
 
 
@@ -399,7 +405,7 @@ def test_raw_parquet_uses_typed_points_and_skips_rate_sampling(
     """Raw exports preserve Int64 values, adjacent nanoseconds and exact-tag filters."""
     start = 1_800_000_000_000_000_000
     name = "count's"
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([3])
     set_storage_types(mock_client, [(name, "INT64")])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
@@ -542,8 +548,11 @@ def test_automatic_window_sizing(
         sample.assert_called_once()
 
 
-@pytest.mark.parametrize("count", [6000, 1_000_001, None, "paged"])
-def test_long_native_numeric_export_only_coalesces_a_confirmed_small_result(
+@pytest.mark.parametrize(
+    ("count", "expected_windows"),
+    [(6000, 1), (30_240_000, 31), (None, 5040), ("paged", 5040)],
+)
+def test_long_native_numeric_export_uses_complete_counts(
     mock_client,
     mock_clients,
     make_channel,
@@ -552,8 +561,9 @@ def test_long_native_numeric_export_only_coalesces_a_confirmed_small_result(
     make_numeric_response,
     make_compute_result,
     count,
+    expected_windows,
 ):
-    """A long export becomes one window only when a complete count confirms a small result."""
+    """A week of steady 50 Hz data should not need 5,040 two-minute jobs."""
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
     set_storage_types(mock_client, [("signal", "DOUBLE")])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
@@ -567,14 +577,14 @@ def test_long_native_numeric_export_only_coalesces_a_confirmed_small_result(
         compute.return_value.results = (
             [] if count is None else [make_compute_result(success=make_numeric_response([count]))]
         )
-    end = 6_000_000_000_000 - 1
+    end = 7 * 86400 * 10**9 - 1
     plan = PolarsExportHandler(mock_client)._compute_export_jobs(
         [make_channel("signal")], Bounds(0, end), join_batches=False
     )
     windows = [job.bounds for group in plan for job in group]
-    assert len(windows) == (1 if count == 6000 else 50)
+    assert len(windows) == expected_windows
     assert windows[0].start == 0 and windows[-1].end == end
-    assert compute.call_args.args[0].inputs[0].computation.series_summary.summarization.bucket_count.bucket_count == 1
+    compute.assert_called_once()
 
 
 def test_raw_jobs_require_plain_dataset_and_single_series(
@@ -587,7 +597,7 @@ def test_raw_jobs_require_plain_dataset_and_single_series(
         make_channel("derived", data_source="view"),
     ]
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 2, 1])
-    set_storage_types(mock_client, [("raw", "DOUBLE"), ("multi", "DOUBLE")])
+    set_storage_types(mock_client, [("raw", "DOUBLE"), ("multi", "DOUBLE")], multiple_tags={"multi"})
     mock_client._clients.catalog.get_enriched_datasets.return_value = [
         make_enriched_dataset("physical"),
         make_enriched_dataset("view", derived_definition=MagicMock()),
@@ -692,15 +702,19 @@ def test_mixed_raw_job_resolves_ambiguous_channels_for_its_own_window(
     channels = [make_channel("slow"), make_channel("fast")]
     ds = mock_clients.datasource.batch_get_series_count
     ds.return_value = make_series_count_response([1, 2])
-    set_storage_types(mock_client, [("slow", "DOUBLE"), ("fast", "DOUBLE")])
+    set_storage_types(mock_client, [("slow", "DOUBLE"), ("fast", "DOUBLE")], multiple_tags={"fast"})
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
+    tags = {"flight": "a"}
     plan = PolarsExportHandler(mock_client)._compute_export_jobs(
         channels,
         Bounds(0, TWENTY_SECONDS_NS - 1),
-        tags={"flight": "a"},
+        tags=tags,
         batch_duration=datetime.timedelta(seconds=10),
     )
-    first, second = map(list, plan)
+    first = list(next(plan))
+    tags["flight"] = "b"
+    second = list(next(plan))
+    assert second[0].tags == {"flight": "a"}
     assert len(first) == len(second) == 1
 
     ds.return_value = make_series_count_response([1])
@@ -726,10 +740,10 @@ def test_mixed_raw_job_resolves_ambiguous_channels_for_its_own_window(
 def test_multifile_channel_can_use_sql_on_its_own(
     mock_client, mock_clients, make_channel, make_enriched_dataset, make_series_count_response
 ):
-    """Resolve a channel independently of its peers, and send a still-ambiguous window to compute."""
+    """Multiple files with the same tags do not need per-window count requests."""
     channel = make_channel("fast")
     counts = mock_clients.datasource.batch_get_series_count
-    counts.side_effect = [make_series_count_response([count]) for count in (3, 1, 2)]
+    counts.return_value = make_series_count_response([3])
     set_storage_types(mock_client, [("fast", "DOUBLE")])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     windows = PolarsExportHandler(mock_client)._compute_export_jobs(
@@ -737,8 +751,9 @@ def test_multifile_channel_can_use_sql_on_its_own(
     )
     assert [source.raw_kind for window in windows for job in window for source in job.resolve_sources()] == [
         "points_double",
-        None,
+        "points_double",
     ]
+    counts.assert_called_once()
 
 
 def test_missing_series_count_uses_compute(mock_client, mock_clients, make_channel, make_series_count_response):
@@ -904,22 +919,61 @@ def test_repeated_channel_is_exported_once(
     assert len(requests[0].compute.definition.time_domain.columns) == 1
 
 
+def test_closing_iterator_does_not_wait_for_a_blocked_worker(mock_client, make_channel, monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def export(job, *args):
+        if job.bounds.start == 0:
+            assert started.wait(5)
+            return [pl.DataFrame({"timestamp": [0], "signal": [1]})]
+        started.set()
+        release.wait(5)
+        finished.set()
+        return []
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler._export_job", export)
+    jobs = [_ExportJob([make_channel("signal")], Bounds(i, i), {}) for i in range(2)]
+    frames = PolarsExportHandler(mock_client, num_workers=2)._export_dataframes(
+        iter([jobs]), "timestamp", "epoch_nanoseconds", join_batches=False
+    )
+    try:
+        next(frames)
+        frames.close()
+        assert not finished.is_set()
+    finally:
+        release.set()
+        assert finished.wait(5)
+
+
 def test_stop_abandons_a_job_that_has_not_finished(mock_client):
     """A stopped export stops polling a running job instead of waiting for it to finish."""
     service = mock_client._clients.export_jobs
     service.CreateExportJob.return_value.export_job.export_id = "slow"
-    service.GetExportJob.return_value.export_job = jobs.ExportJob(
-        export_id="slow", status=jobs.EXPORT_JOB_STATUS_IN_PROGRESS
-    )
     stop = threading.Event()
-    stop.set()
+
+    def poll(request):
+        stop.set()
+        return jobs.GetExportJobResponse(
+            export_job=jobs.ExportJob(export_id=request.export_id, status=jobs.EXPORT_JOB_STATUS_IN_PROGRESS)
+        )
+
+    service.GetExportJob.side_effect = poll
     with pytest.raises(RuntimeError, match="Stopped waiting for export job slow"):
         with download_export(mock_client, jobs.CreateExportJobRequest(), stop):
             pass
     service.GetExportJob.assert_called_once()
 
 
-def test_poll_outlasts_a_transient_service_failure(mock_client, monkeypatch, fake_rpc_error):
+@pytest.fixture
+def no_stop(monkeypatch):
+    stop = threading.Event()
+    monkeypatch.setattr(stop, "wait", lambda seconds: False)
+    return stop
+
+
+def test_poll_outlasts_a_transient_service_failure(mock_client, no_stop, monkeypatch, fake_rpc_error):
     """A status poll that fails with a retryable code is repeated, so a brief outage does not end the export."""
     _completed_job(mock_client)
     service = mock_client._clients.export_jobs
@@ -927,7 +981,6 @@ def test_poll_outlasts_a_transient_service_failure(mock_client, monkeypatch, fak
     unavailable = fake_rpc_error(grpc.StatusCode.UNAVAILABLE, "Received http2 header with status: 502")
     service.GetExportJob.side_effect = [unavailable, unavailable, completed]
     monkeypatch.setattr("requests.get", MagicMock(return_value=_download_response(b"complete")))
-    no_stop = MagicMock(wait=MagicMock(return_value=False))
     with download_export(mock_client, jobs.CreateExportJobRequest(), no_stop) as file:
         assert file.read() == b"complete"
     service.CreateExportJob.assert_called_once()
@@ -940,12 +993,11 @@ def test_poll_outlasts_a_transient_service_failure(mock_client, monkeypatch, fak
         (grpc.StatusCode.PERMISSION_DENIED, NominalPermissionDeniedError, 1),
     ],
 )
-def test_poll_gives_up_on_a_lasting_or_permanent_failure(mock_client, fake_rpc_error, code, error_type, polls):
+def test_poll_gives_up_on_a_lasting_or_permanent_failure(mock_client, no_stop, fake_rpc_error, code, error_type, polls):
     """A retryable poll failure ends the export once it has repeated too often; any other ends it at once."""
     service = mock_client._clients.export_jobs
     service.CreateExportJob.return_value.export_job.export_id = "job"
     service.GetExportJob.side_effect = fake_rpc_error(code)
-    no_stop = MagicMock(wait=MagicMock(return_value=False))
     with pytest.raises(error_type):
         with download_export(mock_client, jobs.CreateExportJobRequest(), no_stop):
             pass
@@ -992,22 +1044,40 @@ def _download_response(body: bytes, status_code: int = 200):
     return response
 
 
-def test_download_retries_and_discards_a_partial_file(mock_client, monkeypatch):
+def test_stopping_a_download_skips_remaining_chunks_and_retries(mock_client, monkeypatch):
+    _completed_job(mock_client)
+    stop = threading.Event()
+
+    def read(size):
+        assert not stop.is_set()
+        stop.set()
+        return b"partial"
+
+    response = _download_response(b"")
+    response.__enter__.return_value.raw = MagicMock(read=MagicMock(side_effect=read))
+    get = MagicMock(return_value=response)
+    monkeypatch.setattr("requests.get", get)
+    with pytest.raises(RuntimeError, match="export stopped"):
+        with download_export(mock_client, jobs.CreateExportJobRequest(), stop):
+            pytest.fail("An incomplete file must not reach the decoder")
+    get.assert_called_once()
+    response.__enter__.return_value.raw.read.assert_called_once()
+
+
+def test_download_retries_and_discards_a_partial_file(mock_client, no_stop, monkeypatch):
     """A truncated or failed download is retried from the start, so the caller reads only the complete file."""
     _completed_job(mock_client, size_bytes=8)
     attempts = [_download_response(b"part"), requests.ConnectionError("reset"), _download_response(b"complete")]
     monkeypatch.setattr("requests.get", MagicMock(side_effect=attempts))
-    no_stop = MagicMock(wait=MagicMock(return_value=False))
     with download_export(mock_client, jobs.CreateExportJobRequest(), no_stop) as file:
         assert file.read() == b"complete"
 
 
-def test_download_failure_does_not_reveal_the_signed_url(mock_client, monkeypatch):
+def test_download_failure_does_not_reveal_the_signed_url(mock_client, no_stop, monkeypatch):
     """After the last attempt the error names the job and failure, never the signed URL."""
     _completed_job(mock_client)
     get = MagicMock(side_effect=requests.ConnectionError("https://storage.example/file?signature=secret"))
     monkeypatch.setattr("requests.get", get)
-    no_stop = MagicMock(wait=MagicMock(return_value=False))
     with pytest.raises(RuntimeError, match="export job job: ConnectionError") as raised:
         with download_export(mock_client, jobs.CreateExportJobRequest(), no_stop):
             pass
@@ -1017,12 +1087,11 @@ def test_download_failure_does_not_reveal_the_signed_url(mock_client, monkeypatc
 
 
 @pytest.mark.parametrize(("status", "attempts"), [(403, 1), (503, 3)])
-def test_download_retries_only_transient_statuses(mock_client, monkeypatch, status, attempts):
+def test_download_retries_only_transient_statuses(mock_client, no_stop, monkeypatch, status, attempts):
     """A rejected signed URL fails at once, while a server error uses every attempt."""
     _completed_job(mock_client)
     get = MagicMock(side_effect=lambda *_, **__: _download_response(b"", status))
     monkeypatch.setattr("requests.get", get)
-    no_stop = MagicMock(wait=MagicMock(return_value=False))
     with pytest.raises(RuntimeError, match=f"HTTP {status}"):
         with download_export(mock_client, jobs.CreateExportJobRequest(), no_stop):
             pass

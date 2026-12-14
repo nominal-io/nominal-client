@@ -85,8 +85,8 @@ DEFAULT_EXPORTED_TIMESTAMP_COL_NAME = "timestamp"
 
 # Window length for full-resolution, unjoined exports that skip rate sampling.
 _NATIVE_WINDOW_NS = 120_000_000_000
-# A long numeric export this small is cheaper as one job than as many two-minute windows.
-_SMALL_NUMERIC_EXPORT_POINTS = 1_000_000
+# Widen sparse numeric windows up to this target to avoid thousands of tiny jobs.
+_NATIVE_WINDOW_POINTS = 1_000_000
 # Channels per series-count request. Larger batches are more likely to exceed service limits.
 _SERIES_COUNT_BATCH_SIZE = 40
 
@@ -118,7 +118,7 @@ class _ExportJob:
         buckets: Bucket count for a decimated export.
         resolution: Sample interval for a decimated export.
         raw_kind: Point table to read with raw SQL, or None to use compute.
-        ambiguous_channels: Names of channels that match several series over the whole export.
+        ambiguous_channels: Names of multi-series channels that may have distinct tag sets.
             Raw SQL cannot merge series, so each job checks these again for its own bounds.
     """
 
@@ -135,7 +135,7 @@ class _ExportJob:
         """Yield the jobs to run in place of this one, moving channels to compute where needed.
 
         A channel that matches several series over the whole export often matches only one within
-        a single window, for example when each ingested file covers a different time range. Such a
+        a single window, for example when a tag value changes between windows. Such a
         channel stays in the raw job. A channel that still matches several series in this job's
         bounds, or whose count cannot be checked, moves to a compute job.
         """
@@ -243,7 +243,7 @@ def _export_job(
 class PolarsExportHandler:
     """Streams data out of Nominal into Polars DataFrames.
 
-    Raw channels can share a typed Parquet SQL job when each matches one series within
+    Raw channels can share a typed Parquet SQL job when each matches one tag set within
     its time window. Derived, external, decimated, and unresolved multi-series channels
     use compute jobs. The default joins each output window on integer nanosecond timestamps
     before conversion to the requested time format.
@@ -305,7 +305,7 @@ class PolarsExportHandler:
         `channels` is expected to be already filtered to exportable data types by the caller.
         """
         started = time.monotonic()
-        tags = tags or {}
+        tags = dict(tags or {})
 
         # 1. Keep channels that have data, with the number of series each one matches.
         matches = list(
@@ -326,7 +326,9 @@ class PolarsExportHandler:
         # 2. Find the channels raw SQL can read. Decimation and unknown series counts need compute.
         decimated = buckets is not None or resolution is not None
         counted = [ch for ch, count in matches if count is not None]
-        sources = {} if decimated else raw_sources(self._client, counted, tags)
+        sources, single_tag_set = ({}, set()) if decimated else raw_sources(self._client, counted, tags)
+        # The series count includes separate files for the same tagged channel.
+        ambiguous = multi_series - single_tag_set
 
         # 3. Choose the output window. Rates are sampled only when a size option needs them.
         window_ns, sizes = self._window_size(
@@ -345,12 +347,12 @@ class PolarsExportHandler:
             return
 
         # 4. Group channels that can share a job: same dataset and same source.
-        # A multi-series channel only suits raw SQL when a single window can isolate one series.
+        # A channel with several tag sets can still match just one series within a window.
         multiple_windows = time_range.duration > window_ns
         compatible: dict[tuple[str, RawSource | None, str | None], list[Channel]] = collections.defaultdict(list)
         for channel in channels:
             key = _key(channel)
-            kind = sources.get(key) if multiple_windows or key not in multi_series else None
+            kind = sources.get(key) if multiple_windows or key not in ambiguous else None
             # A channel with historical type changes needs its own lossless dtype decision per window.
             alone = channel.name if kind == "mixed_numeric" else None
             compatible[channel.data_source, kind, alone].append(channel)
@@ -367,7 +369,7 @@ class PolarsExportHandler:
                     buckets=buckets,
                     resolution=resolution,
                     raw_kind=kind,
-                    ambiguous_channels=frozenset(ch.name for ch in group if _key(ch) in multi_series),
+                    ambiguous_channels=frozenset(ch.name for ch in group if _key(ch) in ambiguous),
                 )
                 templates.append((template, slice_ns))
         budget = self._points_per_request
@@ -420,13 +422,13 @@ class PolarsExportHandler:
         1. ``batch_duration`` without ``points_per_request`` is used as given.
         2. A zero-length range is a single window and is never sampled.
         3. An unjoined export with no size options, whose channels can all use raw SQL, uses
-           two-minute windows, or one window when a count confirms the result is small.
+           two-minute windows, widened for long, low-rate numeric exports.
         4. Otherwise channel rates are sampled. ``batch_duration`` is kept if given. If not, the
            window targets ``points_per_dataframe`` samples at the combined peak rate.
 
         Returns:
             The window length, and each channel's estimate when rule 4 sampled rates. The estimates
-            omit channels with no samples. They are None when no sampling took place.
+            omit channels with no samples. Other rules return None.
         """
         span = bounds.duration
         fixed_ns = duration // datetime.timedelta(microseconds=1) * 1000 if duration is not None else None
@@ -437,9 +439,9 @@ class PolarsExportHandler:
 
         no_size_options = fixed_ns is None and self._points_per_request is None and self._points_per_dataframe is None
         if not join_batches and no_size_options and all(_key(ch) in sources for ch in channels):
-            if not any_multi_series and self._is_small_numeric_export(channels, bounds, tags, sources):
-                return span, None
-            return _NATIVE_WINDOW_NS, None
+            if any_multi_series:
+                return _NATIVE_WINDOW_NS, None
+            return self._native_window_size(channels, bounds, tags, sources), None
 
         sizes = estimate_export_sizes(
             self._client,
@@ -456,26 +458,26 @@ class PolarsExportHandler:
         window_ns = max(1, int(target * 1e9 / rate)) if rate else span
         return min(span, window_ns), sizes
 
-    def _is_small_numeric_export(
+    def _native_window_size(
         self,
         channels: Sequence[Channel],
         bounds: Bounds,
         tags: Mapping[str, str],
         sources: Mapping[_ChannelKey, RawSource],
-    ) -> bool:
-        """Whether a long export is confirmed small enough to run as one window instead of many.
-
-        One count request can replace many waves of small fixed-width jobs. The check only runs
-        when it fits in a single request and the export is long enough for the saving to matter.
-        Any channel without a complete count keeps the fixed windows.
-        """
+    ) -> int:
+        """Widen two-minute windows when one summary request can save many waves of small jobs."""
         if bounds.duration <= 2 * self._num_workers * _NATIVE_WINDOW_NS or len(channels) > SAMPLE_BATCH_SIZE:
-            return False
+            return _NATIVE_WINDOW_NS
         if any(source not in ("points_int", "points_double") for source in sources.values()):
-            return False
-        samples = sample_sizes(self._client, [(ch, bounds) for ch in channels], tags, bucket_count=1)
+            return _NATIVE_WINDOW_NS
+        samples = sample_sizes(self._client, [(ch, bounds) for ch in channels], tags)
         totals = [size.total for size in samples.values() if size.total is not None]
-        return len(totals) == len(channels) and sum(totals) <= _SMALL_NUMERIC_EXPORT_POINTS
+        if len(totals) != len(channels):
+            return _NATIVE_WINDOW_NS
+        if sum(totals) <= _NATIVE_WINDOW_POINTS:
+            return bounds.duration
+        rate = sum(size.peak_rate for size in samples.values())
+        return max(_NATIVE_WINDOW_NS, int(_NATIVE_WINDOW_POINTS * 1e9 / rate))
 
     def _channel_groups(
         self,
@@ -550,8 +552,8 @@ class PolarsExportHandler:
             tags: Exact tags to match. Export sizing uses the :ref:`compute-filter-limits`.
             batch_duration: Time covered by each output window. With no explicit size options,
                 unjoined full-resolution exports use two-minute windows when all channels have
-                known series counts in stored datasets without a default aggregation. A long numeric
-                selection can use one window when a count confirms a small result. Other exports
+                known series counts in stored datasets without a default aggregation. Long numeric
+                exports can use wider windows targeting one million samples. Other exports
                 estimate the window from the channel rates, targeting 25 million samples by default.
             timestamp_type: Output timestamp representation (`epoch_seconds`, `iso_8601`, etc.).
             buckets: Decimate each channel to at most this many buckets per request. Mutually
@@ -679,4 +681,4 @@ class PolarsExportHandler:
         finally:
             # A failure or an abandoned iterator must not wait for jobs whose results nobody will read.
             stop.set()
-            pool.shutdown(cancel_futures=True)
+            pool.shutdown(wait=False, cancel_futures=True)
