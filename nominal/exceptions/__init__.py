@@ -116,6 +116,26 @@ class NominalFailedPreconditionError(NominalError):
     """The request was rejected because the system is not in the state it requires, e.g. a feature is not enabled."""
 
 
+class NominalUnavailableError(NominalError):
+    """The service could not be reached or refused the request for now. The request may succeed if retried."""
+
+
+class NominalResourceExhaustedError(NominalError):
+    """The service throttled the request. The request may succeed if retried after a pause."""
+
+
+class NominalDeadlineExceededError(NominalError):
+    """The request did not finish in time. The service may still have completed it."""
+
+
+class NominalInternalError(NominalError):
+    """The service failed while handling the request."""
+
+
+class NominalUnknownError(NominalError):
+    """The request failed without the service or the network reporting why."""
+
+
 class HeaderConflictError(NominalError):
     """A header provider attempted to override an explicit request header."""
 

@@ -26,7 +26,8 @@ from typing import Callable, TypeVar
 import grpc
 import requests
 
-from nominal.exceptions import NominalError, NominalRequestThrottledError
+from nominal.core._utils.grpc_tools import rpc_status
+from nominal.exceptions import NominalRequestThrottledError
 
 logger = logging.getLogger(__name__)
 
@@ -56,10 +57,8 @@ def _is_throttle_error(exc: BaseException) -> bool:
     gRPC UNAVAILABLE/RESOURCE_EXHAUSTED statuses can arrive raw or through SDK error
     translation. HTTP retry exhaustion and 429/503 responses remain retryable too.
     """
-    if isinstance(exc, NominalError) and isinstance(exc.__cause__, grpc.RpcError):
-        exc = exc.__cause__
-    if isinstance(exc, grpc.RpcError):
-        return exc.code() in (grpc.StatusCode.RESOURCE_EXHAUSTED, grpc.StatusCode.UNAVAILABLE)
+    if rpc_status(exc) in (grpc.StatusCode.RESOURCE_EXHAUSTED, grpc.StatusCode.UNAVAILABLE):
+        return True
     if isinstance(exc, requests.exceptions.RetryError):
         return True
     if isinstance(exc, requests.exceptions.HTTPError):
