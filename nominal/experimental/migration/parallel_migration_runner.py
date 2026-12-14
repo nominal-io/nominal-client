@@ -13,11 +13,13 @@ from typing import Callable, Iterator
 
 from nominal.core.checklist import Checklist
 from nominal.core.dataset import Dataset
+from nominal.core.video import Video
 from nominal.experimental.migration.config.migration_resources import AssetResources
 from nominal.experimental.migration.migration_runner import MigrationRunner, log_skipped_resources
 from nominal.experimental.migration.migrator.asset_migrator import AssetCopyOptions, AssetMigrator
 from nominal.experimental.migration.migrator.checklist_migrator import ChecklistCopyOptions, ChecklistMigrator
 from nominal.experimental.migration.migrator.dataset_migrator import DatasetCopyOptions, DatasetMigrator
+from nominal.experimental.migration.migrator.video_migrator import VideoMigrator
 from nominal.experimental.migration.migrator.workbook_template_migrator import WorkbookTemplateMigrator
 from nominal.experimental.migration.parallel_migration_executor import (
     MigrationTask,
@@ -58,6 +60,13 @@ def _make_dataset_fn(
 ) -> Callable[[], None]:
     def fn() -> None:
         dataset_migrator.copy_from(dataset, dataset_copy_options)
+
+    return fn
+
+
+def _make_video_fn(video: Video, video_migrator: VideoMigrator) -> Callable[[], None]:
+    def fn() -> None:
+        video_migrator.copy_from(video)
 
     return fn
 
@@ -187,6 +196,7 @@ def run_parallel_migration(runner: MigrationRunner, max_workers: int) -> None:
     template_migrator = WorkbookTemplateMigrator(ctx)
     checklist_migrator = ChecklistMigrator(ctx)
     dataset_migrator = DatasetMigrator(ctx)
+    video_migrator = VideoMigrator(ctx)
     asset_tasks = [
         MigrationTask(
             rid=rid,
@@ -236,15 +246,24 @@ def run_parallel_migration(runner: MigrationRunner, max_workers: int) -> None:
         )
         for dataset in runner.migration_resources.source_standalone_datasets
     ]
-    tasks = asset_tasks + template_tasks + checklist_tasks + dataset_tasks
+    standalone_videos = (
+        runner.migration_resources.source_standalone_videos if runner.asset_inclusion_config.include_video else ()
+    )
+    video_tasks = [
+        MigrationTask(rid=video.rid, label="video", fn=_make_video_fn(video, video_migrator))
+        for video in standalone_videos
+    ]
+    tasks = asset_tasks + template_tasks + checklist_tasks + dataset_tasks + video_tasks
 
     logger.info(
-        "Running migration with %d worker(s) across %d asset(s), %d template(s), %d checklist(s), and %d dataset(s)",
+        "Running migration with %d worker(s) across %d asset(s), %d template(s), %d checklist(s), %d dataset(s), "
+        "and %d video(s)",
         max_workers,
         len(asset_tasks),
         len(template_tasks),
         len(checklist_tasks),
         len(dataset_tasks),
+        len(video_tasks),
     )
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
     try:

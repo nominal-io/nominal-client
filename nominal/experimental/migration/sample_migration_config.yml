@@ -39,7 +39,8 @@ migration:
   # Copy manually-created events linked to each asset.
   include_events: true
 
-  # Copy video datasets linked to each asset.
+  # Copy video datasets linked to each asset, and the standalone videos below.
+  # Set to false to skip all videos.
   include_video: true
 
   # Copy file attachments linked to each asset.
@@ -100,6 +101,16 @@ migration:
   # -------------------------------------------------------------------------
   # standalone_dataset_rids:
   #   - "ri.catalog.gov-staging.dataset.cccccccc-cccc-cccc-cccc-cccccccccccc"
+
+  # -------------------------------------------------------------------------
+  # Standalone videos (optional)
+  # Videos listed here are copied to the destination, files included, without
+  # being attached to any asset — use this for videos that no asset's data
+  # scope references. Skipped when include_video is false.
+  # `nom migrate prep` fills this list with every such video on the source.
+  # -------------------------------------------------------------------------
+  # standalone_video_rids:
+  #   - "ri.video.gov-staging.video.dddddddd-dddd-dddd-dddd-dddddddddddd"
 
   # -------------------------------------------------------------------------
   # Impersonation (optional)

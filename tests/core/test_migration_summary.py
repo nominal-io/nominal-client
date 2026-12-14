@@ -62,6 +62,8 @@ migration:
     - asset_rid: ri.a.2
   standalone_workbook_template_rids: [ri.t.3]
   standalone_checklist_rids: [ri.c.1, ri.c.2]
+  standalone_dataset_rids: [ri.d.1]
+  standalone_video_rids: [ri.v.1, ri.v.2, ri.v.3]
 """,
         )
         title, counts = summarize_config(path)
@@ -71,6 +73,8 @@ migration:
             "asset workbook templates": 2,
             "standalone workbook templates": 1,
             "standalone checklists": 2,
+            "standalone datasets": 1,
+            "standalone videos": 3,
         }
 
     def test_map_form(self, tmp_path: Path) -> None:

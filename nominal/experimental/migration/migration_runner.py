@@ -22,6 +22,7 @@ from nominal.experimental.migration.migrator.checklist_migrator import Checklist
 from nominal.experimental.migration.migrator.context import DestinationClientResolver, MigrationContext
 from nominal.experimental.migration.migrator.dataset_migrator import DatasetCopyOptions, DatasetMigrator
 from nominal.experimental.migration.migrator.retention_migrator import RetentionMigrator
+from nominal.experimental.migration.migrator.video_migrator import VideoMigrator
 from nominal.experimental.migration.migrator.workbook_migrator import WorkbookMigrator
 from nominal.experimental.migration.migrator.workbook_template_migrator import WorkbookTemplateMigrator
 from nominal.experimental.migration.resource_type import format_resource_label
@@ -137,7 +138,8 @@ class MigrationRunner:
     def run_migration(self) -> None:
         """Based on a list of assets and workbook templates, copy resources to destination client, creating
         new datasets, datafiles, and workbooks along the way. Standalone templates are cloned without
-        creating workbooks, and standalone datasets are copied without attaching them to any asset.
+        creating workbooks, and standalone datasets and videos are copied without attaching them to any asset.
+        Standalone videos are skipped when ``include_video`` is off.
 
         Args:
         destination_client (NominalClient): client of the tenant/workspace to copy resources to.
@@ -150,6 +152,7 @@ class MigrationRunner:
             template_migrator = WorkbookTemplateMigrator(migration_context)
             checklist_migrator = ChecklistMigrator(migration_context)
             dataset_migrator = DatasetMigrator(migration_context)
+            video_migrator = VideoMigrator(migration_context)
             for asset_resources in self.migration_resources.source_assets.values():
                 source_asset = asset_resources.asset
                 asset_migrator.copy_from(
@@ -187,6 +190,11 @@ class MigrationRunner:
                     ),
                 )
                 self.save_state()
+
+            if self.asset_inclusion_config.include_video:
+                for source_video in self.migration_resources.source_standalone_videos:
+                    video_migrator.copy_from(source_video)
+                    self.save_state()
 
             self.migrate_deferred_workbooks(migration_context)
             self.migrate_retention(migration_context)

@@ -60,6 +60,9 @@ The generated config lists every non-archived dataset that has no data scope on 
 under `standalone_dataset_rids`, so those datasets migrate too. This includes datasets whose only asset
 is archived. Remove any you don't want to migrate.
 
+Videos get the same treatment: every non-archived video that has no data scope on a non-archived asset
+is listed under `standalone_video_rids`.
+
 **`nom migrate copy`** — copy resources from a source tenant to a destination tenant:
 
 ```sh
@@ -134,6 +137,8 @@ migration:
     - ri.scout.main.checklist.<uuid>
   standalone_dataset_rids:       # optional: copy datasets that are not attached to any asset
     - ri.catalog.main.dataset.<uuid>
+  standalone_video_rids:         # optional: copy videos that are not attached to any asset
+    - ri.video.main.video.<uuid>
   impersonation:                 # optional: create resources as mapped destination users
     enabled: true
     unmapped_source_user_behavior: service_user
@@ -146,6 +151,7 @@ How it works:
 2. For each workbook template RID in `standalone_workbook_template_rids`, the script will copy the workbook template into the destination tenant.
 3. For each checklist RID in `standalone_checklist_rids`, the script will clone the checklist definition into the destination tenant. No run or execution is involved — the checklist's channel references resolve at execution time against whatever run it is later run against (the run must expose matching data-source ref names and channel names, plus tags if any).
 4. For each dataset RID in `standalone_dataset_rids`, the script will copy the dataset into the destination tenant without attaching it to an asset. `include_dataset_files` and `preserve_dataset_uuid` apply to these datasets just as they do to datasets copied with an asset. A dataset listed here and also attached to a migrated asset is copied once.
+5. For each video RID in `standalone_video_rids`, the script will copy the video and its files into the destination tenant without attaching it to an asset. These are skipped when `include_video` is `false`. A video listed here and also attached to a migrated asset is copied once.
 
 Misc. configs:
 1. `include_dataset_files` — if `true`, copies all dataset files attached to a dataset into the destination. Typically `true` for demo hydration and `false` for tenant migration (which relies on a separate Clickhouse backup).
