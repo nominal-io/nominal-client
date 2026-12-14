@@ -318,12 +318,13 @@ class ClientsBunch:
             user_agent=agent,
             auth_header=f"Bearer {token}",
             header_provider=header_provider,
-            # A replay can start a second export job, or mask a committed write with a refusal: skill writes would
-            # trigger incorrect skill-file cleanup, and a created app version would surface as a taken tag.
+            # Replaying a committed write can duplicate a run or export job, trigger incorrect
+            # skill-file cleanup, or make a successful app version creation look like a taken tag.
             no_retry_methods=(
                 ("nominal.exportjobs.v1.ExportJobService", "CreateExportJob"),
                 ("nominal.file_store.v1.FilesService", "ApplyFileChanges"),
                 ("nominal.nova.v1.AppVersionService", "CreateAppVersion"),
+                ("nominal.run.v1.RunService", "CreateRun"),
                 ("nominal.skills.v1.SkillsService", "CreateSkill"),
                 ("nominal.skills.v1.SkillsService", "UpdateSkill"),
             ),

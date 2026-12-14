@@ -66,8 +66,8 @@ def compute_series(
         enable_gzip: If true, gzip the export from Nominal.
 
     Returns:
-        A ``pandas.Series`` of the computed values, indexed by timestamp. The index name is "timestamp" and the series
-        name is ``name``.
+        A ``pandas.Series`` of computed values named ``name``. The ``timestamp`` index uses UTC
+        even when the series is empty.
     """
     request = _build_export_request(
         compute_node=_to_conjure_series(expr),
@@ -79,12 +79,9 @@ def compute_series(
         tags_by_reference=tags_by_reference,
     )
     response = client._clients.dataexport.export_channel_data(client._clients.auth_header, request)
-    df = pd.read_csv(
-        cast(BinaryIO, response),
-        parse_dates=["timestamp"],
-        index_col="timestamp",
-        compression="gzip" if enable_gzip else "infer",
-    )
+    df = pd.read_csv(cast(BinaryIO, response), index_col="timestamp", compression="gzip" if enable_gzip else "infer")
+    # Exported ISO timestamps vary in fractional-second precision, so a single inferred format can't parse them.
+    df.index = pd.to_datetime(df.index, format="ISO8601", utc=True)
     return df[name]
 
 

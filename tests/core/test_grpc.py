@@ -28,11 +28,17 @@ from nominal.exceptions import (
     NominalAlreadyExistsError,
     NominalAuthenticationError,
     NominalConfigError,
+    NominalConflictError,
+    NominalDeadlineExceededError,
     NominalError,
     NominalFailedPreconditionError,
+    NominalInternalError,
     NominalInvalidArgumentError,
     NominalNotFoundError,
     NominalPermissionDeniedError,
+    NominalResourceExhaustedError,
+    NominalUnavailableError,
+    NominalUnknownError,
 )
 
 
@@ -360,6 +366,12 @@ def test_http_grpc_channel_rejects_nonliteral_or_remote_hosts_before_channel_cre
         (grpc.StatusCode.ALREADY_EXISTS, NominalAlreadyExistsError),
         (grpc.StatusCode.INVALID_ARGUMENT, NominalInvalidArgumentError),
         (grpc.StatusCode.FAILED_PRECONDITION, NominalFailedPreconditionError),
+        (grpc.StatusCode.ABORTED, NominalConflictError),
+        (grpc.StatusCode.UNAVAILABLE, NominalUnavailableError),
+        (grpc.StatusCode.RESOURCE_EXHAUSTED, NominalResourceExhaustedError),
+        (grpc.StatusCode.DEADLINE_EXCEEDED, NominalDeadlineExceededError),
+        (grpc.StatusCode.INTERNAL, NominalInternalError),
+        (grpc.StatusCode.UNKNOWN, NominalUnknownError),
     ],
 )
 def test_translate_grpc_errors_maps_known_status_codes(code, expected, fake_rpc_error) -> None:
@@ -375,7 +387,7 @@ def test_translate_grpc_errors_falls_back_to_base_for_unmapped_code(fake_rpc_err
     """An unmapped status code raises the base NominalError, not a subclass."""
     with pytest.raises(NominalError) as exc_info:
         with translate_grpc_errors():
-            raise fake_rpc_error(grpc.StatusCode.INTERNAL)
+            raise fake_rpc_error(grpc.StatusCode.DATA_LOSS)
     assert type(exc_info.value) is NominalError
 
 

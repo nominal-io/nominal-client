@@ -22,7 +22,7 @@ import grpc
 import requests
 
 from nominal.core._utils.filenames import resolve_upload_filename
-from nominal.core._utils.grpc_tools import translate_grpc_errors
+from nominal.core._utils.grpc_tools import rpc_status, translate_grpc_errors
 from nominal.core._utils.multipart import (
     DEFAULT_CHUNK_SIZE,
     _abort,
@@ -34,7 +34,6 @@ from nominal.core._utils.multipart import (
 from nominal.core._utils.networking import create_multipart_request_session
 from nominal.core.filetype import FileType
 from nominal.exceptions import (
-    NominalError,
     NominalMultipartUploadError,
     NominalMultipartUploadFailed,
     NominalRequestThrottledError,
@@ -94,16 +93,14 @@ def _is_transient_upload_error(exc: BaseException) -> bool:
     exceptions) is treated as permanent: retrying cannot help, so the failure surfaces
     immediately.
     """
-    if isinstance(exc, NominalError) and isinstance(exc.__cause__, grpc.RpcError):
-        exc = exc.__cause__
-    if isinstance(exc, grpc.RpcError):
-        return exc.code() in (
-            grpc.StatusCode.RESOURCE_EXHAUSTED,
-            grpc.StatusCode.UNAVAILABLE,
-            grpc.StatusCode.DEADLINE_EXCEEDED,
-            grpc.StatusCode.INTERNAL,
-            grpc.StatusCode.UNKNOWN,
-        )
+    if rpc_status(exc) in (
+        grpc.StatusCode.RESOURCE_EXHAUSTED,
+        grpc.StatusCode.UNAVAILABLE,
+        grpc.StatusCode.DEADLINE_EXCEEDED,
+        grpc.StatusCode.INTERNAL,
+        grpc.StatusCode.UNKNOWN,
+    ):
+        return True
     match exc:
         case (
             ConnectionError()  # raw socket-level errors

@@ -4,15 +4,13 @@ import io
 import os
 import re
 import zipfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import Protocol, Self
 
-import grpc
 import yaml
 from google.protobuf import field_mask_pb2
 
@@ -25,14 +23,18 @@ from nominal.core._utils.multipart import DEFAULT_NUM_WORKERS, _put_multipart_up
 from nominal.core._utils.networking import create_multipart_request_session
 from nominal.exceptions import (
     NominalAlreadyExistsError,
+    NominalAuthenticationError,
     NominalConflictError,
     NominalError,
+    NominalFailedPreconditionError,
+    NominalInvalidArgumentError,
     NominalNotFoundError,
     NominalPermissionDeniedError,
 )
 from nominal.experimental.drives._pagination import list_files_paginated
 from nominal.experimental.drives.changes import _move_directory_change
 from nominal.experimental.drives.errors import FileStoreErrorCode
+from nominal.experimental.drives.file import _download_url_request
 from nominal.protos.file_store.v1 import file_store_pb2, files_pb2, files_pb2_grpc
 from nominal.protos.skills.v1 import skills_pb2, skills_pb2_grpc
 from nominal.protos.uploads.v1 import uploads_pb2, uploads_pb2_grpc
@@ -410,7 +412,8 @@ class Skill(HasRid, RefreshableGrpcMixin[skills_pb2.Skill]):
         request = skills_pb2.UpdateSkillRequest(
             skill=skill, update_mask=field_mask_pb2.FieldMask(paths=paths), expected_version=self.version
         )
-        with _translate_skill_errors():
+        # The service's stale-version error is ABORTED, which translates to NominalConflictError.
+        with translate_grpc_errors():
             response = self._clients.skills.UpdateSkill(request)
         # The service omits the skill when returning it would disclose a source the caller can no longer read.
         return self._refresh_from_api(response.skill) if response.HasField("skill") else self
@@ -552,15 +555,13 @@ def _refusal(label: str, change: files_pb2.FileChange, failure: files_pb2.FileCh
 
 
 # Refusals the skills service makes before it registers a skill, after which a failed create removes its files.
-_CREATE_REFUSALS = frozenset(
-    {
-        grpc.StatusCode.INVALID_ARGUMENT,
-        grpc.StatusCode.FAILED_PRECONDITION,
-        grpc.StatusCode.ALREADY_EXISTS,
-        grpc.StatusCode.PERMISSION_DENIED,
-        grpc.StatusCode.UNAUTHENTICATED,
-        grpc.StatusCode.NOT_FOUND,
-    }
+_CREATE_REFUSALS = (
+    NominalInvalidArgumentError,
+    NominalFailedPreconditionError,
+    NominalAlreadyExistsError,
+    NominalPermissionDeniedError,
+    NominalAuthenticationError,
+    NominalNotFoundError,
 )
 
 
@@ -596,8 +597,7 @@ def _create_skill(
         with translate_grpc_errors():
             skill = Skill._from_proto(clients, clients.skills.CreateSkill(request).skill)
     except NominalError as e:
-        cause = e.__cause__
-        if not (isinstance(cause, grpc.RpcError) and cause.code() in _CREATE_REFUSALS):
+        if not isinstance(e, _CREATE_REFUSALS):
             # The skill may be registered, as after a timeout, so its files stay.
             e.add_note(
                 f"It's unknown whether the skill was created, so the files this call saved are still in {folder.root} "
@@ -723,9 +723,8 @@ def _is_empty(clients: Skill._Clients, folder: _SkillFolder) -> bool:
 
 
 def _read_text(clients: Skill._Clients, file: file_store_pb2.LogicalFile) -> str:
-    request = files_pb2.GetDownloadUrlRequest(source_ref=file.current_revision)
     with translate_grpc_errors():
-        url = clients.drive_files.GetDownloadUrl(request).url
+        url = clients.drive_files.GetDownloadUrl(_download_url_request(file.current_revision)).url
     session = create_multipart_request_session(pool_size=1, header_provider=clients.header_provider)
     try:
         response = session.get(url, timeout=_DOWNLOAD_TIMEOUT)
@@ -853,15 +852,3 @@ def _read_skill_folder(path: Path) -> dict[str, str]:
 
 def _is_importable(path: str) -> bool:
     return all(part and not part.startswith(".") for part in path.split("/"))
-
-
-@contextmanager
-def _translate_skill_errors() -> Iterator[None]:
-    """Translate gRPC errors as usual, except that the skills service's stale-version error is a conflict."""
-    with translate_grpc_errors():
-        try:
-            yield
-        except grpc.RpcError as e:
-            if e.code() == grpc.StatusCode.ABORTED:
-                raise NominalConflictError(f"{e.code()}: {e.details()}") from e
-            raise
