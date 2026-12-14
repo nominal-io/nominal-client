@@ -240,4 +240,13 @@ def test_invalid_parameter_declaration_fails_immediately(
 ) -> None:
     """Explicit constraints must fit the registry before the caller can start an upload."""
     with pytest.raises(ValueError, match=error):
-        FileExtractionParameter("Gain", "GAIN", type=kind, **fields)
+        FileExtractionParameter.create("Gain", "GAIN", type=kind, **fields)
+
+
+def test_create_parameter_snapshots_choices() -> None:
+    """A typed declaration freezes the author's choices before registration."""
+    choices = ["fast", "precise"]
+    parameter = FileExtractionParameter.create("Mode", "MODE", type=ExtractorParameterKind.ENUM, values=choices)
+    choices.clear()
+    assert parameter.values == ("fast", "precise")
+    assert list(parameter._to_proto().type.enum.values) == ["fast", "precise"]

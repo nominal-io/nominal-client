@@ -191,6 +191,26 @@ def test_register_image_rejects_non_ingestible_output_formats_before_uploading(
     clients.registry.CreateImage.assert_not_called()
 
 
+def test_register_image_checks_direct_parameter_before_upload() -> None:
+    """The plain dataclass constructor cannot bypass validation at registration."""
+    clients = _clients()
+    extractor = ContainerizedExtractor._from_proto(clients, _ext("ri.ext"))
+    parameter = core.FileExtractionParameter("Stride", "STRIDE", type=core.ExtractorParameterKind.INTEGER, minimum=1.5)
+
+    with patch.object(containerized_extractor, "upload_multipart_file") as upload:
+        with pytest.raises(ValueError, match="integer"):
+            extractor.register_image(
+                "extractor.tar",
+                tag="v1",
+                inputs=[],
+                parameters=[parameter],
+                default_timestamp_column="ts",
+                default_timestamp_type="iso_8601",
+            )
+    upload.assert_not_called()
+    clients.registry.CreateImage.assert_not_called()
+
+
 @pytest.fixture
 def uploaded_image() -> Iterator[None]:
     """Give registration a completed tarball upload at the storage boundary."""

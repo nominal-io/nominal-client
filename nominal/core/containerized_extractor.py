@@ -211,7 +211,8 @@ class ContainerizedExtractor(HasRid, RefreshableGrpcMixin[containerized_extracto
             `ContainerImage.poll_until_ready` directly).
 
         Raises:
-            ValueError: If `output_format` is not currently ingestible via containerized extraction.
+            ValueError: The output format is unsupported or a parameter violates the registry's constraints.
+            TypeError: A parameter's enum choices are not a sequence of strings.
             NominalAlreadyExistsError: If an image with this tag is already registered for this
                 extractor.
             NominalInvalidArgumentError: If a `resources` field is outside its documented bounds.

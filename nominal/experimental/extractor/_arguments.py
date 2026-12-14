@@ -115,8 +115,15 @@ class _Parameter:
 
         required = default is _MISSING
         try:
-            spec = FileExtractionParameter(
-                name, variable, description, required, type=kind, minimum=minimum, maximum=maximum, values=choices
+            spec = FileExtractionParameter.create(
+                name,
+                variable,
+                description=description,
+                required=required,
+                type=kind,
+                minimum=minimum,
+                maximum=maximum,
+                values=choices,
             )
         except _UnsupportedParameterConstraint:
             # Keep the runtime converter for declarations the registry cannot express.

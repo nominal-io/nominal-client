@@ -28,10 +28,19 @@ For extractors hosted in an external registry, use the ingestion builder. If the
 returns no active image, the builder forwards the arguments for server-side validation.
 {py:meth}`nominal.core.Dataset.add_containerized` requires an active image in the Nominal registry.
 
-For direct image registration, set {py:attr}`nominal.core.FileExtractionParameter.type` to an
-{py:class}`nominal.core.ExtractorParameterKind`. For example, use `ExtractorParameterKind.ENUM` with
-`values=("fast", "precise")`. See {py:class}`nominal.core.FileExtractionParameter` for the registry's
-bounds and choice limits. Explicit declarations outside those limits raise `ValueError` before upload.
+Use {py:meth}`nominal.core.FileExtractionParameter.create` to check a parameter before registering an image.
+
+```python
+from nominal.core import ExtractorParameterKind, FileExtractionParameter
+
+mode = FileExtractionParameter.create(
+    "Mode", "MODE", type=ExtractorParameterKind.ENUM, values=["fast", "precise"]
+)
+```
+
+The factory copies the choices and checks the {py:class}`nominal.core.FileExtractionParameter`
+limits immediately. If you use the dataclass constructor directly, registration checks
+the constraints before uploading the image.
 
 Use {py:data}`nominal.core.ExtractorArgument` to annotate values in an extractor argument mapping.
 

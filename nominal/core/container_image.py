@@ -209,10 +209,10 @@ def _validate_integer_bound(bound: int | float | None) -> None:
         raise _UnsupportedParameterConstraint("Registry integer bounds must be between -(2**53 - 1) and 2**53 - 1")
 
 
-def _double_bound(bound: int | float | None) -> float | None:
-    """Encode an inclusive bound without changing which values pass preflight."""
+def _validate_double_bound(bound: int | float | None) -> None:
+    """Reject a bound that would change when encoded as a double."""
     if bound is None:
-        return None
+        return
     if not isinstance(bound, (int, float)) or isinstance(bound, bool):
         raise ValueError("Double parameter bounds must be numbers")
     try:
@@ -221,7 +221,36 @@ def _double_bound(bound: int | float | None) -> float | None:
         value = math.inf
     if not math.isfinite(value) or value != bound:
         raise _UnsupportedParameterConstraint("Double parameter bounds must be exactly representable as finite doubles")
-    return value
+
+
+def _validated_parameter_kind(
+    kind: ExtractorParameterKind | None, minimum: int | float | None, maximum: int | float | None, values: Sequence[str]
+) -> ExtractorParameterKind | None:
+    """Resolve the kind and check its constraints for both declaration and registration."""
+    if kind is not None:
+        kind = ExtractorParameterKind(kind)
+    if not isinstance(values, Sequence) or isinstance(values, str):
+        raise TypeError("Enum choices must be a sequence of strings")
+    if kind is ExtractorParameterKind.ENUM:
+        choices = _parameter_choices(values)
+        if len(choices) > 64:
+            raise _UnsupportedParameterConstraint("Enum parameters accept at most 64 choices")
+        if any(len(choice) > 255 for choice in choices):
+            raise _UnsupportedParameterConstraint("Enum choices must be at most 255 characters")
+    elif values:
+        raise ValueError("Only enum extractor parameters accept values")
+
+    if kind is ExtractorParameterKind.INTEGER:
+        _validate_integer_bound(minimum)
+        _validate_integer_bound(maximum)
+    elif kind is ExtractorParameterKind.DOUBLE:
+        _validate_double_bound(minimum)
+        _validate_double_bound(maximum)
+    elif minimum is not None or maximum is not None:
+        raise ValueError("Only numeric extractor parameters accept bounds")
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ValueError("Parameter minimum must not exceed maximum")
+    return kind
 
 
 def _parse_boolean_argument(value: str) -> bool | None:
@@ -256,8 +285,8 @@ class FileExtractionParameter:
     exactly representable as finite doubles. Enum parameters accept 1 to 64 distinct
     strings of up to 255 Unicode code points each.
 
-    Raises:
-        ValueError: The declared constraints conflict with the type or exceed registry limits.
+    Use `FileExtractionParameter.create` to check constraints immediately. Image registration
+    also checks parameters constructed directly before uploading the image.
     """
 
     name: str
@@ -279,35 +308,52 @@ class FileExtractionParameter:
     values: Sequence[str] = ()
     """Allowed case-sensitive strings for an enum parameter."""
 
-    def __post_init__(self) -> None:
-        """Validate the registered type and snapshot enum choices."""
-        if self.type is not None:
-            object.__setattr__(self, "type", ExtractorParameterKind(self.type))
-        if self.type is ExtractorParameterKind.ENUM:
-            if not isinstance(self.values, Sequence):
-                raise TypeError("Enum choices must be a sequence of strings")
-            choices = _parameter_choices(self.values)
-            if len(choices) > 64:
-                raise _UnsupportedParameterConstraint("Enum parameters accept at most 64 choices")
-            if any(len(choice) > 255 for choice in choices):
-                raise _UnsupportedParameterConstraint("Enum choices must be at most 255 characters")
-            object.__setattr__(self, "values", choices)
-        elif self.values:
-            raise ValueError("Only enum extractor parameters accept values")
+    @classmethod
+    def create(
+        cls,
+        name: str,
+        environment_variable: str,
+        *,
+        description: str | None = None,
+        required: bool = False,
+        type: ExtractorParameterKind | None = None,
+        minimum: int | float | None = None,
+        maximum: int | float | None = None,
+        values: Sequence[str] = (),
+    ) -> Self:
+        """Validate a parameter for registration and snapshot its enum choices.
 
-        if self.type is ExtractorParameterKind.INTEGER:
-            _validate_integer_bound(self.minimum)
-            _validate_integer_bound(self.maximum)
-        elif self.type is ExtractorParameterKind.DOUBLE:
-            object.__setattr__(self, "minimum", _double_bound(self.minimum))
-            object.__setattr__(self, "maximum", _double_bound(self.maximum))
-        elif self.minimum is not None or self.maximum is not None:
-            raise ValueError("Only numeric extractor parameters accept bounds")
-        if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
-            raise ValueError("Parameter minimum must not exceed maximum")
+        Args:
+            name: Display name of the parameter.
+            environment_variable: Environment variable the container reads.
+            description: Description shown to users.
+            required: Whether an ingest must supply the parameter.
+            type: Registered type. Omit it to accept arbitrary text.
+            minimum: Inclusive lower bound for an integer or double.
+            maximum: Inclusive upper bound for an integer or double.
+            values: Allowed case-sensitive strings for an enum.
+
+        Returns:
+            The parameter to pass to `ContainerizedExtractor.register_image`.
+
+        Raises:
+            ValueError: Constraints conflict with the type or exceed registry limits.
+            TypeError: Enum choices are not a sequence of strings.
+        """
+        return cls(
+            name,
+            environment_variable,
+            description,
+            required,
+            type=_validated_parameter_kind(type, minimum, maximum, values),
+            minimum=minimum,
+            maximum=maximum,
+            values=tuple(values),
+        )
 
     def _type_proto(self) -> registry_pb2.ParameterType | None:
-        match self.type:
+        kind = _validated_parameter_kind(self.type, self.minimum, self.maximum, self.values)
+        match kind:
             case None:
                 return None
             case ExtractorParameterKind.STRING:
@@ -315,7 +361,7 @@ class FileExtractionParameter:
             case ExtractorParameterKind.BOOLEAN:
                 return registry_pb2.ParameterType(boolean=registry_pb2.BooleanParameterType())
             case ExtractorParameterKind.INTEGER:
-                # __post_init__ validates both bounds against the declared kind.
+                # Integer bounds are checked before serialization.
                 return registry_pb2.ParameterType(
                     integer=registry_pb2.IntegerParameterType(
                         minimum=cast(int | None, self.minimum), maximum=cast(int | None, self.maximum)
@@ -328,7 +374,7 @@ class FileExtractionParameter:
             case ExtractorParameterKind.ENUM:
                 return registry_pb2.ParameterType(enum=registry_pb2.EnumParameterType(values=self.values))
             case _:
-                assert_never(self.type)
+                assert_never(kind)
 
     def _to_proto(self) -> registry_pb2.FileExtractionParameter:
         return registry_pb2.FileExtractionParameter(
