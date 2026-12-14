@@ -16,9 +16,11 @@ import pytest
 import requests
 from google.rpc import error_details_pb2, status_pb2
 
+from nominal.core import NominalClient
 from nominal.core.bounds import Bounds
 from nominal.core.channel import ChannelDataType
 from nominal.exceptions import NominalError, NominalInvalidArgumentError, NominalPermissionDeniedError
+from nominal.experimental.http_transcoding import with_http_shim
 from nominal.protos.compute.v1 import (
     execution_results_pb2,
 )
@@ -535,6 +537,21 @@ def test_direct_size_limit_discards_partial_result_and_retries_parquet(
     monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
     (frame,) = _export_job(job, mock_client, "timestamp", True, no_stop)
     assert frame.to_dict(as_series=False) == {"timestamp": [1], "counter": [2**60 + 1]}
+
+
+def test_direct_sql_http_size_limit_selects_parquet(mock_client, make_channel, no_stop, monkeypatch):
+    """A size rejection from the HTTP gateway selects the same Parquet fallback as gRPC."""
+    client = with_http_shim(NominalClient.from_token("test", "https://example.test/api"))
+    mock_client._clients.sql = client._clients.sql
+    mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
+    response = requests.Response()
+    response.status_code = 400
+    response.headers["Content-Type"] = "application/json"
+    response.raw = io.BytesIO(b'{"errorCode":"INVALID_ARGUMENT","errorName":"NominalSqlV1:SqlErrorResultSizeExceeded"}')
+    monkeypatch.setattr(requests.Session, "send", MagicMock(return_value=response))
+
+    job = _ExportJob([make_channel("counter")], Bounds(1, 2), {}, raw_kind="points_int")
+    assert direct_points(mock_client, job.raw_kind, job.channels, job.sql_filter, 1, no_stop) is None
 
 
 @pytest.mark.parametrize("metadata", [(), (("grpc-status-details-bin", b"invalid"),)])

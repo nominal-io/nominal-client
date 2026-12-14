@@ -202,7 +202,7 @@ def _result_too_large(error: NominalInvalidArgumentError) -> bool:
     """Only the SQL result limit warrants replaying the query as a job."""
     cause = error.__cause__
     if isinstance(cause, ConjureHTTPError):
-        return cause.error_name in ("Sql:ResultSizeExceeded", "NominalSqlV1:SqlErrorResultSizeExceeded")
+        return cause.error_name == "NominalSqlV1:SqlErrorResultSizeExceeded"
     if not isinstance(cause, grpc.RpcError):
         return False
     metadata = cast(Sequence[tuple[str, str | bytes]], cause.trailing_metadata() or ())
@@ -212,7 +212,7 @@ def _result_too_large(error: NominalInvalidArgumentError) -> bool:
         try:
             for detail in status_pb2.Status.FromString(value).details:
                 info = error_details_pb2.ErrorInfo()
-                if detail.Unpack(info) and info.domain in ("sql", "nominal.sql.v1"):
+                if detail.Unpack(info) and info.domain == "nominal.sql.v1":
                     if info.reason == "SQL_ERROR_RESULT_SIZE_EXCEEDED":
                         return True
         except DecodeError:
