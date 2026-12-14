@@ -64,6 +64,13 @@ def _download_destination(output_directory: PathLike, drive_path: str) -> pathli
     return destination
 
 
+def _download_url_request(revision_ref: file_store_pb2.FileRevisionRef) -> files_pb2.GetDownloadUrlRequest:
+    # The route's HTTP binding carries a revision RID but not a reference message.
+    if revision_ref.HasField("managed"):
+        return files_pb2.GetDownloadUrlRequest(file_revision_rid=revision_ref.managed.file_revision_rid)
+    return files_pb2.GetDownloadUrlRequest(source_ref=revision_ref)
+
+
 def _download_revision(
     clients: DriveFileRevision._Clients,
     revision_ref: file_store_pb2.FileRevisionRef,
@@ -80,7 +87,7 @@ def _download_revision(
 
     def fetch() -> str:
         with translate_grpc_errors():
-            return clients.drive_files.GetDownloadUrl(files_pb2.GetDownloadUrlRequest(source_ref=revision_ref)).url
+            return clients.drive_files.GetDownloadUrl(_download_url_request(revision_ref)).url
 
     item = DownloadItem(
         provider=PresignedURLProvider(fetch_fn=fetch, ttl_secs=60.0, skew_secs=20.0),

@@ -141,7 +141,7 @@ def _skill_clients() -> MagicMock:
     clients.skills.GetSkill.return_value = skills_pb2.GetSkillResponse(skill=_proto_skill())
     clients.drive_files.GetFileByIdentity.return_value = files_pb2.GetFileByIdentityResponse(file=_entry("rev-1"))
     clients.drive_files.GetDownloadUrl.side_effect = lambda request: files_pb2.GetDownloadUrlResponse(
-        url=f"https://storage/{request.source_ref.managed.file_revision_rid}"
+        url=f"https://storage/{request.file_revision_rid}"
     )
     return clients
 
@@ -777,8 +777,7 @@ def test_read_file_downloads_the_current_revision_as_text(downloads) -> None:
 
     assert skill.read_file("methods/a.md") == "Méthode A.\n"
     assert clients.drive_files.GetFile.call_args.args[0].path.path == f"{_FOLDER}/methods/a.md"
-    # The download names the revision reference File Store returned, as it is.
-    assert clients.drive_files.GetDownloadUrl.call_args.args[0].source_ref == _ref("rev-a")
+    assert clients.drive_files.GetDownloadUrl.call_args.args[0].file_revision_rid == "rev-a"
 
 
 def test_read_file_refuses_a_file_that_is_not_text(downloads) -> None:
