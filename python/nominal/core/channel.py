@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Iterable, Iterator, Mapping, Protocol, Self, Sequence, assert_never, overload
 
 from google.protobuf.field_mask_pb2 import FieldMask
+from google.protobuf.timestamp_pb2 import Timestamp
 from nominal_api import (
     api,
     datasource_api,
@@ -22,9 +23,9 @@ from nominal.core import _display
 from nominal.core._clientsbunch import HasScoutParams
 from nominal.core._utils.api_tools import (
     RefreshableGrpcMixin,
-    build_compute_tag_filter,
     create_api_tags,
     create_compute_tag_constraints,
+    create_compute_tag_predicate,
 )
 from nominal.core._utils.frontend_urls import dataset_url
 from nominal.core._utils.grpc_tools import translate_grpc_errors
@@ -42,8 +43,10 @@ from nominal.protos.compute.v1 import (
     execution_results_pb2,
     expressions_pb2,
     source_selection_pb2,
+    tag_predicates_pb2,
 )
 from nominal.protos.datasets.v1 import datasets_pb2, datasets_pb2_grpc
+from nominal.protos.datasources.v1 import data_sources_pb2, data_sources_pb2_grpc
 from nominal.protos.seriesmetadata.v1 import series_metadata_pb2
 from nominal.protos.types.series import series_pb2
 from nominal.protos.types.time import time_pb2
@@ -56,6 +59,8 @@ from nominal.ts import (
 )
 
 logger = logging.getLogger(__name__)
+
+_MAX_SERIES_COUNT_QUERIES = 1_000
 
 
 class ChannelDataType(enum.Enum):
@@ -168,6 +173,8 @@ class Channel(RefreshableGrpcMixin[channel_metadata_pb2.ChannelMetadata]):
     class _Clients(HasScoutParams, Protocol):
         @property
         def datasource(self) -> scout_datasource.DataSourceService: ...
+        @property
+        def grpc_datasource(self) -> data_sources_pb2_grpc.DataSourceServiceStub: ...
         @property
         def compute(self) -> compute_pb2_grpc.ComputeServiceStub: ...
         @property
@@ -603,38 +610,32 @@ def _create_series_from_channel(
 def _batch_series_counts(
     clients: Channel._Clients,
     channels: Sequence[Channel],
-    tag_filters: scout_compute_api.TagFilters | None,
-    start: api.Timestamp,
-    end: api.Timestamp,
+    tag_predicate: tag_predicates_pb2.TagPredicateExpression | None,
+    start: Timestamp,
+    end: Timestamp,
 ) -> list[tuple[Channel, int | None]]:
-    """Check a batch of channels for data presence via a single batchGetSeriesCount call.
-
-    Omit confirmed zeros. Pair each remaining channel with its series count or None for an unknown count.
-
-    Note:
-        Request may fail if rate limits are breached, too many series are queried, bounds are invalid
-        (such as end < start), timeouts are reached, or otherwise if tag filters are invalid or contradictory.
-        This will raise various ConjureHttpError exceptions.
-    """
-    time_range = api.Range(start=start, end=end)
-    request = datasource_api.BatchGetSeriesCountRequest(
-        requests=[
-            datasource_api.GetSeriesCountRequest(
+    """Omit confirmed zeros and preserve unknown counts for external data sources."""
+    time_range = data_sources_pb2.TimeRange(start=start, end=end)
+    request = data_sources_pb2.BatchGetSeriesCountsRequest(
+        queries=[
+            data_sources_pb2.SeriesCountQuery(
                 data_source_rid=channel.data_source,
                 channel=channel.name,
-                range=time_range,
-                tag_filters=tag_filters,
+                time_range=time_range,
+                tag_predicate=tag_predicate,
             )
             for channel in channels
         ]
     )
-    response = clients.datasource.batch_get_series_count(clients.auth_header, request)
+    with translate_grpc_errors():
+        response = clients.grpc_datasource.BatchGetSeriesCounts(request)
 
-    return [
-        (channel, result.series_count)
-        for channel, result in zip(channels, response.responses, strict=True)
-        if result.series_count != 0
-    ]
+    matches = []
+    for channel, result in zip(channels, response.series_counts, strict=True):
+        count = result.series_count if result.HasField("series_count") else None
+        if count != 0:
+            matches.append((channel, count))
+    return matches
 
 
 def filter_channels_with_data(
@@ -648,9 +649,8 @@ def filter_channels_with_data(
 ) -> Iterator[Channel]:
     """Yield channels that have data in the given time range, optionally filtered by tags.
 
-    Uses batchGetSeriesCount to query data presence server-side in batched API calls. If a
-    batch call fails, its channels are re-submitted individually into the same pool; a
-    single-channel call that fails is treated as having no data and excluded.
+    If a batch fails, the SDK retries each channel individually and excludes
+    channels whose individual checks fail.
 
     Args:
         channels: Channels to check for data presence.
@@ -658,10 +658,13 @@ def filter_channels_with_data(
         start_time: Start of the time range to check for data.
         end_time: End of the time range to check for data.
         num_workers: Number of concurrent API requests.
-        batch_size: Max channels per API call.
+        batch_size: Maximum channels per request, capped at 1,000.
 
     Yields:
         Channel objects for each input channel confirmed to have data in the range.
+
+    Raises:
+        ValueError: If a tag key or value exceeds 10,000 characters.
     """
     matches = _channels_with_series_counts(
         channels, tags=tags, start_time=start_time, end_time=end_time, num_workers=num_workers, batch_size=batch_size
@@ -686,21 +689,17 @@ def _channels_with_series_counts(
     if not channels:
         return []
 
-    clients = channels[0]._clients
-    api_start = _SecondsNanos.from_flexible(start_time).to_api()
-    api_end = _SecondsNanos.from_flexible(end_time).to_api()
-    tag_filters = build_compute_tag_filter(tags)
-
     counts: dict[tuple[str, str], int | None] = {}
     still_failing: list[Channel] = []
 
     check_batch = functools.partial(
         _batch_series_counts,
-        clients,
-        tag_filters=tag_filters,
-        start=api_start,
-        end=api_end,
+        channels[0]._clients,
+        tag_predicate=create_compute_tag_predicate(tags),
+        start=_SecondsNanos.from_flexible(start_time).to_google_timestamp(),
+        end=_SecondsNanos.from_flexible(end_time).to_google_timestamp(),
     )
+    batch_size = min(batch_size, _MAX_SERIES_COUNT_QUERIES)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=num_workers) as pool:
         pending: dict[concurrent.futures.Future[list[tuple[Channel, int | None]]], Sequence[Channel]] = {

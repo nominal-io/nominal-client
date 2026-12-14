@@ -7,6 +7,7 @@ import pytest
 from nominal_api import api, scout_catalog
 
 from nominal.core.channel import Channel, ChannelDataType
+from nominal.protos.datasources.v1 import data_sources_pb2
 
 
 class _FakeRpcError(grpc.RpcError):
@@ -98,15 +99,12 @@ def make_enriched_dataset():
 
 @pytest.fixture
 def make_series_count_response():
-    """Factory fixture that builds a mock BatchGetSeriesCountResponse from a list of counts.
+    """Use None for external data sources that omit the count."""
 
-    Pass `None` in a slot to simulate a channel on an external datasource (series_count absent).
-    """
-
-    def _make(counts: list[int | None]):
-        response = MagicMock()
-        response.responses = [MagicMock(series_count=count) for count in counts]
-        return response
+    def _make(counts: list[int | None]) -> data_sources_pb2.BatchGetSeriesCountsResponse:
+        return data_sources_pb2.BatchGetSeriesCountsResponse(
+            series_counts=[data_sources_pb2.SeriesCount(series_count=count) for count in counts]
+        )
 
     return _make
 

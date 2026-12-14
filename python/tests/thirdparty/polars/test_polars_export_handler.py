@@ -124,7 +124,7 @@ def test_offset_first_bucket_does_not_split_a_steady_channel_into_tiny_requests(
 ):
     """Bucket labels offset from the range start do not inflate a steady channel's peak rate."""
     channel = make_channel("steady")
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1])
     summary = make_numeric_response([6] * 100)
     for i, bucket in enumerate(summary.numeric_buckets.buckets):
         ns = 7751995 + i * 600_000_000
@@ -150,7 +150,7 @@ def test_request_budget_uses_total_only_for_known_single_series(
 ):
     """A complete count caps a burst's projected size only when the channel matches one series."""
     channels = [make_channel("a"), make_channel("b")]
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([series_count] * 2)
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([series_count] * 2)
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     set_storage_types(mock_client, [(ch.name, "DOUBLE") for ch in channels])
     # Both channels have six samples in a burst. Projecting the peak over a minute
@@ -178,7 +178,7 @@ def test_sparse_bursts_split_by_sample_count(
 ):
     """Each channel gets 1,000 samples per job across long gaps and disjoint inclusive bounds."""
     channels = [make_channel("left"), make_channel("right")]
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1, 1])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     set_storage_types(mock_client, [(ch.name, "DOUBLE") for ch in channels])
     clocks = {
@@ -243,7 +243,7 @@ def test_auto_sizing_keeps_channels_with_failed_rates(
         make_channel("none_rate", ChannelDataType.DOUBLE),
         make_channel("zero_rate", ChannelDataType.DOUBLE),
     ]
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1, 1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1, 1, 1])
     mock_client._clients.compute.BatchComputeWithUnits.return_value = MagicMock(
         results=[
             make_compute_result(success=make_numeric_response([50, 100])),
@@ -264,7 +264,7 @@ def test_explicit_point_budget_fails_before_export_when_counts_are_unknown(
     mock_client, mock_clients, make_channel, make_compute_result, make_series_count_response, failure
 ):
     """An explicit point budget raises before any job starts when a channel cannot be sized."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1])
     sample = mock_client._clients.compute.BatchComputeWithUnits
     if failure == "unavailable":
         sample.side_effect = RuntimeError("service unavailable")
@@ -288,7 +288,7 @@ def test_compute_export_jobs_handles_cross_datasource_name_collision(
         make_channel("temp", ChannelDataType.DOUBLE, data_source="ds-a"),
         make_channel("temp", ChannelDataType.INT, data_source="ds-b"),
     ]
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1, 1])
     mock_client._clients.compute.BatchComputeWithUnits.return_value = MagicMock(
         results=[
             make_compute_result(success=make_numeric_response([50, 100])),
@@ -310,7 +310,7 @@ def test_export_excludes_unsupported_channel_types(
 ):
     """A log-only summary can size the export after unsupported channels are removed."""
     channels = [make_channel("logs", ChannelDataType.LOG), make_channel("mystery", ChannelDataType.UNKNOWN)]
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1])
     result = execution_results_pb2.ComputationResult()
     result.log_samples.samples.add().timestamp.seconds = 1
     mock_client._clients.compute.BatchComputeWithUnits.return_value.results = [make_compute_result(success=result)]
@@ -344,7 +344,7 @@ def test_completed_compute_export_downloads_arrow(
     monkeypatch,
 ):
     """A completed compute export yields a typed frame from the presigned file."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1])
     mock_client._clients.compute.BatchComputeWithUnits.return_value = MagicMock(
         results=[make_compute_result(success=make_numeric_response([50, 100]))]
     )
@@ -386,7 +386,7 @@ def test_request_budget_splits_by_rate_without_sample_positions(
     batch_duration = datetime.timedelta(seconds=10)
     channel = make_channel("firehose", ChannelDataType.DOUBLE)
 
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1])
     mock_client._clients.compute.BatchComputeWithUnits.return_value = MagicMock(
         results=[make_compute_result(success=make_numeric_response([1000, 1000]))]
     )
@@ -409,7 +409,7 @@ def test_raw_parquet_uses_typed_points_and_skips_rate_sampling(
     """Raw exports preserve Int64 values, adjacent nanoseconds and exact-tag filters."""
     start = 1_800_000_000_000_000_000
     name = "count's"
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([3])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([3])
     set_storage_types(mock_client, [(name, "INT64")], count=DIRECT_SQL_POINTS + 1)
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
@@ -461,7 +461,7 @@ def test_direct_sql_reuses_summary_and_restores_native_clocks(
 ):
     """Use the existing full-range summary without a SQL count, and restore names by ID even out of order."""
     names = ["first's", "timestamp", "0"]
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1, 1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1, 1, 1])
     clients = mock_client._clients
     clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     set_storage_types(mock_client, [(name, "INT64") for name in names])
@@ -504,7 +504,7 @@ def test_joined_direct_sql_counts_each_window_and_preserves_channel_names(
 ):
     """A large total can still fit per window. Only the count query is capped, even for an empty window."""
     names = ["1", "rpm"]
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1, 1])
     clients = mock_client._clients
     clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     set_storage_types(mock_client, [(name, "INT64") for name in names])
@@ -639,7 +639,7 @@ def test_raw_numeric_type_change_logs_only_on_rounding(
     caplog,
 ):
     """Mixed numeric samples use Float64 and log rounding within a job and across jobs."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     set_storage_types(mock_client, [("signal", "DOUBLE"), ("signal", "INT64")])
     mock_client._clients.compute.BatchComputeWithUnits.return_value.results = [
@@ -677,7 +677,7 @@ def test_unsupported_storage_fails_before_export(
     mock_client, mock_clients, make_channel, make_enriched_dataset, make_series_count_response, kinds
 ):
     """Reject a lossy selection before starting even the supported channel's job."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1, 1])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     set_storage_types(mock_client, [("speed", "DOUBLE")] + [("counter", kind) for kind in kinds])
     frames = PolarsExportHandler(mock_client).export([make_channel("speed"), make_channel("counter")], 0, 1)
@@ -709,7 +709,7 @@ def test_automatic_window_sizing(
     fixed_windows,
 ):
     """Only an unjoined full-resolution export with no size options skips rate sampling for fixed windows."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1])
     set_storage_types(mock_client, [("signal", "DOUBLE")])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     sample = mock_client._clients.compute.BatchComputeWithUnits
@@ -746,7 +746,7 @@ def test_native_windows_across_files(
     first_window_seconds,
 ):
     """Only widen across files when the window cannot change the source or numeric type."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([2])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([2])
     set_storage_types(
         mock_client, [("counter", kind) for kind in kinds], multiple_tags={"counter"} if multiple_tags else ()
     )
@@ -782,7 +782,7 @@ def test_long_native_numeric_export_uses_complete_counts(
     expected_windows,
 ):
     """Only complete counts can widen the default window for sparse numeric data."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1])
     set_storage_types(mock_client, [("signal", "DOUBLE")])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     compute = mock_client._clients.compute.BatchComputeWithUnits
@@ -823,7 +823,7 @@ def test_derived_tag_selects_only_matching_channels_despite_zero_series_counts(
     derived = make_channel("derived", data_source="view")
     other = make_channel("other", data_source="view")
     unsized = make_channel("unsized", data_source="view")
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([0, 0, 0, 0])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([0, 0, 0, 0])
     mock_client._clients.compute.BatchComputeWithUnits.return_value.results = [
         make_compute_result(success=make_numeric_response([3])),
         make_compute_result(error=missing_error),
@@ -859,7 +859,7 @@ def test_derived_tag_check_supplies_the_window_estimate(
 ):
     """Channels with stored and derived tags share a catalog lookup and each contribute one rate."""
     channels = [make_channel(name, data_source="view") for name in ("stored_tag", "added_tag")]
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 0])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1, 0])
     catalog = mock_client._clients.catalog.get_enriched_datasets
     catalog.return_value = [make_enriched_dataset("view", derived_definition=MagicMock())]
     compute = mock_client._clients.compute.BatchComputeWithUnits
@@ -891,7 +891,7 @@ def test_raw_jobs_require_plain_dataset_and_single_series(
         make_channel("multi", data_source="physical"),
         make_channel("derived", data_source="view"),
     ]
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 2, 1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1, 2, 1])
     set_storage_types(mock_client, [("raw", "DOUBLE"), ("multi", "DOUBLE")], multiple_tags={"multi"})
     mock_client._clients.catalog.get_enriched_datasets.return_value = [
         make_enriched_dataset("physical"),
@@ -922,7 +922,7 @@ def test_unjoined_raw_frames_follow_exact_sample_times(
         .sort("ts")
         .with_columns(pl.col("ts").cast(pl.Datetime("ns")))
     )
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1] * len(names))
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1] * len(names))
     set_storage_types(mock_client, [(n, "INT64") for n in names], count=DIRECT_SQL_POINTS + 1)
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
@@ -995,7 +995,7 @@ def test_mixed_raw_job_resolves_ambiguous_channels_for_its_own_window(
 ):
     """A multi-series channel stays in the raw job for windows that match at most one series."""
     channels = [make_channel("slow"), make_channel("fast")]
-    ds = mock_clients.datasource.batch_get_series_count
+    ds = mock_clients.grpc_datasource.BatchGetSeriesCounts
     ds.return_value = make_series_count_response([1, 2])
     set_storage_types(mock_client, [("slow", "DOUBLE"), ("fast", "DOUBLE")], multiple_tags={"fast"})
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
@@ -1014,10 +1014,10 @@ def test_mixed_raw_job_resolves_ambiguous_channels_for_its_own_window(
 
     ds.return_value = make_series_count_response([1])
     assert [(job.raw_kind, list(job.channels)) for job in first[0].resolve_sources()] == [("points_double", channels)]
-    request = ds.call_args.args[1].requests
+    request = ds.call_args.args[0].queries
     assert len(request) == 1 and request[0].channel == "fast"
-    assert request[0].range.end.seconds == 9 and request[0].range.end.nanos == 999_999_999
-    assert request[0].tag_filters is not None
+    assert request[0].time_range.end.seconds == 9 and request[0].time_range.end.nanos == 999_999_999
+    assert request[0].HasField("tag_predicate")
 
     ds.return_value = make_series_count_response([0])
     assert [(job.raw_kind, list(job.channels)) for job in second[0].resolve_sources()] == [("points_double", channels)]
@@ -1037,7 +1037,7 @@ def test_multifile_channel_can_use_sql_on_its_own(
 ):
     """Multiple files with the same tags do not need per-window count requests."""
     channel = make_channel("fast")
-    counts = mock_clients.datasource.batch_get_series_count
+    counts = mock_clients.grpc_datasource.BatchGetSeriesCounts
     counts.return_value = make_series_count_response([3])
     set_storage_types(mock_client, [("fast", "DOUBLE")])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
@@ -1054,7 +1054,7 @@ def test_multifile_channel_can_use_sql_on_its_own(
 
 def test_missing_series_count_uses_compute(mock_client, mock_clients, make_channel, make_series_count_response):
     """A channel without a series count uses compute, and a confirmed zero is dropped."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([None, 0])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([None, 0])
     plan = PolarsExportHandler(mock_client)._compute_export_jobs(
         [make_channel("external"), make_channel("absent")],
         Bounds(0, 10),
@@ -1087,7 +1087,7 @@ def test_joined_burst_window_uses_only_complete_single_series_counts(
     first_end,
 ):
     """Two adjacent samples in 100 minutes should fit one window when the full count is known."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([series_count])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([series_count])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     set_storage_types(mock_client, [("counter", "INT64")])
     summary = execution_results_pb2.ComputationResult()
@@ -1115,7 +1115,7 @@ def test_joined_burst_accounts_for_nulls_and_request_budget(
 ):
     """Two disjoint pairs need eight joined cells, with at most one sample per job here."""
     channels = [make_channel("left"), make_channel("right")]
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1, 1])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     set_storage_types(mock_client, [(ch.name, "DOUBLE") for ch in channels])
     results = []
@@ -1136,7 +1136,7 @@ def test_submicrosecond_window_keeps_channel(
     mock_client, mock_clients, make_channel, make_series_count_response, make_compute_result, make_numeric_response
 ):
     """A range shorter than the smallest sized window still exports its channel."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1])
     mock_client._clients.compute.BatchComputeWithUnits.return_value.results = [
         make_compute_result(success=make_numeric_response([1]))
     ]
@@ -1222,7 +1222,7 @@ def test_first_window_does_not_plan_the_remaining_export(
     mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch
 ):
     """Planning is lazy: reading the first job does not build jobs for later windows."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1])
     planned = []
 
     def fit_query_limit(job):
@@ -1274,7 +1274,7 @@ def test_log_messages_preserve_literal_text(
 ):
     """Stored logs use SQL message text and computed logs use Arrow strings without CSV inference."""
     clients = mock_client._clients
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1])
     set_storage_types(mock_client, [("events", "LOG")])
     clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")] if stored else []
     _completed_job(mock_client)
@@ -1301,7 +1301,7 @@ def test_tag_expansion_cannot_overwrite_a_channel_without_samples(
     mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch
 ):
     """An empty channel still reserves its name in a joined frame."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([2, 0])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([2, 0])
     mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
     _completed_job(mock_client)
     payload = pl.DataFrame({"timestamp": [1], "0_left": [10.0]}).write_ipc(None).getvalue()
@@ -1317,7 +1317,7 @@ def test_tag_expanded_compute_arrow_preserves_string_values(
 ):
     """Tag-expanded compute columns keep the channel's type, including leading zeros and large integers."""
     mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([2, 1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([2, 1])
 
     @contextmanager
     def download(_, request, _stop):
@@ -1361,7 +1361,7 @@ def test_repeated_channel_is_exported_once(
 ):
     """Passing the same channel twice yields one column instead of a duplicate-name failure."""
     mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1])
     requests = []
 
     @contextmanager
@@ -1503,7 +1503,7 @@ def test_joined_failure_interrupts_an_earlier_job(mock_client, make_channel, mon
 def test_failed_job_does_not_wait_for_running_jobs(mock_client, mock_clients, make_channel, make_series_count_response):
     """One failed job ends the export even while another job in the window is still running."""
     mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1, 1])
     service = mock_client._clients.export_jobs
     export_ids = iter(["failed", "running"])
     service.CreateExportJob.side_effect = lambda _: MagicMock(export_job=jobs.ExportJob(export_id=next(export_ids)))

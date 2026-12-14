@@ -5,6 +5,7 @@ import importlib.metadata
 import logging
 import platform
 import sys
+from collections import deque
 from typing import (
     Any,
     Callable,
@@ -24,12 +25,14 @@ from typing import (
 from nominal_api import scout_compute_api
 
 from nominal._utils.dataclass_tools import update_dataclass
-from nominal.protos.compute.v1 import constants_pb2, source_selection_pb2
+from nominal.protos.compute.v1 import constants_pb2, source_selection_pb2, tag_predicates_pb2
 from nominal.protos.types import types_pb2
 
 logger = logging.getLogger(__name__)
 
 USER_AGENT_NAME = "nominal-python"
+
+_MAX_STRING_LITERAL_LENGTH = 10_000
 
 T = TypeVar("T")
 T_co = TypeVar("T_co", covariant=True)
@@ -168,26 +171,28 @@ def create_compute_tag_constraints(tags: Mapping[str, str] | None) -> source_sel
     )
 
 
-def build_compute_tag_filter(tags: Mapping[str, str] | None) -> scout_compute_api.TagFilters | None:
-    """Convert a simple tag mapping into the TagFilters union type for the compute API.
-
-    Each {key: value} pair becomes a TagFilter with operator=IN and a single-element value list.
-    Multiple tags are composed with AND semantics.
-    """
+def create_compute_tag_predicate(tags: Mapping[str, str] | None) -> tag_predicates_pb2.TagPredicateExpression | None:
+    """Match every tag by exact key and value in APIs that take a predicate."""
     if not tags:
         return None
 
-    single_filters = [
-        scout_compute_api.TagFilters(
-            single=scout_compute_api.TagFilter(
-                key=scout_compute_api.StringConstant(literal=key),
-                values=[scout_compute_api.StringConstant(literal=value)],
-                operator=scout_compute_api.TagFilterOperator.IN,
-            )
+    # The generated stubs omit the Python keywords "in" and "and".
+    terms: deque[tag_predicates_pb2.TagPredicateExpression] = deque()
+    for key, value in tags.items():
+        if len(key) > _MAX_STRING_LITERAL_LENGTH or len(value) > _MAX_STRING_LITERAL_LENGTH:
+            raise ValueError(f"Tag keys and values must each contain at most {_MAX_STRING_LITERAL_LENGTH:,} characters")
+        membership = tag_predicates_pb2.TagMembershipExpression(
+            key=constants_pb2.StringConstant(literal=key),
+            values=constants_pb2.ParameterizedStringSet(
+                literal=constants_pb2.ParameterizedStringSetLiteral(
+                    values=[constants_pb2.StringConstant(literal=value)]
+                )
+            ),
         )
-        for key, value in tags.items()
-    ]
+        terms.append(tag_predicates_pb2.TagPredicateExpression(**{"in": membership}))
 
-    if len(single_filters) == 1:
-        return single_filters[0]
-    return scout_compute_api.TagFilters(and_=single_filters)
+    # The wire AND is binary. Pair neighboring terms so nesting grows logarithmically.
+    while len(terms) > 1:
+        both = tag_predicates_pb2.TagConjunctionExpression(left=terms.popleft(), right=terms.popleft())
+        terms.append(tag_predicates_pb2.TagPredicateExpression(**{"and": both}))  # type: ignore[arg-type]
+    return terms[0]

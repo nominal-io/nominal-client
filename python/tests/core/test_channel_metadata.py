@@ -144,6 +144,19 @@ def test_grpc_errors_translate(operation, fake_rpc_error) -> None:
             list(_dataset(clients, channel.data_source).get_channels(names=[channel.name]))
 
 
+def test_channel_prefix_tree_uses_dataset_and_delimiter(mock_clients, fake_rpc_error) -> None:
+    dataset = _dataset(mock_clients, "ri.datasource.test")
+    create = mock_clients.grpc_datasource.CreateChannelPrefixTree
+    create.side_effect = fake_rpc_error(grpc.StatusCode.NOT_FOUND)
+
+    with pytest.raises(NominalNotFoundError):
+        dataset.set_channel_prefix_tree(delimiter="::")
+
+    tree = create.call_args.args[0].channel_prefix_tree
+    assert tree.data_source_rid == dataset.rid
+    assert tree.delimiter == "::"
+
+
 def test_small_unit_update_preserves_clearing_in_one_batch() -> None:
     """A small unit update stays in one atomic batch, with None clearing only the selected unit."""
     clients = MagicMock()

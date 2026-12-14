@@ -403,7 +403,8 @@ def datasource_to_dataframe(
             string.
         channels: Channels to read. Overrides both name filters when supplied. If omitted,
             the client skips unsupported channel types with a warning.
-        tags: Exact tag values to match.
+        tags: Exact tag values to match. Export jobs accept up to 10,000 characters per tag key or value
+            when checking series counts.
         start: First timestamp to include. Integers are nanoseconds since the Unix epoch.
         end: Last timestamp to include. Pass ``0`` for the Unix epoch or ``None`` for the maximum timestamp.
         enable_gzip: Deprecated. Omit this argument. It has no effect and passing it emits a ``UserWarning``.

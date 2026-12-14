@@ -29,7 +29,7 @@ from nominal_api import scout_catalog
 
 import polars as pl
 from nominal._utils.iterator_tools import batched
-from nominal.core._utils.api_tools import build_compute_tag_filter
+from nominal.core._utils.api_tools import create_compute_tag_predicate
 from nominal.core.bounds import Bounds
 from nominal.core.channel import (
     Channel,
@@ -191,12 +191,12 @@ class _ExportJob:
 
         candidates = [ch for ch in self.channels if ch.name in self.ambiguous_channels]
         compute_names: set[str] = set()
-        start = _SecondsNanos.from_nanoseconds(self.bounds.start).to_api()
-        end = _SecondsNanos.from_nanoseconds(self.bounds.end).to_api()
-        filters = build_compute_tag_filter(self.tags)
+        start = _SecondsNanos.from_nanoseconds(self.bounds.start).to_google_timestamp()
+        end = _SecondsNanos.from_nanoseconds(self.bounds.end).to_google_timestamp()
+        predicate = create_compute_tag_predicate(self.tags)
         for group in batched(candidates, _SERIES_COUNT_BATCH_SIZE):
             try:
-                matches = _batch_series_counts(group[0]._clients, group, filters, start, end)
+                matches = _batch_series_counts(group[0]._clients, group, predicate, start, end)
             except Exception:
                 logger.debug("Using compute after a window series check failed", exc_info=True)
                 compute_names.update(ch.name for ch in group)
