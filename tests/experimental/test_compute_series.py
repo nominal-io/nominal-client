@@ -142,3 +142,17 @@ def test_compute_series_parses_mixed_precision_iso_index(client: MagicMock, mock
         pd.Timedelta(milliseconds=100),
         pd.Timedelta(milliseconds=900),
     ]
+
+
+def test_compute_series_empty_utc_index(client: MagicMock, mock_clients: MagicMock) -> None:
+    """A computed series with no samples still has a UTC index."""
+    nc = pytest.importorskip("nominal.compute")
+    mock_clients.dataexport.export_channel_data.return_value = _csv_response("timestamp,value\n")
+
+    result = compute_series(
+        client, nc.NumericSeries.Reference("a"), {"a": _channel(mock_clients, "chan_a")}, enable_gzip=False
+    )
+
+    assert result.empty
+    assert isinstance(result.index, pd.DatetimeIndex)
+    assert str(result.index.tz) == "UTC"

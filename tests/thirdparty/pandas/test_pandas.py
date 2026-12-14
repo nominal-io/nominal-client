@@ -22,6 +22,17 @@ def test_channel_to_series_parses_mixed_precision_iso_index(make_channel, mock_c
     assert list(s.index[1:] - s.index[:-1]) == [pd.Timedelta(milliseconds=100), pd.Timedelta(milliseconds=900)]
 
 
+def test_channel_to_series_empty_utc_index(make_channel, mock_clients: MagicMock) -> None:
+    """An export with only a header keeps the same UTC index as a populated series."""
+    mock_clients.dataexport.export_channel_data.return_value = io.BytesIO(b"timestamp,temperature\n")
+
+    result = channel_to_series(make_channel("temperature"), enable_gzip=False)
+
+    assert result.empty
+    assert isinstance(result.index, pd.DatetimeIndex)
+    assert str(result.index.tz) == "UTC"
+
+
 def test_channel_to_series_keeps_relative_index_numeric(make_channel, mock_clients: MagicMock) -> None:
     """With relative_to, exported offsets stay numeric rather than being parsed as datetimes."""
     mock_clients.dataexport.export_channel_data.return_value = io.BytesIO(
