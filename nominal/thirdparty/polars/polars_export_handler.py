@@ -55,8 +55,9 @@ from nominal.thirdparty.polars._point_counts import (
     SAMPLE_BATCH_SIZE,
     PointEstimate,
     estimate_export_sizes,
-    request_distributions,
+    refine_bursts,
     sample_sizes,
+    windows,
 )
 from nominal.ts import (
     IntegralNanosecondsDuration,
@@ -98,13 +99,6 @@ _ChannelKey = tuple[str, str]
 def _key(channel: Channel) -> _ChannelKey:
     """Identify a channel by dataset RID and name, since names repeat across datasets."""
     return channel.data_source, channel.name
-
-
-def _windows(bounds: Bounds, step: int) -> Iterator[Bounds]:
-    """Split an inclusive interval without duplicating a sample at the next window's start."""
-    for start in range(bounds.start, max(bounds.start + 1, bounds.end), step):
-        end = bounds.end if start + step >= bounds.end else start + step - 1
-        yield Bounds(start, end)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -307,7 +301,6 @@ class PolarsExportHandler:
         started = time.monotonic()
         tags = dict(tags or {})
 
-        # 1. Keep channels that have data, with the number of series each one matches.
         matches = list(
             _channels_with_series_counts(
                 channels,
@@ -320,17 +313,15 @@ class PolarsExportHandler:
         )
         if not matches:
             return
+
+        # Decimated and unverified channels need compute. Multiple files can share one tag set.
         channels = [ch for ch, _ in matches]
         multi_series = {_key(ch) for ch, count in matches if count is not None and count > 1}
-
-        # 2. Find the channels raw SQL can read. Decimation and unknown series counts need compute.
         decimated = buckets is not None or resolution is not None
         counted = [ch for ch, count in matches if count is not None]
         sources, single_tag_set = ({}, set()) if decimated else raw_sources(self._client, counted, tags)
-        # The series count includes separate files for the same tagged channel.
         ambiguous = multi_series - single_tag_set
 
-        # 3. Choose the output window. Rates are sampled only when a size option needs them.
         window_ns, sizes = self._window_size(
             channels,
             time_range,
@@ -340,68 +331,58 @@ class PolarsExportHandler:
             join_batches=join_batches,
             any_multi_series=bool(multi_series),
         )
-        if sizes is not None:
-            # A channel that was sampled and has no rate has nothing to export.
-            channels = [ch for ch in channels if _key(ch) in sizes]
-        if not channels:
-            return
 
-        # 4. Group channels that can share a job: same dataset and same source.
-        # A channel with several tag sets can still match just one series within a window.
-        multiple_windows = time_range.duration > window_ns
+        # A summary can bound the total and locate bursts only for a single raw series.
+        budget = self._points_per_request
+        single_series: set[_ChannelKey] = set()
+        if budget is not None and sizes:
+            single_series = {key for key, kind in sources.items() if kind != "mixed_numeric"} - multi_series
+            if single_series:
+                candidates = (ch for ch in channels if _key(ch) in single_series)
+                refine_bursts(self._client, candidates, sizes, tags, time_range, window_ns, budget)
+
+        # Group by dataset and table. A mixed numeric channel needs its own dtype decision.
         compatible: dict[tuple[str, RawSource | None, str | None], list[Channel]] = collections.defaultdict(list)
         for channel in channels:
             key = _key(channel)
-            kind = sources.get(key) if multiple_windows or key not in ambiguous else None
-            # A channel with historical type changes needs its own lossless dtype decision per window.
+            if sizes is not None and key not in sizes:
+                continue  # A successful summary found no samples.
+            kind = sources.get(key)
+            if key in ambiguous and window_ns >= time_range.duration:
+                kind = None  # The whole-range count already applies to this job.
             alone = channel.name if kind == "mixed_numeric" else None
             compatible[channel.data_source, kind, alone].append(channel)
+        if not compatible:
+            return
 
-        # 5. Split each group to respect the channel cap and any point budget.
-        single_series = {key for key, kind in sources.items() if kind != "mixed_numeric"} - multi_series
-        templates: list[tuple[_ExportJob, int | None]] = []
-        for (_, kind, _), group_channels in compatible.items():
-            for group, slice_ns in self._channel_groups(group_channels, sizes or {}, window_ns, single_series):
-                template = _ExportJob(
-                    channels=group,
-                    bounds=time_range,
-                    tags=tags,
-                    buckets=buckets,
-                    resolution=resolution,
-                    raw_kind=kind,
-                    ambiguous_channels=frozenset(ch.name for ch in group if _key(ch) in ambiguous),
-                )
-                templates.append((template, slice_ns))
-        budget = self._points_per_request
-        distributions = {}
-        if sizes and budget is not None:
-            oversized = [
-                job.channels[0]
-                for job, step in templates
-                if step is not None and _key(job.channels[0]) in single_series
-            ]
-            distributions = request_distributions(self._client, oversized, sizes, tags, time_range, budget)
+        groups = []
+        for (_, kind, _), compatible_channels in compatible.items():
+            for batch, oversized in self._channel_groups(compatible_channels, sizes, window_ns, single_series):
+                recheck = frozenset(ch.name for ch in batch if _key(ch) in ambiguous)
+                groups.append((batch, kind, recheck, oversized))
         logger.debug(
             "Export plan: %d channels, window %.3fs, %d channel groups, %d workers, planning %.3fs",
             len(channels),
             window_ns / 1e9,
-            len(templates),
+            len(groups),
             self._num_workers,
             time.monotonic() - started,
         )
 
         def jobs_for_window(window: Bounds) -> Iterator[_ExportJob]:
-            for template, slice_ns in templates:
-                distribution = distributions.get(_key(template.channels[0]))
-                slices: Iterable[Bounds]
-                if distribution is not None and budget is not None:
-                    slices = distribution.request_slices(window, budget)
-                else:
-                    slices = _windows(window, slice_ns) if slice_ns is not None else (window,)
+            for batch, kind, recheck, oversized in groups:
+                slices = (
+                    oversized.request_slices(window, budget)
+                    if oversized is not None and budget is not None
+                    else (window,)
+                )
                 for bounds in slices:
-                    yield from dataclasses.replace(template, bounds=bounds).fit_query_limit()
+                    job = _ExportJob(
+                        batch, bounds, tags, buckets, resolution, raw_kind=kind, ambiguous_channels=recheck
+                    )
+                    yield from job.fit_query_limit()
 
-        for window in _windows(time_range, window_ns):
+        for window in windows(time_range, window_ns):
             yield jobs_for_window(window)
 
     def _window_size(
@@ -415,27 +396,18 @@ class PolarsExportHandler:
         join_batches: bool,
         any_multi_series: bool,
     ) -> tuple[int, dict[_ChannelKey, PointEstimate] | None]:
-        """Choose the output window length in nanoseconds.
+        """Return the window length in nanoseconds and per-channel sizes if rates were sampled.
 
-        The first rule that applies wins:
-
-        1. ``batch_duration`` without ``points_per_request`` is used as given.
-        2. A zero-length range is a single window and is never sampled.
-        3. An unjoined export with no size options, whose channels can all use raw SQL, uses
-           two-minute windows, widened for long, low-rate numeric exports.
-        4. Otherwise channel rates are sampled. ``batch_duration`` is kept if given. If not, the
-           window targets ``points_per_dataframe`` samples at the combined peak rate.
-
-        Returns:
-            The window length, and each channel's estimate when rule 4 sampled rates. The estimates
-            omit channels with no samples. Other rules return None.
+        An explicit duration skips sampling unless each request also has a point budget.
+        Native SQL exports can use fixed windows. Other automatic windows target a combined
+        point count at the sampled peak rates.
         """
         span = bounds.duration
         fixed_ns = duration // datetime.timedelta(microseconds=1) * 1000 if duration is not None else None
+        if span == 0:
+            return 1, None
         if fixed_ns is not None and self._points_per_request is None:
             return fixed_ns, None
-        if span == 0:
-            return fixed_ns or 1, None
 
         no_size_options = fixed_ns is None and self._points_per_request is None and self._points_per_dataframe is None
         if not join_batches and no_size_options and all(_key(ch) in sources for ch in channels):
@@ -482,20 +454,11 @@ class PolarsExportHandler:
     def _channel_groups(
         self,
         channels: Sequence[Channel],
-        sizes: Mapping[_ChannelKey, PointEstimate],
+        sizes: Mapping[_ChannelKey, PointEstimate] | None,
         duration_ns: int,
         single_series: set[_ChannelKey],
-    ) -> Iterator[tuple[Sequence[Channel], int | None]]:
-        """Split channels that may share a job into groups within the channel cap and point budget.
-
-        Without ``points_per_request`` or rate estimates, groups are filled up to the channel cap.
-        With both, channels are packed by estimated points per window, fastest channel first.
-
-        Yields:
-            A channel group and its time slice length in nanoseconds. The slice is None when the
-            group runs once per window. A single channel that exceeds the point budget on its own
-            gets a slice short enough to fit the budget.
-        """
+    ) -> Iterator[tuple[Sequence[Channel], PointEstimate | None]]:
+        """Pack channels fastest first. Only oversized channels need an estimate for slicing."""
         if self._points_per_request is None or not sizes:
             for batch in batched(channels, self._channels_per_request):
                 yield batch, None
@@ -504,13 +467,13 @@ class PolarsExportHandler:
         group: list[Channel] = []
         group_points = 0.0
         for channel in sorted(channels, key=lambda ch: sizes[_key(ch)].peak_rate, reverse=True):
-            size = sizes[_key(channel)]
+            key = _key(channel)
+            size = sizes[key]
             points = size.peak_rate * duration_ns / 1e9
-            # A window cannot contain more samples than its single series has in the full export.
-            if _key(channel) in single_series and size.total is not None:
+            if key in single_series and size.total is not None:
                 points = min(points, size.total)
             if points > self._points_per_request:
-                yield [channel], max(1, int(self._points_per_request * 1e9 / size.peak_rate))
+                yield [channel], size if key in single_series else PointEstimate(size.peak_rate, None)
                 continue
             if group and (group_points + points > self._points_per_request or len(group) == self._channels_per_request):
                 yield group, None

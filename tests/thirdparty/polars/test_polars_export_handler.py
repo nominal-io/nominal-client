@@ -81,7 +81,7 @@ def set_storage_types(mock_client, rows, *, multiple_tags=()):
     [
         ([100, 100, 50], 250, 3, [([0, 1, 2], None)]),
         ([200] * 5, 500, 5, [([0, 1], None), ([2, 3], None), ([4], None)]),
-        ([10_000, 100], 500, 2, [([0], 50_000_000), ([1], None)]),
+        ([10_000, 100], 500, 2, [([0], PointEstimate(10_000, None)), ([1], None)]),
         ([1, 0, 0], 1000, 2, [([0, 1], None), ([2], None)]),
         ([], 1000, 2, []),
     ],
@@ -96,7 +96,7 @@ def test_channel_groups_respect_both_budgets(mock_client, make_channel, rates, b
         10**9,
         set(),
     )
-    assert [([int(ch.name) for ch in group], step) for group, step in groups] == expected
+    assert [([int(ch.name) for ch in group], size) for group, size in groups] == expected
 
 
 def test_offset_first_bucket_does_not_split_a_steady_channel_into_tiny_requests(
@@ -363,10 +363,7 @@ def test_completed_compute_export_downloads_csv(
     assert frames[0].equals(pl.DataFrame({"timestamp.1": [0.0], "timestamp": [12.5]}))
 
 
-# -- large_channels sub-slice path --
-
-
-def test_compute_export_jobs_subdivides_large_channel_into_sub_slices(
+def test_request_budget_splits_by_rate_without_sample_positions(
     mock_client, mock_clients, make_channel, make_compute_result, make_numeric_response, make_series_count_response
 ):
     """Explicit sample budgets split a high-rate channel into gapless, disjoint inclusive windows."""
@@ -383,20 +380,13 @@ def test_compute_export_jobs_subdivides_large_channel_into_sub_slices(
     handler = PolarsExportHandler(client=mock_client, points_per_request=points_per_request)
     jobs = handler._compute_export_jobs([channel], parent_range, batch_duration=batch_duration)
 
-    # All sub-slices roll up under a single parent time_slice.
-    (job_list,) = map(list, jobs)
-    parent_slice = parent_range
-    assert len(job_list) > 1
-
-    assert all(list(job.channels) == [channel] for job in job_list)
-
-    # Sub-slices tile the parent: no gaps, no overlaps, full coverage, each narrower than parent.
-    sub_ranges = sorted((job.bounds for job in job_list), key=lambda window: window.start)
-    assert sub_ranges[0].start == parent_slice.start
-    assert sub_ranges[-1].end == parent_slice.end
-    for a, b in zip(sub_ranges, sub_ranges[1:]):
-        assert a.end + 1 == b.start
-    assert all(r.duration < parent_slice.duration for r in sub_ranges)
+    # The busiest 100 ms bucket has 1,000 points, so each 500-point job covers 50 ms.
+    (slices,) = map(list, jobs)
+    assert len(slices) == 200
+    assert all(list(job.channels) == [channel] for job in slices)
+    assert [job.bounds.start for job in slices] == list(range(0, TEN_SECONDS_NS, 50_000_000))
+    assert all(a.bounds.end + 1 == b.bounds.start for a, b in zip(slices, slices[1:]))
+    assert slices[-1].bounds.end == parent_range.end
 
 
 def test_raw_parquet_uses_typed_points_and_skips_rate_sampling(
@@ -494,15 +484,16 @@ def test_raw_numeric_type_change_preserves_values_or_raises(
             list(frames)
 
 
-def test_unsupported_physical_numeric_type_fails_before_export(
-    mock_client, mock_clients, make_channel, make_enriched_dataset, make_series_count_response
+@pytest.mark.parametrize("kinds", [("UINT64",), ("INT64", "STRING")])
+def test_unsupported_storage_fails_before_export(
+    mock_client, mock_clients, make_channel, make_enriched_dataset, make_series_count_response, kinds
 ):
-    """A physical type with no lossless Polars mapping raises before any job starts."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    """Reject a lossy selection before starting even the supported channel's job."""
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
-    set_storage_types(mock_client, [("counter", "UINT64")])
-    frames = PolarsExportHandler(mock_client).export([make_channel("counter", ChannelDataType.DOUBLE)], 0, 1)
-    with pytest.raises(ValueError, match="counter.*UINT64"):
+    set_storage_types(mock_client, [("speed", "DOUBLE")] + [("counter", kind) for kind in kinds])
+    frames = PolarsExportHandler(mock_client).export([make_channel("speed"), make_channel("counter")], 0, 1)
+    with pytest.raises(ValueError, match=f"counter.*{kinds[0]}"):
         next(frames)
     mock_client._clients.export_jobs.CreateExportJob.assert_not_called()
 

@@ -10,7 +10,7 @@ import concurrent.futures
 import functools
 import logging
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 
 from nominal._utils.iterator_tools import batched
@@ -29,6 +29,13 @@ SAMPLE_BATCH_SIZE = 200
 
 _RATE_BUCKETS = 100
 _BucketStatistics = numeric_results_pb2.NumericBucketStatistics | categorical_results_pb2.CategoricalBucketStatistics
+
+
+def windows(bounds: Bounds, step: int) -> Iterator[Bounds]:
+    """Split an inclusive interval without duplicating a sample at the next window's start."""
+    for start in range(bounds.start, max(bounds.start + 1, bounds.end), step):
+        end = bounds.end if start + step >= bounds.end else start + step - 1
+        yield Bounds(start, end)
 
 
 @dataclass(frozen=True)
@@ -52,6 +59,9 @@ class PointEstimate:
 
     def request_slices(self, window: Bounds, budget: int) -> Iterator[Bounds]:
         """Tile a window, starting a new slice at each estimated budget of samples."""
+        if not self.spans:
+            yield from windows(window, max(1, int(budget * 1e9 / self.peak_rate)))
+            return
         start = window.start
         seen = 0
         first_sample = None
@@ -176,12 +186,13 @@ def sample_sizes(
     client: NominalClient,
     ranges: Sequence[tuple[Channel, Bounds]],
     tags: Mapping[str, str] | None,
-    bucket_count: int = _RATE_BUCKETS,
     point_budget: int | None = None,
 ) -> dict[tuple[str, str], PointEstimate]:
     """Sample channel rates and retain complete totals when the response includes them."""
     request = compute_pb2.BatchComputeWithUnitsRequest(
-        inputs=[ch._series_summary_input(bounds.start, bounds.end, tags, buckets=bucket_count) for ch, bounds in ranges]
+        inputs=[
+            ch._series_summary_input(bounds.start, bounds.end, tags, buckets=_RATE_BUCKETS) for ch, bounds in ranges
+        ]
     )
     try:
         with translate_grpc_errors():
@@ -195,7 +206,7 @@ def sample_sizes(
         if not result.outcome.HasField("success"):
             logger.warning("No point count for channel %r: %s", channel.name, result.outcome.failure)
             continue
-        size = _estimate_response(result.outcome.success, bounds.duration, bucket_count, point_budget)
+        size = _estimate_response(result.outcome.success, bounds.duration, _RATE_BUCKETS, point_budget)
         if size is not None:
             sizes[channel.data_source, channel.name] = size
     return sizes
@@ -218,12 +229,7 @@ def estimate_export_sizes(
         RuntimeError: If an estimate failed and ``point_budget`` is set, or no channel has a known rate.
     """
     # The service allows 500 channel computations in flight. Two batches of 200 leave headroom.
-    sample = functools.partial(
-        sample_sizes,
-        client,
-        point_budget=point_budget,
-        tags=tags,
-    )
+    sample = functools.partial(sample_sizes, client, tags=tags, point_budget=point_budget)
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(num_workers, 2)) as pool:
         sizes = {
             key: size
@@ -244,30 +250,25 @@ def estimate_export_sizes(
     return positive
 
 
-def request_distributions(
+def refine_bursts(
     client: NominalClient,
     channels: Iterable[Channel],
-    sizes: Mapping[tuple[str, str], PointEstimate],
+    sizes: dict[tuple[str, str], PointEstimate],
     tags: Mapping[str, str],
     bounds: Bounds,
+    window_ns: int,
     budget: int,
-) -> dict[tuple[str, str], PointEstimate]:
-    """Get oversized channels’ distributions, zooming once if one bucket contains a whole series."""
-    distributions = {}
+) -> None:
+    """Refine oversized bursts in place, preserving the peak rates used for packing."""
     ranges = []
     for ch in channels:
-        key = (ch.data_source, ch.name)
-        size = sizes[key]
-        if not size.spans:
+        size = sizes.get((ch.data_source, ch.name))
+        if size is None or len(size.spans) != 1 or size.peak_rate * window_ns / 1e9 <= budget:
             continue
-        distributions[key] = size
-        if len(size.spans) == 1:
-            span = size.spans[0]
-            if 0 < span.last - span.first <= bounds.duration // _RATE_BUCKETS:
-                ranges.append((ch, Bounds(span.first, span.last)))
+        span = size.spans[0]
+        if 0 < span.last - span.first <= bounds.duration // _RATE_BUCKETS:
+            ranges.append((ch, Bounds(span.first, span.last)))
     for batch in batched(ranges, SAMPLE_BATCH_SIZE):
-        for key, refined in sample_sizes(client, batch, tags, _RATE_BUCKETS, budget).items():
-            original = sizes[key]
-            if refined.spans and refined.total == original.total:
-                distributions[key] = refined
-    return distributions
+        for key, refined in sample_sizes(client, batch, tags, point_budget=budget).items():
+            if refined.spans and refined.total == sizes[key].total:
+                sizes[key] = replace(sizes[key], spans=refined.spans)
