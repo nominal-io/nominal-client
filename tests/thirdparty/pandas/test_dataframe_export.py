@@ -36,14 +36,23 @@ def test_dataframe_log_selection_uses_each_csv_batch_clock(dataset, mock_clients
 
 def test_dataframe_same_name_across_datasets_preserves_selection_order(dataset, mock_clients, make_channel):
     """Channels with the same name can still be read as separate CSV columns."""
-    channels = [make_channel("rpm", data_source=rid) for rid in ("engine", "pump")]
+    channels = [
+        make_channel("rpm", data_source="engine"),
+        make_channel("speed"),
+        make_channel("rpm", data_source="pump"),
+    ]
     mock_clients.dataexport.export_channel_data.side_effect = [
-        BytesIO(b"timestamp,rpm\n2026-01-01T00:00:00Z,100\n"),
+        BytesIO(b"timestamp,speed,rpm\n2026-01-01T00:00:00Z,5,100\n"),
         BytesIO(b"timestamp,rpm\n2026-01-01T00:00:00Z,200\n"),
     ]
     result = datasource_to_dataframe(dataset, channels=channels, enable_gzip=False)
-    assert result.columns.tolist() == ["rpm", "rpm"]
-    assert result.iloc[0].tolist() == [100, 200]
+    requests = mock_clients.dataexport.export_channel_data.call_args_list
+    assert [[ch.column_name for ch in call.args[1].channels.time_domain.channels] for call in requests] == [
+        ["rpm", "speed"],
+        ["rpm"],
+    ]
+    assert result.columns.tolist() == ["rpm", "speed", "rpm"]
+    assert result.iloc[0].tolist() == [100, 5, 200]
     mock_clients.export_jobs.CreateExportJob.assert_not_called()
 
 
@@ -55,6 +64,17 @@ def test_dataframe_does_not_shift_same_name_columns_after_failure(dataset, mock_
         BytesIO(b"timestamp,rpm\n2026-01-01T00:00:00Z,200\n"),
     ]
     with pytest.raises(RuntimeError, match="engine failed"):
+        datasource_to_dataframe(dataset, channels=channels, enable_gzip=False)
+
+
+def test_dataframe_rejects_ambiguous_csv_columns_with_repeated_names(dataset, mock_clients, make_channel):
+    """An expanded CSV column must not shift the position of the second dataset's rpm."""
+    channels = [make_channel("rpm", data_source=rid) for rid in ("engine", "pump")]
+    mock_clients.dataexport.export_channel_data.side_effect = [
+        BytesIO(b"timestamp,rpm_left,rpm_right\n2026-01-01T00:00:00Z,100,101\n"),
+        BytesIO(b"timestamp,rpm\n2026-01-01T00:00:00Z,200\n"),
+    ]
+    with pytest.raises(ValueError, match="single tag set"):
         datasource_to_dataframe(dataset, channels=channels, enable_gzip=False)
 
 
@@ -75,16 +95,17 @@ def test_tag_expansion_cannot_impersonate_an_empty_channel(
 
 
 @pytest.mark.parametrize(
-    ("ns", "unit", "expected"),
+    ("ns", "unit", "expected", "dtype"),
     [
-        (1_767_225_600_000_016_000, "microseconds", 1_767_225_600_000_016),
-        (86_400_000_000_001, "picoseconds", 86_400_000_000_001_000),
-        (1_767_225_600_000_000_001, "picoseconds", 1_767_225_600_000_000_001_000),
-        (-1, "seconds", -1e-9),
+        (1_767_225_600_000_016_000, "microseconds", 1_767_225_600_000_016, "float64"),
+        (86_400_000_000_001, "picoseconds", 86_400_000_000_001_000, "object"),
+        (1_767_225_600_000_000_001, "picoseconds", 1_767_225_600_000_000_001_000, "object"),
+        (1_000_000_000, "seconds", 1.0, "float64"),
+        (-1, "seconds", -1e-9, "float64"),
     ],
 )
 def test_dataframe_converts_large_relative_offsets_exactly(
-    dataset, mock_clients, make_channel, make_series_count_response, monkeypatch, ns, unit, expected
+    dataset, mock_clients, make_channel, make_series_count_response, monkeypatch, ns, unit, expected, dtype
 ):
     """Scale offsets before floating-point conversion, including picoseconds beyond int64."""
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([None, None])
@@ -103,7 +124,9 @@ def test_dataframe_converts_large_relative_offsets_exactly(
         relative_to=0,
         relative_resolution=unit,
     )
-    assert result.index.tolist() == [expected]
+    pd.testing.assert_index_equal(
+        result.index, pd.Index([expected], dtype=dtype, name="timestamp"), exact=True, check_exact=True
+    )
 
 
 @pytest.mark.parametrize("relative_to", [None, 2**60])
@@ -159,7 +182,12 @@ def test_dataframe_parquet_preserves_sparse_counters(
 
 @pytest.mark.parametrize(
     ("origin", "unit", "dtype"),
-    [(None, "nanoseconds", "datetime64[ns, UTC]"), (0, "nanoseconds", "int64"), (0, "milliseconds", "float64")],
+    [
+        (None, "nanoseconds", "datetime64[ns, UTC]"),
+        (0, "nanoseconds", "int64"),
+        (0, "picoseconds", "object"),
+        (0, "seconds", "float64"),
+    ],
 )
 def test_dataframe_no_matching_series(
     dataset, mock_clients, make_channel, make_series_count_response, origin, unit, dtype

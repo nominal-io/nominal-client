@@ -4,7 +4,7 @@ import concurrent.futures
 import logging
 from datetime import datetime, timedelta
 from threading import Thread
-from typing import Any, BinaryIO, Mapping, Sequence, cast
+from typing import Any, BinaryIO, Iterator, Mapping, Sequence, cast
 
 import polars as pl
 from nominal_api import api, scout_compute_api, scout_dataexport_api
@@ -241,12 +241,32 @@ def _to_pandas_timestamp(timestamp: time_pb2.Timestamp) -> pd.Timestamp:
     return pd.Timestamp(timestamp.seconds, unit="s", tz="UTC") + pd.Timedelta(timestamp.nanos, unit="ns")
 
 
-def _empty_dataframe(names: Sequence[str], timestamp_type: _AnyExportableTimestampType) -> pd.DataFrame:
+def _export_index(clock: pd.DatetimeIndex, timestamp_type: _AnyExportableTimestampType) -> pd.Index:
+    """Use the same index dtype for each unit, including empty exports."""
+    if not isinstance(timestamp_type, ts.Relative):
+        return clock
+
+    # The Polars relative format uses floats, which round large nanosecond offsets.
+    origin = ts._SecondsNanos.from_flexible(timestamp_type.start).to_nanoseconds()
+    offsets = (clock - pd.Timestamp(origin, unit="ns", tz="UTC")).to_numpy(dtype="int64")
+    if timestamp_type.unit == "picoseconds":
+        # An offset of just 107 days exceeds int64 in picoseconds.
+        return pd.Index(offsets.astype(object) * 1000, dtype=object, name="timestamp")
+    if timestamp_type.unit == "nanoseconds":
+        return pd.Index(offsets, name="timestamp")
+
+    # Dividing nanoseconds as floats can turn an exact microsecond into a fraction.
+    scale = int(NANOSECONDS_PER_UNIT[timestamp_type.unit])
+    whole, rest = divmod(abs(offsets), scale)
+    scaled = whole + rest / scale
+    scaled[offsets < 0] *= -1
+    return pd.Index(scaled, name="timestamp")
+
+
+def _empty_dataframe(names: list[str], timestamp_type: _AnyExportableTimestampType) -> pd.DataFrame:
     """Keep the requested time axis and channel names even when there are no rows."""
-    dtype = "datetime64[ns, UTC]"
-    if isinstance(timestamp_type, ts.Relative):
-        dtype = "int64" if timestamp_type.unit in ("nanoseconds", "picoseconds") else "float64"
-    return pd.DataFrame(columns=list(dict.fromkeys(names)), index=pd.Index([], dtype=dtype, name="timestamp"))
+    clock = pd.DatetimeIndex([], dtype="datetime64[ns, UTC]", name="timestamp")
+    return pd.DataFrame(columns=names, index=_export_index(clock, timestamp_type))
 
 
 def _joined_dataframe(
@@ -256,24 +276,7 @@ def _joined_dataframe(
     time_column, *columns = frame.columns
     # Convert the physical clock first. Polars 1.0 can crash on timezone-aware to_numpy().
     clock = pd.to_datetime(frame[time_column].cast(pl.Int64).to_numpy(), unit="ns", utc=True).rename("timestamp")
-    index: pd.Index = clock
-    if isinstance(timestamp_type, ts.Relative):
-        # The Polars relative format uses floats, which round large nanosecond offsets.
-        origin = ts._SecondsNanos.from_flexible(timestamp_type.start).to_nanoseconds()
-        offsets = (clock - pd.Timestamp(origin, unit="ns", tz="UTC")).to_numpy(dtype="int64")
-        if timestamp_type.unit == "picoseconds":
-            # Promote to Python integers before multiplying if the result would overflow int64.
-            if abs(offsets).max() > (2**63 - 1) // 1000:
-                offsets = offsets.astype(object)
-            offsets = offsets * 1000
-        elif timestamp_type.unit != "nanoseconds":
-            # Dividing nanoseconds as floats can turn an exact microsecond into a fraction.
-            scale = int(NANOSECONDS_PER_UNIT[timestamp_type.unit])
-            whole, rest = divmod(abs(offsets), scale)
-            scaled = whole + rest / scale if rest.any() else whole
-            scaled[offsets < 0] *= -1
-            offsets = scaled
-        index = pd.Index(offsets, name="timestamp")
+    index = _export_index(clock, timestamp_type)
 
     data: dict[str, object] = {}
     for name in columns:
@@ -290,6 +293,18 @@ def _joined_dataframe(
             data[name] = values.to_numpy()
     # The planner skips channels without data and compute can expand a name into several tagged columns.
     return pd.DataFrame(data, index=index, columns=list(dict.fromkeys([*names, *data])))
+
+
+def _csv_batches(channels: Sequence[Channel], size: int) -> Iterator[tuple[Channel, ...]]:
+    """Keep identically named channels in separate requests without reordering them."""
+    for group in batched(channels, size):
+        batch: dict[str, Channel] = {}
+        for channel in group:
+            if channel.name in batch:
+                yield tuple(batch.values())
+                batch.clear()
+            batch[channel.name] = channel
+        yield tuple(batch.values())
 
 
 def datasource_to_dataframe(
@@ -315,9 +330,9 @@ def datasource_to_dataframe(
     ``Int64`` dtype. A failed job raises instead of returning a partial DataFrame.
 
     Single-channel requests and selections that include logs or repeated names use CSV.
-    With repeated names, each channel gets a separate column in request order and a
-    failed request raises to preserve that order. Other CSV requests log and omit failed
-    batches, so the result can be partial or empty.
+    Channels with the same name use separate batches in request order. If a batch fails
+    or returns unexpected columns, the call raises to preserve that order. Other CSV
+    requests log and omit failed batches, so the result can be partial or empty.
 
     Args:
         datasource: The datasource to download data from
@@ -339,11 +354,14 @@ def datasource_to_dataframe(
 
     Returns:
         A DataFrame with a UTC timestamp index or numeric offsets when ``relative_to`` is set.
+        Export jobs use ``int64`` for nanoseconds, Python integers in an ``object`` index for
+        picoseconds, and ``float64`` for coarser units.
         Empty results retain the requested index type and channel names.
 
     Raises:
         ValueError: If a joined export cannot represent the selected samples without loss,
-            including when a tag-expanded name matches another requested channel.
+            including when a tag-expanded name matches another requested channel or a
+            repeated-name selection cannot be matched to its CSV columns.
         NominalError: If the client cannot create an export job or read its status.
         TimeoutError: If a job is still pending after an hour. It can continue on the server.
         RuntimeError: If a job fails, its result cannot be downloaded, or CSV batches cannot be joined.
@@ -380,10 +398,7 @@ def datasource_to_dataframe(
         return _empty_dataframe(names, timestamp_type)
 
     repeated_names = len(set(names)) != len(names)
-    if repeated_names:
-        # Joined jobs require unique names. Keep duplicate labels in separate CSV batches.
-        channel_batch_size = 1
-    elif len(channels) > 1 and all(ch.data_type in POLARS_TYPES for ch in channels):
+    if not repeated_names and len(channels) > 1 and all(ch.data_type in POLARS_TYPES for ch in channels):
         # Dataset exposes only its resource protocol, but carries the originating client's full bundle.
         client = NominalClient(cast(ClientsBunch, datasource._clients))
         handler = PolarsExportHandler(client, num_workers=num_workers, channels_per_request=channel_batch_size)
@@ -429,12 +444,17 @@ def datasource_to_dataframe(
         time_col = _get_exported_timestamp_channel(channel_names)
         if relative_to is None:
             batch_df[time_col] = pd.to_datetime(batch_df[time_col], format="ISO8601", utc=True)
-        return batch_df.set_index(time_col).rename_axis("timestamp")
+        batch_df = batch_df.set_index(time_col).rename_axis("timestamp")
+        if repeated_names:
+            if set(batch_df.columns) != set(channel_names):
+                raise ValueError("Cannot match CSV columns to repeated channel names. Select a single tag set.")
+            return batch_df[channel_names]
+        return batch_df
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=num_workers) as pool:
         df_futures = {
             pool.submit(_export_channel_batch, channel_batch): channel_batch
-            for channel_batch in batched(channels, channel_batch_size)
+            for channel_batch in _csv_batches(channels, channel_batch_size)
         }
 
         all_dataframes = []

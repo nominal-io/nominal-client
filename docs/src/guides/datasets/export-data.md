@@ -35,7 +35,7 @@ If you're upgrading from CSV exports, select a workspace and ask your administra
 
 Single channels and selections that include logs still use CSV. The client logs and skips failed CSV batches, so check that the result contains all the columns you requested.
 
-Repeated names also use CSV. If two datasets each have an `rpm` channel, passing both in `channels` returns two `rpm` columns in the order requested. Use `df.iloc[:, 0]` and `df.iloc[:, 1]` to distinguish them. The call raises if either request fails so the columns can't shift position.
+Repeated names also use CSV. If two datasets each have an `rpm` channel, passing both in `channels` returns two `rpm` columns in the order requested. Use `df.iloc[:, 0]` and `df.iloc[:, 1]` to distinguish them. The call raises if a request fails or returns unexpected columns. If a channel expands into multiple columns, use `tags` to select one tag set.
 
 For charts of long recordings, read fewer points with [Decimate data](/guides/datasets/decimating-data.md).
 
