@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import io
 import json
+import traceback
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -121,6 +122,17 @@ def test_transport_errors(clients: ClientsBunch, failure: type[Exception], expec
         clients.workspace.GetDefaultWorkspace(workspaces_pb2.GetDefaultWorkspaceRequest())
 
 
+def test_connection_error_omits_query_parameters(clients: ClientsBunch) -> None:
+    """Requests can include the full URL in connection failures and their tracebacks."""
+    failure = requests.ConnectionError("Max retries exceeded with url: /files?pageToken=private-token")
+    with (
+        patch.object(SslBypassRequestsAdapter, "send", side_effect=failure),
+        pytest.raises(exceptions.NominalUnavailableError, match="ListFiles") as error,
+    ):
+        clients.drive_files.ListFiles(files_pb2.ListFilesRequest(page_token="private-token", drive_rid="drive"))
+    assert "pageToken=private-token" not in "".join(traceback.format_exception(error.value))
+
+
 def test_retry_policy(clients: ClientsBunch) -> None:
     """Retry transient HTTP failures, never a redirect, oversized body, timed-out read or unsafe write."""
     channel = clients.skills.GetSkill._channel
@@ -169,6 +181,7 @@ def test_nested_query_requires_a_safe_route(clients: ClientsBunch, response: req
     assert response.request is None
 
     listing._rules.append(http_pb2.HttpRule(get="/files/{path=**}"))
+    listing._rules.append(http_pb2.HttpRule(get="/files/{missing}"))
     listing._rules.append(http_pb2.HttpRule(post="/list", body="*"))
     listing(request)
     assert response.request.url == f"{_URL}/list"
@@ -193,6 +206,10 @@ def test_unsupported_route_fails_only_when_called(clients: ClientsBunch, respons
     "rule,reason",
     [
         (http_pb2.HttpRule(get="/drives/{drive_rid}/files"), "parentPath"),
+        (http_pb2.HttpRule(post="/files/{parent_path}", body="*"), "parent_path"),
+        (http_pb2.HttpRule(post="/files/{drive_rid.value}", body="*"), "drive_rid.value"),
+        (http_pb2.HttpRule(post="/files/{missing}", body="*"), "missing"),
+        (http_pb2.HttpRule(post="/files/{drive_rid", body="*"), "template"),
         (http_pb2.HttpRule(post="/files", body="parent_path"), "driveRid"),
         (http_pb2.HttpRule(get="/files", response_body="entries"), "single message"),
     ],
@@ -200,7 +217,7 @@ def test_unsupported_route_fails_only_when_called(clients: ClientsBunch, respons
 def test_lossy_bindings(
     clients: ClientsBunch, response: requests.Response, rule: http_pb2.HttpRule, reason: str
 ) -> None:
-    """Reject routes that lose an empty message, an unbound field or pagination metadata."""
+    """Reject malformed paths and bindings that lose request fields or pagination metadata."""
     listing = clients.drive_files.ListFiles
     listing._rules = [rule]
     with pytest.raises(TranscodeError, match=reason):

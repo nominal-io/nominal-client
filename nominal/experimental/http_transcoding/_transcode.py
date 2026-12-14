@@ -76,7 +76,7 @@ _HTTP_BODY = "google.api.HttpBody"
 _QUERY_ID_HEADER = "x-nominal-query-id"
 _STREAM_CHUNK_BYTES = 1024 * 1024
 
-_PATH_SEGMENT = re.compile(r"\{([^}]+)\}")
+_PATH_SEGMENT = re.compile(r"\{([\w.]+)\}")
 
 
 class TranscodeError(NominalError):
@@ -89,19 +89,20 @@ class _HttpRequest:
 
     verb: str
     path: str
-    params: list[tuple[str, str]]
-    body: str | None
+    params: list[tuple[str, str]] | None = None
+    body: str | None = None
 
 
-def _validate_binding(method: MethodDescriptor, rule: HttpRule) -> None:
+def _validate_binding(method: MethodDescriptor, rule: HttpRule) -> tuple[str, str]:
     """Check one candidate route before using it for a call."""
     name = method.full_name
     verb = rule.WhichOneof("pattern")
     if not verb:
         raise TranscodeError(f"{name} has no google.api.http annotation")
-    if verb == "custom" or "=" in getattr(rule, verb):
+    template = getattr(rule, verb)
+    if verb == "custom" or not template.startswith("/") or re.search(r"[{}?#=]", _PATH_SEGMENT.sub("", template)):
         raise TranscodeError(f"{name} has an unsupported HTTP path template")
-    if method.client_streaming and (rule.body != "*" or "{" in getattr(rule, verb)):
+    if method.client_streaming and (rule.body != "*" or "{" in template):
         raise TranscodeError(f"{name} must send whole request messages as NDJSON")
     if rule.body not in ("", "*"):
         field = method.input_type.fields_by_name.get(rule.body)
@@ -111,19 +112,26 @@ def _validate_binding(method: MethodDescriptor, rule: HttpRule) -> None:
         ):
             raise TranscodeError(f"{name} has unsupported request body {rule.body!r}")
 
+    _validate_response(method, rule.response_body)
+    return verb.upper(), template
+
+
+def _validate_response(method: MethodDescriptor, projection: str) -> None:
+    """Reject projections that cannot reconstruct a complete response message."""
+    name = method.full_name
     output = method.output_type
     if method.server_streaming:
-        if output.full_name == _HTTP_BODY and not rule.response_body:
+        if output.full_name == _HTTP_BODY and not projection:
             return
-        payload = output.fields_by_name.get(rule.response_body)
+        payload = output.fields_by_name.get(projection)
         if payload is None or payload.type != payload.TYPE_BYTES or payload.is_repeated:
             raise TranscodeError(f"{name} requires a raw byte stream")
         return
 
-    if rule.response_body not in ("", "*"):
-        field = output.fields_by_name.get(rule.response_body)
+    if projection not in ("", "*"):
+        field = output.fields_by_name.get(projection)
         if field is None or field.message_type is None or field.is_repeated or len(output.fields) != 1:
-            raise TranscodeError(f"{name} must project a single message field, got {rule.response_body!r}")
+            raise TranscodeError(f"{name} must project a single message field, got {projection!r}")
         output = field.message_type
     if output.full_name.startswith("google.protobuf.") or output.full_name == _HTTP_BODY:
         raise TranscodeError(f"{name} has unsupported response type {output.full_name}")
@@ -144,11 +152,18 @@ def _fill_path(full_method: str, template: str, message_desc: Descriptor, as_dic
         *parents, leaf = field_path.split(".")
         holder, desc = as_dict, message_desc
         for parent in parents:
-            parent_field = desc.fields_by_name[parent]
-            holder, desc = holder.get(parent_field.json_name, {}), parent_field.message_type
-        value = holder.pop(desc.fields_by_name[leaf].json_name, None)
+            field = desc.fields_by_name.get(parent)
+            if field is None or field.is_repeated or field.message_type is None:
+                raise TranscodeError(f"{full_method}: unsupported path field {field_path!r}")
+            holder, desc = holder.get(field.json_name, {}), field.message_type
+            if not isinstance(holder, dict):
+                raise TranscodeError(f"{full_method}: cannot traverse path field {field_path!r}")
+        field = desc.fields_by_name.get(leaf)
+        if field is None or field.is_repeated or field.message_type is not None:
+            raise TranscodeError(f"{full_method}: expected scalar path field {field_path!r}")
+        value = holder.pop(field.json_name, None)
         if value is None:
-            raise TranscodeError(f"{full_method}: path field {field_path!r} is unset, so the request has no HTTP route")
+            raise TranscodeError(f"{full_method}: path field {field_path!r} is unset")
         encoded = quote(_param_text(value), safe="")
         # Requests normalizes dot segments before sending, which can change the addressed resource.
         if encoded in ("", ".", ".."):
@@ -159,7 +174,7 @@ def _fill_path(full_method: str, template: str, message_desc: Descriptor, as_dic
 
 
 def _query_params(
-    full_method: str, descriptor: Descriptor, values: dict[str, Any], prefix: str = ""
+    full_method: str, descriptor: Descriptor, values: dict[str, Any], *, allow_nested: bool, prefix: str = ""
 ) -> Iterator[tuple[str, str]]:
     """Flatten nested messages to dotted names and repeat keys for repeated scalars."""
     fields = {field.json_name: field for field in descriptor.fields}
@@ -169,46 +184,19 @@ def _query_params(
             field = fields[key]
             if field.is_repeated or field.message_type.full_name.startswith("google.protobuf.") or not value:
                 raise TranscodeError(f"{full_method}: field {name!r} has no form a query parameter can carry")
-            yield from _query_params(full_method, field.message_type, value, f"{name}.")
+            yield from _query_params(
+                full_method, field.message_type, value, allow_nested=allow_nested, prefix=f"{name}."
+            )
             continue
+        if "." in name and not allow_nested:
+            raise TranscodeError(
+                f"{full_method}: older gateways ignore the nested query parameter {name!r}. "
+                "Use supports_nested_query_params=True only after verifying gateway support."
+            )
         for item in value if isinstance(value, list) else [value]:
             if isinstance(item, (dict, list)):
                 raise TranscodeError(f"{full_method}: field {name!r} has no form a query parameter can carry")
             yield name, _param_text(item)
-
-
-def _bind(
-    method: MethodDescriptor, rule: HttpRule, request: Message, *, supports_nested_query_params: bool
-) -> _HttpRequest:
-    """Reject any route that would drop fields from this request."""
-    _validate_binding(method, rule)
-    full_method = method.full_name
-    verb = rule.WhichOneof("pattern")
-    as_dict = json_format.MessageToDict(request)
-    path = _fill_path(full_method, getattr(rule, verb), request.DESCRIPTOR, as_dict)
-    params: list[tuple[str, str]] = []
-    body: str | None = None
-    if rule.body == "*":
-        # Whole message is the body, minus fields already bound to the path.
-        body = json.dumps(as_dict)
-    elif rule.body:
-        # Named request bodies are messages or repeated strings. Empty lists are omitted by ProtoJSON.
-        field = request.DESCRIPTOR.fields_by_name[rule.body]
-        body = json.dumps(as_dict.pop(field.json_name, [] if field.is_repeated else {}))
-        if as_dict:
-            # The gateway reads no query parameters on a route with a body.
-            raise TranscodeError(
-                f"{full_method}: fields {sorted(as_dict)} are outside the path and body of the HTTP route"
-            )
-    else:
-        for name, value in _query_params(full_method, request.DESCRIPTOR, as_dict):
-            if "." in name and not supports_nested_query_params:
-                raise TranscodeError(
-                    f"{full_method}: older gateways ignore the nested query parameter {name!r}. "
-                    "Use supports_nested_query_params=True only after verifying gateway support."
-                )
-            params.append((name, value))
-    return _HttpRequest(verb.upper(), path, params, body)
 
 
 def _declared_status(method_desc: MethodDescriptor, error_name: str) -> grpc.StatusCode | None:
@@ -325,30 +313,46 @@ class _HttpRpc:
 
     def _bind_request(self, request: Message) -> _HttpRequest:
         """Use the first route that can carry every field on this gateway."""
-        method = self._method_desc
         refusal: TranscodeError | None = None
         for rule in self._rules:
+            if rule.response_body != self._rules[0].response_body:
+                continue  # Alternatives must use the same response decoder.
             try:
-                if rule.response_body != self._rules[0].response_body:
-                    raise TranscodeError(f"{method.full_name} has HTTP routes with different response bodies")
-                return _bind(
-                    method, rule, request, supports_nested_query_params=self._channel.supports_nested_query_params
-                )
+                return self._bind(rule, request)
             except TranscodeError as e:
                 refusal = refusal or e
-        assert refusal is not None  # there is always a primary route
+        assert refusal is not None  # The primary rule was always tried.
         raise refusal
+
+    def _bind(self, rule: HttpRule, request: Message) -> _HttpRequest:
+        method = self._method_desc
+        verb, template = _validate_binding(method, rule)
+        name = method.full_name
+        values = json_format.MessageToDict(request)
+        path = _fill_path(name, template, request.DESCRIPTOR, values)
+        if rule.body == "*":
+            return _HttpRequest(verb, path, body=json.dumps(values))
+        if rule.body:
+            # ProtoJSON omits empty lists. The gateway ignores query parameters on routes with bodies.
+            field = request.DESCRIPTOR.fields_by_name[rule.body]
+            body = values.pop(field.json_name, [] if field.is_repeated else {})
+            if values:
+                raise TranscodeError(f"{name}: fields {sorted(values)} are outside the path and body of the HTTP route")
+            return _HttpRequest(verb, path, body=json.dumps(body))
+
+        params = _query_params(
+            name, request.DESCRIPTOR, values, allow_nested=self._channel.supports_nested_query_params
+        )
+        return _HttpRequest(verb, path, params=list(params))
 
     def __call__(self, request: Message) -> Message:
         return self._unary_response(self._bind_request(request))
 
     def send_stream(self, request_iterator: Iterable[Message]) -> Message:
         """Buffer NDJSON so Requests sends a content length. Validate before consuming input."""
-        rule = self._rules[0]
-        _validate_binding(self._method_desc, rule)
-        verb = rule.WhichOneof("pattern")
+        verb, path = _validate_binding(self._method_desc, self._rules[0])
         body = "".join(json.dumps(json_format.MessageToDict(request)) + "\n" for request in request_iterator)
-        return self._unary_response(_HttpRequest(verb.upper(), getattr(rule, verb), [], body))
+        return self._unary_response(_HttpRequest(verb, path, body=body))
 
     def receive_stream(self, request: Message) -> _HttpResponseStream:
         return _HttpResponseStream(self._response_messages(self._bind_request(request)))
@@ -438,7 +442,7 @@ class HttpTranscodeChannel(grpc.Channel):
             with self.session_for(method).request(
                 request.verb,
                 self._base_url + request.path,
-                params=request.params or None,
+                params=request.params,
                 data=request.body,
                 headers=headers,  # Per request so the header provider cannot override credentials.
                 timeout=self._timeout,
@@ -449,13 +453,14 @@ class HttpTranscodeChannel(grpc.Channel):
                 if resp.status_code >= 300:
                     raise _api_error(method, resp)
                 yield resp
-        except (requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as e:
-            # ConnectTimeout is a ConnectionError. Requests also wraps timeouts after headers here.
-            if e.args and isinstance(e.args[0], ReadTimeoutError):
-                raise nominal_error(grpc.StatusCode.DEADLINE_EXCEEDED, str(e)) from e
-            raise nominal_error(grpc.StatusCode.UNAVAILABLE, str(e)) from e
-        except requests.Timeout as e:
-            raise nominal_error(grpc.StatusCode.DEADLINE_EXCEEDED, str(e)) from e
+        except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as e:
+            # ConnectTimeout is retryable. Requests wraps read timeouts after headers as ConnectionError.
+            read_timeout = e.args and isinstance(e.args[0], ReadTimeoutError)
+            if read_timeout or (isinstance(e, requests.Timeout) and not isinstance(e, requests.ConnectTimeout)):
+                raise nominal_error(grpc.StatusCode.DEADLINE_EXCEEDED, f"{method.full_name} read timed out") from None
+            # Requests errors can contain the entire query string, including page tokens.
+            detail = f"{method.full_name} failed with {type(e).__name__}"
+            raise nominal_error(grpc.StatusCode.UNAVAILABLE, detail) from None
         except requests.exceptions.ContentDecodingError as e:
             raise TranscodeError("Could not decode the HTTP response body") from e
 
