@@ -15,7 +15,7 @@ import pytest
 from nominal import ts
 from nominal.core import ContainerizedExtractor, ExtractorArgument, IngestionJobStatus, NominalClient
 from nominal.core.filetype import FileType
-from nominal.exceptions import NominalError, NominalIngestError, NominalIngestUploadFailed
+from nominal.exceptions import NominalError, NominalIngestError, NominalIngestUploadFailed, NominalUnavailableError
 from nominal.experimental.drives import DownloadAvailability, DriveFileRevision, DriveFileState
 from nominal.experimental.ingest._ingest_builder import IngestBuilder, MultipartUploader
 from nominal.protos.ingest.v2 import containerized_extractor_pb2, ingest_service_pb2
@@ -237,6 +237,15 @@ class TestSubmit:
         builder = IngestBuilder(MagicMock(), "ri.catalog.test.dataset")
         with pytest.raises(ValueError, match="video path"):
             builder.add_video(write_file("readings.csv", 1), channel="camera.front", start=0)
+
+    def test_empty_submit_leaves_builder_usable(self, client: NominalClient, drive_revision: DriveFileRevision) -> None:
+        """Submitting an empty builder still lets the caller add an item and submit it once."""
+        builder = IngestBuilder(client, "dataset")
+        with pytest.raises(ValueError, match="no files"):
+            builder.submit()
+
+        builder.add_csv(drive_revision, "time", "epoch_seconds").submit()
+        client._clients.ingest_v2.Ingest.assert_called_once()
 
     def test_a_second_submit_raises_instead_of_reingesting(
         self, one_file_builder: tuple[NominalClient, IngestBuilder]
@@ -698,8 +707,36 @@ def test_invalid_containerized_argument_stops_all_builder_uploads(
     ) as upload:
         with pytest.raises(ValueError, match="STRIDE.*integer"):
             builder.submit(allow_partial=allow_partial)
+        with pytest.raises(NominalIngestError, match="single-use"):
+            builder.submit()
     upload.assert_not_called()
     client._clients.ingest_v2.Ingest.assert_not_called()
+
+
+def test_failed_extractor_lookup_consumes_builder_and_cleans_up_manifest(
+    client: NominalClient, write_file: WriteFile, fake_rpc_error: Callable[[grpc.StatusCode], grpc.RpcError]
+) -> None:
+    """A transient lookup failure consumes the batch and removes only the generated file."""
+    get = client._clients.containerized_extractor.GetContainerizedExtractor
+    get.side_effect = fake_rpc_error(grpc.StatusCode.UNAVAILABLE)
+    video = write_file("camera.mp4", 1)
+    source = write_file("source.csv", 1)
+    builder = IngestBuilder(client, "dataset").add_video(video, channel="camera", frame_timestamps=[1, 2])
+    builder.add_containerized("extractor", {"SOURCE": source}, arguments={"STRIDE": 4})
+    (manifest,) = builder._temp_files
+    assert manifest.is_file()
+
+    with patch.object(MultipartUploader, "create", autospec=True) as upload:
+        with pytest.raises(NominalUnavailableError):
+            builder.submit(allow_partial=True)
+        with pytest.raises(NominalIngestError, match="single-use"):
+            builder.submit()
+
+    get.assert_called_once()
+    upload.assert_not_called()
+    client._clients.ingest_v2.Ingest.assert_not_called()
+    assert not manifest.exists()
+    assert video.is_file() and source.is_file()
 
 
 def test_preflight_resolves_only_rids_with_arguments(client: NominalClient, drive_revision: DriveFileRevision) -> None:

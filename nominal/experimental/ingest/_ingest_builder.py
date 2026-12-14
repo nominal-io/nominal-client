@@ -946,9 +946,13 @@ class IngestBuilder:
         and dropped. The job includes the remaining items, including Drive-only items.
         Server-side ingestion can fail after submission; track the returned job's status.
 
-        Single-use: one `submit()` consumes the builder, whether it succeeds or fails. A
-        failed trigger request can have been committed server-side (a timeout, say), so there
-        is no retry that cannot double-ingest — build a new builder instead.
+        Once you add an item, the first `submit()` consumes the builder. If extractor lookup
+        or argument validation fails, no uploads start and the builder removes any video
+        timestamp manifests it generated. Create a new builder to try again. If you call
+        `submit()` on an empty builder, you can still add items and submit them.
+
+        If the request to start the job times out, check whether the service accepted it
+        before submitting the same data again.
 
         Args:
             allow_partial: If true, items whose files failed to upload are dropped from the
@@ -965,8 +969,9 @@ class IngestBuilder:
 
         Raises:
             NominalIngestError: this builder was already submitted.
-            NominalError: the submission or subsequent metadata lookup failed. If the submission succeeded,
-                the exception note includes the job RID for `NominalClient.get_ingestion_job`.
+            NominalError: Extractor lookup, job submission, or the subsequent job lookup failed.
+                If submission succeeded, the exception note includes the job RID for
+                `NominalClient.get_ingestion_job`.
             NominalIngestUploadFailed: a local upload failed when `allow_partial` is false,
                 or upload failures left no eligible items when it is true. Members carry
                 per-file detail.

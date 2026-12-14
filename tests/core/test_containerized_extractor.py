@@ -130,6 +130,32 @@ def test_update_distinguishes_omitted_metadata_from_explicit_values(
         assert (list(request.labels.labels), dict(request.properties.properties)) == expected
 
 
+def test_extractor_lookup_preserves_constraints_that_cannot_be_registered() -> None:
+    """Stored image metadata stays readable even when a new write would violate registry limits."""
+    clients = _clients()
+    response = containerized_extractor_pb2.GetContainerizedExtractorResponse(extractor=_ext("ri.ext"))
+    parameters = response.extractor.active_container_image.parameters
+    bounds = parameters.add(environment_variable="STRIDE").type.integer
+    bounds.minimum, bounds.maximum = 5, 1
+    parameters.add(environment_variable="LIMIT").type.integer.maximum = 2**53
+    parameters.add(environment_variable="MODE").type.enum.values.extend(["fast", "fast"])
+    clients.containerized_extractor.GetContainerizedExtractor.return_value = response
+
+    extractor = core.NominalClient(_clients=clients).get_containerized_extractor("ri.ext")
+
+    assert extractor.active_image is not None
+    stride, limit, mode = extractor.active_image.parameters
+    assert (stride.minimum, stride.maximum) == (5, 1)
+    assert limit.maximum == 2**53
+    assert mode.values == ("fast", "fast")
+    with pytest.raises(ValueError, match="minimum"):
+        stride._to_proto()
+    with pytest.raises(ValueError, match="integer bounds"):
+        limit._to_proto()
+    with pytest.raises(ValueError, match="unique"):
+        mode._to_proto()
+
+
 def test_extractor_refresh_updates_fields_in_place() -> None:
     """Refresh uses the extractor’s own workspace and updates the same instance."""
     clients = _clients()
