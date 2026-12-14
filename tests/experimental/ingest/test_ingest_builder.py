@@ -676,23 +676,28 @@ def test_drive_sources_across_ingest_formats(drive_revision: DriveFileRevision, 
     assert request.items[1].file.ingest.HasField("avro")
 
 
-def test_invalid_containerized_argument_stops_all_builder_uploads(client: NominalClient, write_file: WriteFile) -> None:
-    """A bad extractor argument prevents uploads of earlier items in the same submission."""
-    response = containerized_extractor_pb2.GetContainerizedExtractorResponse()
-    response.extractor.active_container_image.parameters.add(
+@pytest.mark.parametrize("allow_partial", [False, True])
+def test_invalid_containerized_argument_stops_all_builder_uploads(
+    client: NominalClient, write_file: WriteFile, allow_partial: bool
+) -> None:
+    """An external extractor cannot bypass validation of later items, even with partial uploads enabled."""
+    external = containerized_extractor_pb2.GetContainerizedExtractorResponse()
+    typed = containerized_extractor_pb2.GetContainerizedExtractorResponse()
+    typed.extractor.active_container_image.parameters.add(
         environment_variable="STRIDE", type=registry_pb2.ParameterType(integer=registry_pb2.IntegerParameterType())
     )
-    client._clients.containerized_extractor.GetContainerizedExtractor.return_value = response
+    client._clients.containerized_extractor.GetContainerizedExtractor.side_effect = [external, typed]
     source = write_file("source.csv", 1)
     builder = IngestBuilder(client, "dataset").add_tabular_data(
         source, timestamp_column="ts", timestamp_type="epoch_seconds"
     )
+    builder.add_containerized("external", {"SOURCE": source}, arguments={"STRIDE": 4})
     builder.add_containerized("extractor", {"SOURCE": source}, arguments={"STRIDE": "four"})
     with patch.object(
         MultipartUploader, "create", autospec=True, side_effect=AssertionError("upload started")
     ) as upload:
         with pytest.raises(ValueError, match="STRIDE.*integer"):
-            builder.submit()
+            builder.submit(allow_partial=allow_partial)
     upload.assert_not_called()
     client._clients.ingest_v2.Ingest.assert_not_called()
 

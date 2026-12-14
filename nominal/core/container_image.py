@@ -268,6 +268,9 @@ def _parse_boolean_argument(value: str) -> bool | None:
 
 
 def _parse_numeric_argument(kind: ExtractorParameterKind, name: str, value: str) -> Decimal | float:
+    # Python strips NEXT LINE and the three nonbreaking spaces that Java's String.strip() leaves intact.
+    if re.search(r"[\u0085\u00a0\u2007\u202f]", value):
+        raise ValueError(f"Extractor argument {name!r} contains unsupported numeric whitespace")
     if kind is ExtractorParameterKind.INTEGER:
         # The registry accepts arbitrary-precision decimal integers. int(text) has a digit limit.
         text = value.strip()
@@ -398,17 +401,31 @@ class FileExtractionParameter:
 
     @classmethod
     def _from_proto(cls, msg: registry_pb2.FileExtractionParameter) -> Self:
-        kind = msg.type.WhichOneof("kind")
-        bounds = msg.type.integer if kind == "integer" else msg.type.double
+        variant = msg.type.WhichOneof("kind")
+        kind = ExtractorParameterKind(variant) if variant is not None else None
+        minimum: int | float | None = None
+        maximum: int | float | None = None
+        values: tuple[str, ...] = ()
+        match kind:
+            case ExtractorParameterKind.INTEGER | ExtractorParameterKind.DOUBLE:
+                bounds = msg.type.integer if kind is ExtractorParameterKind.INTEGER else msg.type.double
+                minimum = bounds.minimum if bounds.HasField("minimum") else None
+                maximum = bounds.maximum if bounds.HasField("maximum") else None
+            case ExtractorParameterKind.ENUM:
+                values = tuple(msg.type.enum.values)
+            case None | ExtractorParameterKind.STRING | ExtractorParameterKind.BOOLEAN:
+                pass
+            case _:
+                assert_never(kind)
         return cls(
             name=msg.name,
             environment_variable=msg.environment_variable,
             description=msg.description if msg.HasField("description") else None,
             required=msg.required,
-            type=ExtractorParameterKind(kind) if kind is not None else None,
-            minimum=bounds.minimum if bounds.HasField("minimum") else None,
-            maximum=bounds.maximum if bounds.HasField("maximum") else None,
-            values=tuple(msg.type.enum.values),
+            type=kind,
+            minimum=minimum,
+            maximum=maximum,
+            values=values,
         )
 
     def _validate_argument(self, value: str) -> None:
