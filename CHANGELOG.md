@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.192.1](https://github.com/nominal-io/nominal-client/compare/v1.192.0...v1.192.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **extractors:** preserve choices and numeric bounds in catalog manifests ([#1416](https://github.com/nominal-io/nominal-client/issues/1416)) ([2c083f7](https://github.com/nominal-io/nominal-client/commit/2c083f7c8bbbc3530df297fb8467ba32f7e50afd))
+
 ## [1.192.0](https://github.com/nominal-io/nominal-client/compare/v1.191.0...v1.192.0) (2026-12-15)
 
 
