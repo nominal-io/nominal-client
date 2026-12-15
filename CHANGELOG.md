@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.192.0](https://github.com/nominal-io/nominal-client/compare/v1.191.0...v1.192.0) (2026-12-15)
+
+
+### Features
+
+* **extractors:** validate registered parameter types before upload ([#1396](https://github.com/nominal-io/nominal-client/issues/1396)) ([2930b60](https://github.com/nominal-io/nominal-client/commit/2930b609d6a7f74d40e925a7ce94a8edea38b3f5))
+
 ## [1.191.0](https://github.com/nominal-io/nominal-client/compare/v1.190.0...v1.191.0) (2026-12-14)
 
 
