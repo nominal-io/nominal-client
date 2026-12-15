@@ -75,7 +75,7 @@ class _Parameter:
     spec: FileExtractionParameter
     converter: Callable[[str], object]
     default: object
-    declared_type: Callable[[str], object]
+    constraint_error: str | None = None
 
     @classmethod
     def from_declaration(
@@ -123,10 +123,10 @@ class _Parameter:
                     spec = create()
                 case _:
                     raise TypeError("parameter type must be callable")
-        except _UnsupportedParameterConstraint:
+        except _UnsupportedParameterConstraint as error:
             logger.debug("declared %s as untyped because its constraints exceed registry limits", variable)
-            spec = create()
-        return cls(argument, spec, converter, default, declared_type)
+            return cls(argument, create(), converter, default, constraint_error=str(error))
+        return cls(argument, spec, converter, default)
 
     def resolve(self, ctx: ExtractorContext) -> object:
         raw = ctx._resolve_param(self.spec.environment_variable, envvar_only=True)

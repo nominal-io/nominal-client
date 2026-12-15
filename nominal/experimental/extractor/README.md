@@ -841,7 +841,7 @@ it is safe. This is ordinary publishing code, not an SDK command-line or test fr
 |---|---|
 | Explicit export arguments | `id`, `version`, `display_name`, `description` |
 | `@input` | `inputs`: environment variable, suffix filters, and requiredness |
-| `@parameter` | `parameters`: environment variable, display name, optional description, requiredness, and supported type/default |
+| `@parameter` | `parameters`: environment variable, display name, optional description, requiredness, type, constraints, and default when supported |
 | Extractor decorator | `output_file_format`, `default_timestamp_metadata` |
 | `@error` | `exit_code_mappings`: exit status, error code, static message, and retryability |
 
@@ -850,10 +850,16 @@ The catalog omits input display metadata. Explicit and inferred parameter conver
 | Parameter converter | Catalog `type` | Catalog `default` |
 |---|---|---|
 | `bool` | `boolean` | `"true"` or `"false"` |
-| `int` | `integer` | Base-10 integer string |
-| `float` | `double` | Finite numeric string from `repr(default)` |
-| `str` or `Choice` | Omitted (string) | String default unchanged |
+| `int` or `IntRange` | `integer` | Base-10 integer string |
+| `float` or `FloatRange` | `double` | Finite numeric string |
+| `Choice` | `enum` | Selected string unchanged |
+| `str` | Omitted (string) | String default unchanged |
 | Other converters | Omitted (string) | Omitted |
+
+`Choice` exports the allowed strings in declaration order under `values`. Each range exports
+only the inclusive `minimum` and `maximum` you supply. For example, `IntRange(min=0)` exports
+`minimum: 0` and omits `maximum`. If the registry cannot represent a choice list or bound,
+`catalog_manifest()` raises `ValueError`. Direct registration still permits runtime-only validation.
 
 Missing and `None` defaults are omitted. An exported default can contain up to 255 Unicode code points.
 Custom converters receive supplied strings and can transform them, so their Python defaults stay local to the extractor.

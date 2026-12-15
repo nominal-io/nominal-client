@@ -89,7 +89,8 @@ def parameter(
     parameter metadata is authoritative: an unknown parameter fails even if it has a default.
     Direct registration includes built-in types and constraints the registry can represent.
     Other constraints are checked in the extractor.
-    Catalog manifests also export representable defaults.
+    Catalog manifests include supported constraints and defaults. Export raises ``ValueError``
+    if a built-in constraint exceeds registry limits.
 
     Args:
         argument: Name of the explicit callback argument to populate.
