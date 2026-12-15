@@ -102,28 +102,23 @@ def _wide_frame(df: pl.DataFrame, time_col: str, schema: Mapping[str, type[pl.Da
 
 
 def read_raw_frames(
-    file: BinaryIO, channels: Sequence[Channel], time_col: str, joined: bool, mixed_numeric: bool
+    points: pl.DataFrame, channels: Sequence[Channel], time_col: str, joined: bool
 ) -> list[pl.DataFrame]:
     """Turn one raw SQL result into frames with one column per channel.
 
     Args:
-        file: Parquet file of long-format samples, as selected by `raw_export_query`.
+        points: Long-format samples keyed by channel name.
         channels: Channels the job requested, all from one dataset.
         time_col: Name for the integer nanosecond timestamp column.
         joined: If True, return one frame holding every requested channel, with nulls where a
             channel has no sample. If False, return one frame per distinct set of sample times,
             holding only channels that have samples.
-        mixed_numeric: Whether the file carries the extra ``integer_value`` column of a channel
-            stored as both integers and floats.
 
     Raises:
         ValueError: If a joined result has two samples for the same channel and timestamp.
     """
     names = [ch.name for ch in channels]
-    columns = None
-    if not joined and len(names) == 1:
-        columns = ["ts", "value", "integer_value"] if mixed_numeric else ["ts", "value"]
-    points = pl.read_parquet(file, columns=columns)
+    mixed_numeric = "integer_value" in points.columns
     if points.is_empty():
         if not joined:
             return []
