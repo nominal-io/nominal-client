@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import datetime
-import gzip
 import io
 import json
+import logging
 import threading
 from bisect import bisect_left, bisect_right
 from concurrent.futures import Future
@@ -44,7 +44,7 @@ def test_numeric_and_categorical_bucket_rates(make_numeric_response, make_enum_r
     assert _estimate_response(execution_results_pb2.ComputationResult(), TEN_SECONDS_NS, 2) is None
 
 
-@pytest.mark.parametrize("kind", ["numeric", "categorical"])
+@pytest.mark.parametrize("kind", ["numeric", "categorical", "log"])
 @pytest.mark.parametrize(("times", "peak"), [([], 0), ([1, 6, 11], 0.2), ([1, 1], 0.1)])
 def test_undecimated_rate_uses_sample_spacing(kind, times, peak):
     """Raw samples are sized by their closest spacing, ignoring repeated timestamps."""
@@ -56,7 +56,7 @@ def test_undecimated_rate_uses_sample_spacing(kind, times, peak):
     assert _estimate_response(result, TWENTY_SECONDS_NS, 100) == PointEstimate(peak, len(times))
 
 
-@pytest.mark.parametrize("kind", ["numeric", "categorical"])
+@pytest.mark.parametrize("kind", ["numeric", "categorical", "log"])
 def test_single_sample_estimate(kind):
     """A single-sample response counts one point across the requested span."""
     result = execution_results_pb2.ComputationResult()
@@ -291,18 +291,14 @@ def test_compute_export_jobs_handles_cross_datasource_name_collision(
 
 
 def test_export_excludes_unsupported_channel_types(
-    mock_client, mock_clients, make_channel, make_compute_result, make_numeric_response, make_series_count_response
+    mock_client, mock_clients, make_channel, make_compute_result, make_series_count_response
 ):
-    """export() filters out LOG/UNKNOWN channels so only DOUBLE/INT/STRING reach the API pipeline."""
-    channels = [
-        make_channel("temp", ChannelDataType.DOUBLE),
-        make_channel("logs", ChannelDataType.LOG),
-        make_channel("mystery", ChannelDataType.UNKNOWN),
-    ]
+    """A log-only summary can size the export after unsupported channels are removed."""
+    channels = [make_channel("logs", ChannelDataType.LOG), make_channel("mystery", ChannelDataType.UNKNOWN)]
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
-    mock_client._clients.compute.BatchComputeWithUnits.return_value = MagicMock(
-        results=[make_compute_result(success=make_numeric_response([50, 100]))]
-    )
+    result = execution_results_pb2.ComputationResult()
+    result.log_samples.samples.add().timestamp.seconds = 1
+    mock_client._clients.compute.BatchComputeWithUnits.return_value.results = [make_compute_result(success=result)]
     service = mock_client._clients.export_jobs
     mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
     service.CreateExportJob.return_value.export_job.export_id = "job-id"
@@ -317,11 +313,13 @@ def test_export_excludes_unsupported_channel_types(
     assert request.workspace_rid == "workspace"
     definition = request.compute.definition
     assert len(definition.time_domain.columns) == 1
+    assert definition.time_domain.columns[0].series.HasField("log")
+    assert definition.format.HasField("arrow")
     assert definition.resolution.bucket_count == 10
     service.GetExportJob.assert_called_once_with(jobs.GetExportJobRequest(export_id="job-id"))
 
 
-def test_completed_compute_export_downloads_csv(
+def test_completed_compute_export_downloads_arrow(
     mock_client,
     mock_clients,
     make_channel,
@@ -352,7 +350,8 @@ def test_completed_compute_export_downloads_csv(
     ]
     response = MagicMock()
     response.__enter__.return_value.status_code = 200
-    response.__enter__.return_value.raw = io.BytesIO(gzip.compress(b"timestamp,0\n0,12.5\n"))
+    response.__enter__.return_value.raw = pl.DataFrame({"timestamp": [0], "0": [12.5]}).write_ipc(None)
+    response.__enter__.return_value.raw.seek(0)
     monkeypatch.setattr("requests.get", MagicMock(return_value=response))
     frames = list(
         PolarsExportHandler(mock_client).export(
@@ -438,7 +437,7 @@ def test_raw_parquet_uses_typed_points_and_skips_rate_sampling(
 
 @pytest.mark.parametrize("integer", [17, 2**53 + 1])
 @pytest.mark.parametrize("split", [False, True], ids=["native-frame", "joined-across-requests"])
-def test_raw_numeric_type_change_preserves_values_or_raises(
+def test_raw_numeric_type_change_logs_only_on_rounding(
     mock_client,
     mock_clients,
     make_channel,
@@ -449,8 +448,9 @@ def test_raw_numeric_type_change_preserves_values_or_raises(
     monkeypatch,
     integer,
     split,
+    caplog,
 ):
-    """A channel stored as both floats and integers converts exactly or raises, within a job and across jobs."""
+    """Mixed numeric samples use Float64 and log rounding within a job and across jobs."""
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     set_storage_types(mock_client, [("signal", "DOUBLE"), ("signal", "INT64")])
@@ -476,12 +476,12 @@ def test_raw_numeric_type_change_preserves_values_or_raises(
     frames = handler.export(
         [make_channel("signal")], 0, 2 * 10**9, batch_duration=datetime.timedelta(seconds=2), join_batches=split
     )
+    (frame,) = frames
+    assert frame.to_dict(as_series=False) == {"timestamp": [0.0, 1.0], "signal": [float(integer), 1.5]}
     if integer == 17:
-        (frame,) = frames
-        assert frame.to_dict(as_series=False) == {"timestamp": [0.0, 1.0], "signal": [17.0, 1.5]}
+        assert "lost precision" not in caplog.text
     else:
-        with pytest.raises(ValueError, match="signal.*lose precision"):
-            list(frames)
+        assert "Channel 'signal' lost precision converting from Int64 to Float64" in caplog.messages
 
 
 @pytest.mark.parametrize("kinds", [("UINT64",), ("INT64", "STRING")])
@@ -972,7 +972,82 @@ def test_first_window_does_not_plan_the_remaining_export(
     assert planned == [Bounds(0, 10**9 - 1)]
 
 
-def test_tag_expanded_compute_csv_preserves_string_values(
+@pytest.mark.parametrize(
+    ("reported", "value", "expected"),
+    [(ChannelDataType.INT, 0.9, 0), (ChannelDataType.INT, -2.7, -2), (ChannelDataType.DOUBLE, 2**53 + 1, float(2**53))],
+)
+def test_compute_arrow_logs_lossy_numeric_casts(make_channel, reported, value, expected, caplog):
+    """Return converted samples and preserve gaps while logging the affected column."""
+    arrow = pl.DataFrame({"timestamp": [1, 2], "0": [value, None]}).write_ipc(None)
+    (frame,) = read_compute_frames(arrow, {"0": make_channel("counter", reported)}, "timestamp", joined=True)
+    assert frame["counter"].to_list() == [expected, None]
+    (record,) = caplog.records
+    assert record.levelno == logging.WARNING
+    assert "Channel 'counter' lost precision" in record.getMessage()
+
+
+def test_compute_arrow_overflow_cannot_turn_a_sample_into_a_gap(make_channel):
+    """A value outside Int64 has no converted sample to return."""
+    arrow = pl.DataFrame({"timestamp": [1, 2], "0": [float(2**63), None]}).write_ipc(None)
+    with pytest.raises(ValueError, match="counter.*Int64"):
+        read_compute_frames(arrow, {"0": make_channel("counter", ChannelDataType.INT)}, "timestamp", joined=True)
+
+
+def test_compute_arrow_preserves_exact_integer_values_and_nulls(make_channel, caplog):
+    """Integral floats and gaps in tag-expanded columns can safely use the reported integer type."""
+    arrow = pl.DataFrame({"timestamp": [1, 2, 3], "0_a": [-2.0, None, 3.0]}).write_ipc(None)
+    channels = {"0": make_channel("counter", ChannelDataType.INT)}
+    (frame,) = read_compute_frames(arrow, channels, "timestamp", joined=False)
+    assert frame["counter_a"].dtype == pl.Int64
+    assert frame["counter_a"].to_list() == [-2, None, 3]
+    assert "lost precision" not in caplog.text
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_log_messages_preserve_literal_text(
+    mock_client, mock_clients, make_channel, make_series_count_response, make_enriched_dataset, monkeypatch, stored
+):
+    """Stored logs use SQL message text and computed logs use Arrow strings without CSV inference."""
+    clients = mock_client._clients
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    set_storage_types(mock_client, [("events", "LOG")])
+    clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")] if stored else []
+    _completed_job(mock_client)
+    messages = ["NA", "001"]
+    file = io.BytesIO()
+    if stored:
+        pl.DataFrame(
+            {"ts": [1, 2], "channel": ["events", "events"], "value": messages},
+            schema_overrides={"ts": pl.Datetime("ns")},
+        ).write_parquet(file)
+    else:
+        pl.DataFrame({"timestamp": [1, 2], "0": messages}).write_ipc(file)
+    monkeypatch.setattr("requests.get", MagicMock(return_value=_download_response(file.getvalue())))
+
+    (frame,) = PolarsExportHandler(mock_client).export(
+        [make_channel("events", ChannelDataType.LOG)], 0, 10, batch_duration=datetime.timedelta(seconds=1)
+    )
+    assert frame["events"].to_list() == messages
+    if stored:
+        assert 'message AS "value" FROM logs' in clients.export_jobs.CreateExportJob.call_args.args[0].sql.query
+
+
+def test_tag_expansion_cannot_overwrite_a_channel_without_samples(
+    mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch
+):
+    """An empty channel still reserves its name in a joined frame."""
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([2, 0])
+    mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
+    _completed_job(mock_client)
+    payload = pl.DataFrame({"timestamp": [1], "0_left": [10.0]}).write_ipc(None).getvalue()
+    monkeypatch.setattr("requests.get", MagicMock(return_value=_download_response(payload)))
+
+    channels = [make_channel("rpm"), make_channel("rpm_left")]
+    with pytest.raises(ValueError, match="rpm_left"):
+        list(PolarsExportHandler(mock_client).export(channels, 0, 10, batch_duration=datetime.timedelta(seconds=1)))
+
+
+def test_tag_expanded_compute_arrow_preserves_string_values(
     mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch
 ):
     """Tag-expanded compute columns keep the channel's type, including leading zeros and large integers."""
@@ -982,8 +1057,9 @@ def test_tag_expanded_compute_csv_preserves_string_values(
     @contextmanager
     def download(_, request, _stop):
         grouped, plain = [col.name for col in request.compute.definition.time_domain.columns]
-        csv = f"timestamp,{grouped}_region_eu,{plain}\n123,00042,9007199254740993\n"
-        yield io.BytesIO(gzip.compress(csv.encode()))
+        yield pl.DataFrame(
+            {"timestamp": [123], f"{grouped}_region_eu": ["00042"], plain: [9007199254740993]}
+        ).write_ipc(None)
 
     monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
     channels = [make_channel("timestamp", ChannelDataType.STRING), make_channel("count", ChannelDataType.INT)]
@@ -1026,7 +1102,7 @@ def test_repeated_channel_is_exported_once(
     @contextmanager
     def download(_, request, _stop):
         requests.append(request)
-        yield io.BytesIO(gzip.compress(b"timestamp,0\n0,1.5\n"))
+        yield pl.DataFrame({"timestamp": [0], "0": [1.5]}).write_ipc(None)
 
     monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
     channel = make_channel("signal")
@@ -1262,10 +1338,10 @@ def test_joined_column_names_are_literal(make_channel, name):
         {"ts": [1], "channel": [name], "value": [42]}, schema_overrides={"ts": pl.Datetime("ns")}
     ).write_parquet(file)
     file.seek(0)
-    csv = io.BytesIO(gzip.compress(b"timestamp,0\n1,42\n"))
+    arrow = pl.DataFrame({"timestamp": [1], "0": [42]}).write_ipc(None)
     expected = pl.DataFrame({"timestamp": [1], name: [42]})
     (raw,) = read_raw_frames(file, [channel], "timestamp", joined=True, mixed_numeric=False)
-    (compute,) = read_compute_frames(csv, {"0": channel}, "timestamp", joined=True)
+    (compute,) = read_compute_frames(arrow, {"0": channel}, "timestamp", joined=True)
     assert raw.equals(expected)
     assert compute.equals(expected)
 
