@@ -105,6 +105,32 @@ class _TrackingFakeMigrator(_FakeMigrator):
         return super()._get_existing_destination_resource(destination_client, mapped_rid)
 
 
+def test_copy_logs_resolved_destination_workspace(caplog: pytest.LogCaptureFixture) -> None:
+    """Log the selected client's workspace without fetching an already configured RID."""
+    client = MagicMock()
+    client._clients.workspace_rid = "pinned-rid"
+    ctx = _make_context()
+    ctx.destination_client_resolver = lambda source: client
+
+    with caplog.at_level(logging.DEBUG):
+        _FakeMigrator(ctx).copy_from(_FakeResource(rid="src-1", name="MyAsset"))
+
+    client.get_workspace.assert_not_called()
+    assert any(getattr(record, "destination_client_workspace", None) == "pinned-rid" for record in caplog.records)
+
+
+def test_unpinned_copy_still_requires_workspace_rid() -> None:
+    """Singleflight rejects an unpinned destination without a workspace lookup for logging."""
+    client = MagicMock()
+    client._clients.workspace_rid = None
+    ctx = MigrationContext(destination_client=client, migration_state=MigrationState())
+
+    with pytest.raises(ValueError, match="workspace RID is required for singleflight"):
+        _FakeMigrator(ctx).copy_from(_FakeResource(rid="src-1", name="MyAsset"))
+
+    client.get_workspace.assert_not_called()
+
+
 def test_copy_from_logs_new_created_for_new_resource(caplog: pytest.LogCaptureFixture) -> None:
     """When a resource is newly created, 'New * created' should be logged."""
     ctx = _make_context()

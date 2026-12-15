@@ -62,6 +62,12 @@ class Migrator(ABC, Generic[Resource, CopyOptions]):
         logger.debug("Skipping %s (rid: %s): already in migration state", self.resource_label, source.rid)
         return self._get_existing_destination_resource(self.destination_client_for(source), mapped_rid)
 
+    def _log_extras(self, source: Resource) -> dict[str, str]:
+        if self.ctx.dry_run:
+            return {}
+        workspace_rid = self.destination_client_for(source)._clients.workspace_rid
+        return {"destination_client_workspace": workspace_rid} if workspace_rid is not None else {}
+
     def copy_from(self, source: Resource, options: CopyOptions | None = None) -> Resource:
         resolved_options = self.default_copy_options() if options is None else options
         if resolved_options is None:
@@ -69,15 +75,7 @@ class Migrator(ABC, Generic[Resource, CopyOptions]):
         source_rid = source.rid
 
         logger = logging.getLogger(type(self).__module__)
-        if not self.ctx.dry_run:
-            destination_client = self.destination_client_for(source)
-            log_extras: dict[str, str] = {
-                "destination_client_workspace": destination_client.get_workspace(
-                    destination_client._clients.workspace_rid
-                ).rid
-            }
-        else:
-            log_extras = {}
+        log_extras = self._log_extras(source)
 
         if self.use_singleflight():
             return self.ctx.run_singleflight(
