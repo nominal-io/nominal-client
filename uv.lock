@@ -1419,7 +1419,7 @@ wheels = [
 
 [[package]]
 name = "nominal"
-version = "1.192.0"
+version = "1.192.1"
 source = { editable = "." }
 dependencies = [
     { name = "certifi" },
