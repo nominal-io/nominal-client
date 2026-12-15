@@ -6,6 +6,7 @@ import pytest
 
 from nominal.core.asset import Asset
 from nominal.core.run import Run
+from nominal.core.video import _get_videos
 from nominal.exceptions import NominalNotFoundError
 from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.datasets.v1 import datasets_pb2
@@ -115,3 +116,19 @@ def test_a_spatial_scope_is_not_a_core_data_scope(clients):
     assert asset.list_data_scopes() == ()
     with pytest.raises(NominalNotFoundError, match="with data_scope_name spatial"):
         asset.get_data_scope("spatial")
+
+
+@pytest.mark.parametrize("unique_count", [0, 1000, 1001])
+def test_get_videos_deduplicates_and_splits_into_bounded_batches(unique_count):
+    """Repeated video RIDs are fetched once, large lookups are split into batches of 1000, and none sends nothing."""
+    clients = MagicMock()
+    clients.video.batch_get.side_effect = lambda _auth, request: MagicMock(
+        responses=[MagicMock(rid=rid) for rid in request.video_rids]
+    )
+    rids = [str(index) for index in range(unique_count)]
+
+    videos = _get_videos(clients, [*rids, *rids[:1]])
+
+    assert [video.rid for video in videos] == rids
+    batch_sizes = [len(call.args[1].video_rids) for call in clients.video.batch_get.call_args_list]
+    assert batch_sizes == {0: [], 1000: [1000], 1001: [1000, 1]}[unique_count]

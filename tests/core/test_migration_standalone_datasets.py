@@ -113,7 +113,7 @@ def test_prep_lists_orphaned_datasets_as_standalone_datasets(tmp_path: Path) -> 
     scoped = MagicMock(rid="ds-scoped")
     orphans = [MagicMock(rid="ds-orphan-b"), MagicMock(rid="ds-orphan-a")]
     asset = MagicMock(rid="asset")
-    asset.list_datasets.return_value = [("scope", scoped)]
+    asset.list_data_scopes.return_value = [("scope", scoped)]
     client = MagicMock()
     client.search_runs.return_value = []
     client.search_workbooks.return_value = []
@@ -156,7 +156,7 @@ def test_prep_include_dataset_files_counts_files_that_copy_migrates(
     empty_orphan = MagicMock(rid="ds-empty", is_archived=False)
     empty_orphan.list_files.return_value = []
     asset = MagicMock(rid="asset")
-    asset.list_datasets.return_value = [("scope", scoped), ("old", archived)]
+    asset.list_data_scopes.return_value = [("scope", scoped), ("old", archived)]
     client = MagicMock()
     client.search_runs.return_value = []
     client.search_workbooks.return_value = []

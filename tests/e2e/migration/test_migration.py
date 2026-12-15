@@ -8,7 +8,8 @@ Tests cover:
   - Dataset file upload and channel verification
   - Standalone workbook template migration
   - Standalone dataset migration (a dataset not attached to any asset)
-  - The `nom migrate copy` command, run from a config with `add_labels` and `standalone_dataset_rids`
+  - The `nom migrate copy` command, run from a config with `add_labels`, `standalone_dataset_rids`, and
+    `standalone_video_rids`
   - Idempotency: running the same runner twice produces no duplicates
   - Resumption from a partial state: missing resources are created, existing ones reused
   - Resumption from a complete state: a fully-recorded state causes the runner to do nothing
@@ -240,10 +241,11 @@ def _create_source_checklist_and_review(
 def _create_source_video(
     source_client: NominalClient,
     register_cleanup: RegisterCleanup,
-    source_asset: Asset,
+    source_asset: Asset | None,
     mp4_data: bytes,
     start: datetime,
 ) -> Video:
+    """Create an ingested source video, added to `source_asset` under the "camera" scope unless it is None."""
     video = source_client.create_video(
         f"migration-e2e-video-{uuid4()}",
         description="video description",
@@ -252,7 +254,8 @@ def _create_source_video(
     )
     register_cleanup(video.archive)
     video.add_from_io(BytesIO(mp4_data), "test.mp4", start=start).poll_until_ingestion_completed(interval=POLL_INTERVAL)
-    source_asset.add_video("camera", video)
+    if source_asset is not None:
+        source_asset.add_video("camera", video)
     return video
 
 
@@ -424,21 +427,25 @@ def _assert_checklist_migrated(source: Checklist, dest: Checklist, added_labels:
     assert dest.properties == source.properties
 
 
-def _assert_video_migrated(
-    source: Video, dest: Video, scope_name: str, dest_asset: Asset, added_labels: Sequence[str] = ()
-) -> None:
+def _assert_video_metadata_migrated(source: Video, dest: Video, added_labels: Sequence[str] = ()) -> None:
     assert dest.name == source.name
     assert dest.description == source.description
     assert sorted(dest.labels) == sorted({*source.labels, *added_labels})
     assert dest.properties == source.properties
-    # Linkage: video is accessible under the expected scope on the destination asset.
-    dest_videos = dict(dest_asset.list_videos())
-    assert scope_name in dest_videos
-    assert dest_videos[scope_name].rid == dest.rid
     # File: the migrated video has exactly one file, fully ingested.
     dest_files = list(dest.list_files())
     assert len(dest_files) == 1
     dest_files[0].poll_until_ingestion_completed(interval=POLL_INTERVAL)
+
+
+def _assert_video_migrated(
+    source: Video, dest: Video, scope_name: str, dest_asset: Asset, added_labels: Sequence[str] = ()
+) -> None:
+    _assert_video_metadata_migrated(source, dest, added_labels)
+    # Linkage: video is accessible under the expected scope on the destination asset.
+    dest_videos = dict(dest_asset.list_videos())
+    assert scope_name in dest_videos
+    assert dest_videos[scope_name].rid == dest.rid
 
 
 def _assert_workbook_migrated(
@@ -784,12 +791,18 @@ def test_migrate_copy_command_from_config(
     source_client: NominalClient,
     dest_client: NominalClient,
     register_cleanup: RegisterCleanup,
+    mp4_data: bytes,
     tmp_path: Path,
 ):
-    """`nom migrate copy` migrates its config's assets and standalone datasets, adding the config's add_labels."""
+    """`nom migrate copy` migrates its config's assets, standalone datasets, and standalone videos,
+    adding the config's add_labels.
+    """
     source_asset = _create_source_asset(source_client, register_cleanup)
     source_ds = _create_source_dataset(source_client, register_cleanup, source_asset)
     source_standalone_ds = _create_source_standalone_dataset(source_client, register_cleanup)
+    source_standalone_video = _create_source_video(
+        source_client, register_cleanup, None, mp4_data, datetime(2024, 1, 1)
+    )
     config_path = tmp_path / "migration.yml"
     config_path.write_text(
         yaml.safe_dump(
@@ -801,6 +814,7 @@ def test_migrate_copy_command_from_config(
                     "add_labels": list(ADDED_LABELS),
                     "source_asset_rids": [{"asset_rid": source_asset.rid}],
                     "standalone_dataset_rids": [source_standalone_ds.rid],
+                    "standalone_video_rids": [source_standalone_video.rid],
                 }
             }
         ),
@@ -837,6 +851,13 @@ def test_migrate_copy_command_from_config(
     dest_standalone_ds = dest_client.get_dataset(dest_standalone_ds_rid)
     register_cleanup(dest_standalone_ds.archive)
     _assert_dataset_metadata_migrated(source_standalone_ds, dest_standalone_ds, added_labels=ADDED_LABELS)
+    dest_standalone_video_rid = state.get_mapped_rid(ResourceType.VIDEO, source_standalone_video.rid)
+    assert dest_standalone_video_rid is not None
+    dest_standalone_video = dest_client.get_video(dest_standalone_video_rid)
+    register_cleanup(dest_standalone_video.archive)
+    _assert_video_metadata_migrated(source_standalone_video, dest_standalone_video, added_labels=ADDED_LABELS)
+    # The standalone video is copied on its own, so no destination asset scope points to it.
+    assert dest_standalone_video_rid not in (video.rid for _scope, video in dest_asset.list_videos())
 
 
 def test_migrate_standalone_checklist(

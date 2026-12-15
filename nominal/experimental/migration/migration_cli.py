@@ -5,13 +5,13 @@ import threading
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Literal, Sequence
+from typing import Any, Collection, Iterable, Literal, Sequence
 
 import click
 import yaml
 
 from nominal.cli.util.global_decorators import client_options, global_options
-from nominal.core import ArchiveStatusFilter, Asset, Checklist, Dataset, NominalClient, Workbook, Workspace
+from nominal.core import ArchiveStatusFilter, Asset, Checklist, Dataset, NominalClient, Video, Workbook, Workspace
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.experimental import as_user
 from nominal.experimental.dataset_utils import get_dataset_owner_rid
@@ -205,6 +205,27 @@ def _load_standalone_datasets(source_client: NominalClient, dataset_rids: Any) -
             continue
         datasets.append(dataset_resource)
     return datasets
+
+
+def _load_standalone_videos(source_client: NominalClient, video_rids: Any) -> list[Video]:
+    if video_rids is None:
+        return []
+
+    if not isinstance(video_rids, list) or not all(isinstance(v, str) and v.strip() for v in video_rids):
+        raise click.UsageError("'migration.standalone_video_rids' must be a list of strings.")
+
+    videos_by_rid = {video.rid: video for video in source_client.get_videos(video_rids)}
+    videos = []
+    for v in video_rids:
+        video_resource = videos_by_rid.get(v)
+        if video_resource is None:
+            raise click.UsageError(f"Video with RID '{v}' not found in source client.")
+        # Matches the asset path, which skips archived videos.
+        if video_resource.is_archived:
+            logger.info("Skipping archived standalone video '%s' (rid: %s)", video_resource.name, v)
+            continue
+        videos.append(video_resource)
+    return videos
 
 
 def _load_added_labels(added_labels: Any) -> tuple[str, ...]:
@@ -502,6 +523,14 @@ def _load_migration_config(
         source_client,
         m.get("standalone_dataset_rids"),
     )
+    standalone_video_rids = m.get("standalone_video_rids")
+    if asset_inclusion_config.include_video:
+        standalone_videos = _load_standalone_videos(source_client, standalone_video_rids)
+    else:
+        # Don't resolve videos that won't be copied, so an unreadable one can't block the migration.
+        standalone_videos = []
+        if standalone_video_rids:
+            logger.info("include_video is false, so standalone_video_rids is ignored.")
     impersonation_config = load_impersonation_config(m.get("impersonation"))
 
     dataset_config = MigrationDatasetConfig(
@@ -516,6 +545,7 @@ def _load_migration_config(
             source_standalone_templates=standalone_workbook_templates,
             source_standalone_checklists=standalone_checklists,
             source_standalone_datasets=standalone_datasets,
+            source_standalone_videos=standalone_videos,
         ),
         dataset_config,
         asset_inclusion_config,
@@ -617,7 +647,7 @@ def migrate_cmd() -> None:
     default=1,
     show_default=True,
     type=click.IntRange(min=1),
-    help="Maximum number of top-level asset/template/checklist/dataset migrations to run concurrently.",
+    help="Maximum number of top-level asset/template/checklist/dataset/video migrations to run concurrently.",
 )
 @click.option(
     "--video-ingest-timeout-seconds",
@@ -684,12 +714,13 @@ def copy(
 
     logger.info(
         "Processing migration config: %s (source_assets=%d, source_standalone_templates=%d, "
-        "source_standalone_checklists=%d, source_standalone_datasets=%d)",
+        "source_standalone_checklists=%d, source_standalone_datasets=%d, source_standalone_videos=%d)",
         name,
         len(migration_resources.source_assets),
         len(migration_resources.source_standalone_templates),
         len(migration_resources.source_standalone_checklists),
         len(migration_resources.source_standalone_datasets),
+        len(migration_resources.source_standalone_videos),
     )
     destination_client_resolver = (
         None if target_client is None else build_destination_client_resolver(target_client, impersonation_config)
@@ -736,6 +767,27 @@ def _log_dataset_file_counts(datasets: Sequence[Dataset]) -> None:
     file_counts = [sum(1 for _ in dataset.list_files()) for dataset in datasets]
     logger.info("  Dataset files: %d", sum(file_counts))
     logger.info("  Datasets with files: %d", sum(1 for count in file_counts if count > 0))
+
+
+def _log_rid_count_with_examples(description: str, rids: Collection[str]) -> None:
+    logger.info("  %s: %d", description, len(rids))
+    for rid in sorted(rids)[:3]:
+        logger.info("    e.g. %s", rid)
+
+
+def _collect_asset_scoped_resources(
+    client: NominalClient, asset_rids: Iterable[str]
+) -> tuple[dict[str, Dataset], set[str]]:
+    """Return the datasets by RID and the video RIDs that the given assets' data scopes reach."""
+    datasets_by_rid: dict[str, Dataset] = {}
+    video_rids: set[str] = set()
+    for asset_rid in asset_rids:
+        for _data_scope, scope in client.get_asset(asset_rid).list_data_scopes():
+            if isinstance(scope, Video):
+                video_rids.add(scope.rid)
+            else:
+                datasets_by_rid[scope.rid] = scope
+    return datasets_by_rid, video_rids
 
 
 @migrate_cmd.command(name="prep", help="Count in-scope and out-of-scope resources and generate a migration config.")
@@ -809,25 +861,18 @@ def prep(
             auto_created_assets.add(asset_rid)
             all_assets.add(asset_rid)
 
-    logger.info("  Auto-created assets: %d", len(auto_created_assets))
-    for rid in sorted(auto_created_assets)[:3]:
-        logger.info("    e.g. %s", rid)
+    _log_rid_count_with_examples("Auto-created assets", auto_created_assets)
     logger.info("  All assets: %d", len(all_assets))
 
     datasets = client.search_datasets()
     logger.info("  Total datasets: %d", len(datasets))
 
-    datasets_with_assets: dict[str, Dataset] = {}
     videos = client.search_videos()
-
     logger.info("  Total videos: %d", len(videos))
 
-    for asset_rid in all_assets:
-        asset = client.get_asset(asset_rid)
-        for _data_scope, dataset in asset.list_datasets():
-            datasets_with_assets[dataset.rid] = dataset
-
+    datasets_with_assets, video_rids_with_assets = _collect_asset_scoped_resources(client, all_assets)
     logger.info("  Datasets with assets: %d", len(datasets_with_assets))
+    logger.info("  Videos with assets: %d", len(video_rids_with_assets))
 
     workbook_templates = client.search_workbook_templates(archive_status=ArchiveStatusFilter.NOT_ARCHIVED)
     logger.info("  Workbook templates (non-archived): %d", len(workbook_templates))
@@ -836,9 +881,11 @@ def prep(
     # Datasets with no data scope on a non-archived asset are not reached through an asset,
     # so the generated config lists them as standalone datasets.
     orphaned_datasets: dict[str, Dataset] = {d.rid: d for d in datasets if d.rid not in datasets_with_assets}
-    logger.info("  Orphaned datasets (migrated as standalone datasets): %d", len(orphaned_datasets))
-    for rid in sorted(orphaned_datasets)[:3]:
-        logger.info("    e.g. %s", rid)
+    _log_rid_count_with_examples("Orphaned datasets (migrated as standalone datasets)", orphaned_datasets.keys())
+
+    # Videos are matched the same way: no data scope on a non-archived asset means a standalone video.
+    orphaned_video_rids = sorted(v.rid for v in videos if v.rid not in video_rids_with_assets)
+    _log_rid_count_with_examples("Orphaned videos (migrated as standalone videos)", orphaned_video_rids)
 
     if include_dataset_files:
         # Copy skips archived datasets on an asset, so their files are not counted.
@@ -871,6 +918,7 @@ def prep(
             "standalone_workbook_template_rids": [t.rid for t in workbook_templates],
             "standalone_checklist_rids": [],
             "standalone_dataset_rids": sorted(orphaned_datasets),
+            "standalone_video_rids": orphaned_video_rids,
         }
     }
     output_path.parent.mkdir(parents=True, exist_ok=True)

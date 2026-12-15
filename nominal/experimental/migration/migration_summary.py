@@ -2,7 +2,7 @@
 
 Three modes, all fully offline (no profiles, no tokens, no network):
 
-* from a config YAML — static counts (assets, workbook templates, standalone checklists and datasets) for a
+* from a config YAML — static counts (assets, workbook templates, standalone checklists, datasets, and videos) for a
   quick size check before running a migration.
 * from a captured ``nom migrate copy --dry-run`` log — tallies the ``[DRY RUN] Would create``
   lines by resource type, using the same shared vocabulary the migrators log with
@@ -50,6 +50,14 @@ def render_summary_table(title: str, counts: Mapping[str, int]) -> str:
     return "\n".join(lines) + "\n"
 
 
+_STANDALONE_RID_LISTS = {
+    "standalone_workbook_template_rids": "standalone workbook templates",
+    "standalone_checklist_rids": "standalone checklists",
+    "standalone_dataset_rids": "standalone datasets",
+    "standalone_video_rids": "standalone videos",
+}
+
+
 def summarize_config(path: Path) -> tuple[str, dict[str, int]]:
     """Static counts from a config YAML, without contacting any tenant."""
     with path.open("r", encoding="utf-8") as f:
@@ -85,17 +93,10 @@ def summarize_config(path: Path) -> tuple[str, dict[str, int]]:
     if template_total:
         counts["asset workbook templates"] = template_total
 
-    standalone_templates = migration.get("standalone_workbook_template_rids")
-    if isinstance(standalone_templates, list):
-        counts["standalone workbook templates"] = len(standalone_templates)
-
-    standalone_checklists = migration.get("standalone_checklist_rids")
-    if isinstance(standalone_checklists, list):
-        counts["standalone checklists"] = len(standalone_checklists)
-
-    standalone_datasets = migration.get("standalone_dataset_rids")
-    if isinstance(standalone_datasets, list):
-        counts["standalone datasets"] = len(standalone_datasets)
+    for key, label in _STANDALONE_RID_LISTS.items():
+        rids = migration.get(key)
+        if isinstance(rids, list):
+            counts[label] = len(rids)
 
     name = migration.get("name") or path.name
     return f"Config size check: {name} ({path.name})", counts
