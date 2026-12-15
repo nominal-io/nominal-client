@@ -13,6 +13,7 @@ import pytest
 from nominal.experimental.migration.migration_state import MigrationState
 from nominal.experimental.migration.migrator.base import Migrator, ResourceCopyOptions
 from nominal.experimental.migration.migrator.context import MigrationContext
+from nominal.experimental.migration.migrator.dataset_migrator import DatasetCopyOptions, DatasetMigrator
 from nominal.experimental.migration.resource_type import ResourceType
 
 
@@ -128,6 +129,21 @@ def test_unpinned_copy_still_requires_workspace_rid() -> None:
     with pytest.raises(ValueError, match="workspace RID is required for singleflight"):
         _FakeMigrator(ctx).copy_from(_FakeResource(rid="src-1", name="MyAsset"))
 
+    client.get_workspace.assert_not_called()
+
+
+def test_dataset_copy_does_not_fetch_destination_workspace() -> None:
+    """Creating a dataset on a pinned destination makes no workspace request for log metadata."""
+    client = MagicMock()
+    client._clients.workspace_rid = "pinned-rid"
+    client.create_dataset.return_value = MagicMock(rid="new-ds")
+    source = MagicMock(rid="src-ds", description=None, properties={}, labels=[], bounds=None)
+    ctx = MigrationContext(destination_client=client, migration_state=MigrationState())
+
+    result = DatasetMigrator(ctx).copy_from(source, DatasetCopyOptions())
+
+    assert result.rid == "new-ds"
+    client.create_dataset.assert_called_once()
     client.get_workspace.assert_not_called()
 
 
