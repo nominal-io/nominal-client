@@ -133,12 +133,11 @@ class Extractor(Generic[_CtxT]):
         from their codes and truncated to 512 characters. Error codes must be non-reserved
         catalog identifiers. Identical error fallbacks sharing an exit code are combined;
         conflicting fallbacks are rejected.
-        Built-in bool/int/float converters export boolean/integer/double types and string
-        defaults. The built-in str and Choice converters export string defaults. Other
-        converters omit defaults, as do parameters with a missing or None default.
-        An exported default can contain up to 255 Unicode code points. Input display
-        metadata is not included.
-        Incomplete or unrepresentable metadata raises ValueError before publication.
+        ``Choice`` exports an enum with ordered values. ``IntRange`` and ``FloatRange``
+        export integer and double types with any inclusive bounds. Built-in converters
+        export defaults as strings of up to 255 Unicode code points. The catalog omits
+        missing and ``None`` defaults, custom converter defaults, and input display metadata.
+        Incomplete metadata or constraints outside registry limits raise ``ValueError``.
         """
         logger.debug("exporting catalog metadata for %s version %s", id, version)
         return _catalog_manifest(

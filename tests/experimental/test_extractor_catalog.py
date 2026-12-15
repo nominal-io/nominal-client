@@ -1,6 +1,7 @@
 """Catalog exports share the runtime declarations and respect the catalog wire contract."""
 
 import json
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
 from enum import Enum
@@ -78,13 +79,30 @@ class _VerboseFloat(float):
     "options,expected",
     [
         ({"type": str, "default": "text"}, {"required": False, "default": "text"}),
+        (
+            {"type": ex.Choice(["", "other"]), "default": ""},
+            {"required": False, "type": "enum", "values": ["", "other"], "default": ""},
+        ),
         ({"type": bool, "default": False}, {"required": False, "type": "boolean", "default": "false"}),
         ({"type": int, "default": 0}, {"required": False, "type": "integer", "default": "0"}),
         ({"type": float, "default": _VerboseFloat(1.25)}, {"required": False, "type": "double", "default": "1.25"}),
         ({"type": bool}, {"required": True, "type": "boolean"}),
         ({"default": 1}, {"required": False, "type": "integer", "default": "1"}),
         ({"type": str.strip, "default": " sample "}, {"required": False}),
-        ({"type": ex.Choice(["fast"]), "default": "fast"}, {"required": False, "default": "fast"}),
+        (
+            {"type": ex.Choice(["fast", "precise"]), "default": "fast"},
+            {"required": False, "type": "enum", "values": ["fast", "precise"], "default": "fast"},
+        ),
+        (
+            {"type": ex.IntRange(min=0, max=10), "default": 0},
+            {"required": False, "type": "integer", "minimum": 0, "maximum": 10, "default": "0"},
+        ),
+        (
+            {"type": ex.FloatRange(max=_VerboseFloat(0.5)), "default": 0.25},
+            {"required": False, "type": "double", "maximum": 0.5, "default": "0.25"},
+        ),
+        ({"type": ex.FloatRange(min=0)}, {"required": True, "type": "double", "minimum": 0.0}),
+        ({"type": ex.IntRange(max=0), "default": None}, {"required": False, "type": "integer", "maximum": 0}),
         ({"default": "🛰" * 255}, {"required": False, "default": "🛰" * 255}),
         ({"type": len, "default": 0}, {"required": False}),
         ({"default": None}, {"required": False}),
@@ -99,6 +117,40 @@ def test_catalog_parameter_types_and_defaults(options, expected):
         "description": "Sample stride",
         **expected,
     }
+
+
+def test_catalog_choices_are_independent_yaml_strings() -> None:
+    """Mutating exported choices leaves the next export and direct registration unchanged."""
+
+    class Mode(str, Enum):
+        ON = "on"
+        OFF = "off"
+
+    extractor = make_extractor(parameter={"type": ex.Choice(Mode)})
+    choices = extractor.catalog_manifest(**IDENTITY)["parameters"][0]["values"]
+    assert yaml.safe_load(yaml.safe_dump(choices)) == ["on", "off"]
+    choices.clear()
+    assert extractor.catalog_manifest(**IDENTITY)["parameters"][0]["values"] == ["on", "off"]
+    assert extractor.registration_kwargs()["parameters"][0].values == ("on", "off")
+
+
+@pytest.mark.parametrize(
+    "converter,reason",
+    [
+        (ex.IntRange(min=2**53), "integer bounds"),
+        (ex.FloatRange(max=2**53 + 1), "Double parameter bounds"),
+        (ex.Choice(map(str, range(65))), "at most 64 choices"),
+    ],
+)
+def test_catalog_rejects_constraints_that_direct_registration_leaves_untyped(
+    converter: Callable[[str], object],
+    reason: str,
+) -> None:
+    """Catalog authors must learn when the registry cannot represent a declared constraint."""
+    extractor = make_extractor(parameter={"type": converter})
+    assert extractor.registration_kwargs()["parameters"][0].type is None
+    with pytest.raises(ValueError, match=f"stride.*{reason}"):
+        extractor.catalog_manifest(**IDENTITY)
 
 
 def test_string_enum_default_round_trips_through_catalog_yaml():

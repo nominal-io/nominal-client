@@ -11,6 +11,7 @@ from nominal import ts
 from nominal.core.container_image import (
     RESERVED_EXTRACTOR_ERROR_CODES,
     ExitCodeMapping,
+    ExtractorParameterKind,
     FileExtractionInput,
     FileExtractionParameter,
     FileOutputFormat,
@@ -19,7 +20,6 @@ from nominal.core.containerized_extractor import _extractor_argument_string
 from nominal.experimental.extractor._arguments import _Input, _Parameter
 from nominal.experimental.extractor._definition import _Definition
 from nominal.experimental.extractor._errors import _ErrorMapping
-from nominal.experimental.extractor.types import Choice
 
 _MAX_PARAMETER_DEFAULT_LENGTH = 255
 _MAX_PARAMETER_DESCRIPTION_LENGTH = 512
@@ -81,23 +81,41 @@ def _catalog_parameter(declaration: _Parameter) -> dict[str, Any]:
                 f"catalog parameter {spec.name!r} description exceeds {_MAX_PARAMETER_DESCRIPTION_LENGTH} characters"
             )
         parameter["description"] = spec.description
-    declared_type = declaration.declared_type
-    if spec.type is not None and (declared_type is bool or declared_type is int or declared_type is float):
+    if declaration.constraint_error is not None:
+        raise ValueError(f"catalog parameter {spec.name!r}: {declaration.constraint_error}")
+    if spec.type is None:
+        # A custom converter owns its Python default and may transform supplied strings.
+        return parameter
+
+    if spec.type is not ExtractorParameterKind.STRING:
         parameter["type"] = spec.type.value
-    match declaration.default:
-        case str() as default if declared_type is str or type(declared_type) is Choice:
-            encoded = str.__str__(default)
-        case int() | float() as default if "type" in parameter:
-            encoded = _extractor_argument_string(spec.name, default)
-            if declared_type is float and not math.isfinite(float(encoded)):
+    if spec.values:
+        parameter["values"] = [str.__str__(choice) for choice in spec.values]
+    for key, bound in (("minimum", spec.minimum), ("maximum", spec.maximum)):
+        if bound is not None:
+            parameter[key] = int(bound) if spec.type is ExtractorParameterKind.INTEGER else float(bound)
+
+    default = _catalog_default(spec, declaration.default)
+    if default is not None:
+        parameter["default"] = default
+    return parameter
+
+
+def _catalog_default(spec: FileExtractionParameter, value: object) -> str | None:
+    """Encode a built-in default as a wire string without invoking the converter."""
+    match value:
+        case str():
+            encoded = str.__str__(value)
+        case int() | float():
+            encoded = _extractor_argument_string(spec.name, value)
+            if spec.type is ExtractorParameterKind.DOUBLE and not math.isfinite(float(encoded)):
                 raise ValueError(f"Default for {spec.name!r} must be a finite double")
         case _:
-            return parameter
+            return None
 
     if len(encoded) > _MAX_PARAMETER_DEFAULT_LENGTH:
         raise ValueError(f"catalog parameter {spec.name!r} default exceeds {_MAX_PARAMETER_DEFAULT_LENGTH} characters")
-    parameter["default"] = encoded
-    return parameter
+    return encoded
 
 
 def _catalog_manifest(
