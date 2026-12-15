@@ -38,9 +38,6 @@ class BatchTests(unittest.TestCase):
 
     def records(self):
         self.stream.close()
-        # The Avro writer creates its header lazily, on the first accepted batch.
-        if self.path.stat().st_size == 0:
-            return {}
         with self.path.open("rb") as file:
             return {record["channel"]: record for record in reader(file)}
 

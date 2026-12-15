@@ -94,3 +94,22 @@ pub fn floats(values: &Bound<'_, PyAny>) -> PyResult<Option<Vec<f64>>> {
         _ => Ok(None),
     }
 }
+
+/// Signed nanoseconds and integer values for the Avro long type.
+pub fn longs(values: &Bound<'_, PyAny>) -> PyResult<Vec<i64>> {
+    if let Some(buffer) = array_buffer(values)? {
+        if let Some(signed) = copy_as::<i64>(&buffer, values.py())? {
+            return Ok(signed);
+        }
+        if let Some(unsigned) = copy_as::<u64>(&buffer, values.py())? {
+            return unsigned
+                .into_iter()
+                .map(|v| {
+                    i64::try_from(v)
+                        .map_err(|_| PyOverflowError::new_err("out of range for Avro long"))
+                })
+                .collect();
+        }
+    }
+    values.extract()
+}

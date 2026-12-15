@@ -95,6 +95,54 @@ with NominalDatasetStream().to_file(Path("offline.avro")) as offline:
 ::::
 
 
+## Write batches directly
+
+Use `AvroWriter` for data you already have in columns. Each call writes one channel with
+equal-length timestamp and value columns. Large batches can span several records.
+The writer buffers records across calls. Call `flush()` to make them readable before closing the file.
+
+::::{tab-set}
+:sync-group: lang
+
+:::{tab-item} Rust
+:sync: rust
+
+```rust
+use nominal_streaming::avro::{AvroValues, AvroWriter};
+use std::fs::File;
+
+let file = File::create_new("bench.avro")?;
+let mut writer = AvroWriter::new(file, None)?;
+let times = [1_767_268_800_000_000_000, 1_767_268_800_001_000_000];
+let tags = [("location".into(), "inlet".into())].into();
+writer.write_batch("temperature", &times, AvroValues::Doubles(&[23.5, 23.6]), &tags)?;
+writer.flush()?;
+```
+:::
+
+:::{tab-item} Python
+:sync: python
+
+```python
+import numpy as np
+from nominal_streaming import AvroWriter
+
+times = 1_767_268_800_000_000_000 + np.arange(2, dtype=np.int64) * 1_000_000
+with AvroWriter("bench.avro") as writer:
+    writer.write_batch("temperature", times, np.array([23.5, 23.6]), tags={"location": "inlet"})
+    writer.write_batch("counter", times, [10, 11], kind="int64")
+```
+
+The writer accepts lists without NumPy. The default value type is double.
+Select `kind="int64"` to preserve integer precision.
+:::
+::::
+
+Both examples create a new file and fail if the path already exists.
+To read the file with software that lacks Zstandard support, choose
+`AvroWriter::with_codec(file, None, AvroCodec::Snappy)` in Rust or
+`AvroWriter("bench.avro", codec="snappy")` in Python.
+
 ## Upload a file to Nominal
 
 Nominal ingests these files directly. Upload one with nomctl, installed when you [configure your API keys](../api-keys-setup.md) or with a Nominal client:
@@ -146,7 +194,7 @@ dataset.add_avro_stream("fallback_20260101_120000.avro").poll_until_ingestion_co
 
 ## What's in a file
 
-A stream file is an [Avro](https://avro.apache.org/docs/) object container file, compressed with Snappy. Each `record` in the file holds one batch of points for one channel and set of tags:
+A stream file is an [Avro](https://avro.apache.org/docs/) object container file, compressed with Zstandard by default. Each `record` in the file holds one batch of points for one channel and set of tags:
 
 | Field | Type | Holds |
 | --- | --- | --- |
@@ -166,7 +214,7 @@ Avro has no unsigned 64-bit integers, so `u64` values are stored by casting the 
 :::{tab-item} Rust
 :sync: rust
 
-This example uses [apache-avro](https://docs.rs/apache-avro), added with `cargo add apache-avro --features snappy`.
+This example uses [apache-avro](https://docs.rs/apache-avro), added with `cargo add apache-avro --features snappy,zstandard`.
 
 To simplify handling of records, this example also uses [serde](https://docs.rs/serde), added with `cargo add serde --features derive`:
 
@@ -209,7 +257,7 @@ for record in Reader::new(file)? {
 :::{tab-item} Python
 :sync: python
 
-This example uses [fastavro](https://fastavro.readthedocs.io), installed with `pip install "fastavro[snappy]"`:
+This example uses [fastavro](https://fastavro.readthedocs.io), installed with `pip install "fastavro[snappy,zstandard]"`:
 
 ```python
 from fastavro import reader
