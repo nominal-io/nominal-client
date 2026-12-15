@@ -203,7 +203,7 @@ fn series_strings(tss: Vec<Timestamp>, vals: Vec<String>) -> PyResult<PointsType
 /// Only reachable for objects carrying numpy's attributes; a list or tuple has neither, and the
 /// caller skips this for them. Both cases below otherwise succeed and write plausible, wrong data,
 /// which is worse than refusing.
-fn reject_lossy_arrays(values: &Bound<'_, PyAny>) -> PyResult<()> {
+pub(crate) fn reject_lossy_arrays(values: &Bound<'_, PyAny>) -> PyResult<()> {
     if let Ok(dtype) = values.getattr(intern!(values.py(), "dtype")) {
         if let Ok(kind) = dtype.getattr(intern!(values.py(), "kind")) {
             let kind: String = kind.extract().unwrap_or_default();

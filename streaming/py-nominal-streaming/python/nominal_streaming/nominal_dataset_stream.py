@@ -170,7 +170,7 @@ class NominalDatasetStream:
     def to_file(self, path: pathlib.Path) -> Self:
         """Target streaming towards a local `.avro` file
 
-        The written file will contain snappy-compressed avro data. This can be read as follows:
+        The stream writes Zstandard-compressed Avro. Install `fastavro[zstandard]` to read the file.
 
             ```python
             from fastavro import reader
@@ -189,16 +189,16 @@ class NominalDatasetStream:
     def with_file_fallback(self, path: pathlib.Path) -> Self:
         """Setup file fallback for streaming to core
 
-        The written file will contain snappy-compressed avro data for any batches of data that were unable to make
-        it to the backend successfully. The file is created when a batch first fails, so a stream that delivers
+        The stream saves failed batches as Zstandard-compressed Avro.
+        The file is created when a batch first fails, so a stream that delivers
         everything leaves no file behind. The stream's start time (UTC) is appended to the file name, so each run
         writes to its own file: `fallback.avro` becomes `fallback_20260101_120000.avro`.
-        The file can be read as follows:
+        Install `fastavro[zstandard]` to read the file.
 
             ```python
             from fastavro import reader
 
-            with open("test.avro", "rb") as f:
+            with open("fallback_20260101_120000.avro", "rb") as f:
                 for record in reader(f):
                     channel_name = record["channel"]
                     tags = record["tags"]

@@ -15,7 +15,7 @@ logging = ["tracing-subscriber"]
 instrument = []
 
 [dependencies]
-apache-avro = { workspace = true, features = ["snappy"] }
+apache-avro = { workspace = true, features = ["snappy", "zstandard"] }
 async-channel = { workspace = true }
 chrono = { workspace = true }
 conjure-error = { workspace = true }
@@ -37,7 +37,7 @@ tracing-subscriber = { workspace = true, features = [
   "env-filter",
 ], optional = true }
 url = { workspace = true }
-zstd = { workspace = true }
+zstd = { workspace = true, features = ["zstdmt"] }
 
 [dev-dependencies]
 rstest = { workspace = true }

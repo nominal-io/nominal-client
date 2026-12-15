@@ -6,6 +6,7 @@
 //!   - PyNominalLogStream      Log stream lifecycle and record conversion
 //!   - LogStreamStats          Delivery and preservation counters
 
+mod avro;
 mod lazy_dataset_stream_builder;
 mod log_runtime;
 mod nominal_dataset_stream;
@@ -24,6 +25,7 @@ fn nominal_streaming(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "_TimestampTypeError",
         m.py().get_type::<point::_TimestampTypeError>(),
     )?;
+    m.add_class::<avro::PyAvroWriter>()?;
     m.add_class::<nominal_stream_opts::PyNominalStreamOpts>()?;
     m.add_class::<nominal_dataset_stream::PyNominalDatasetStream>()?;
     m.add_class::<nominal_log_stream_opts::PyNominalLogStreamOpts>()?;
