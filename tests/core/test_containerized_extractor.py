@@ -130,12 +130,40 @@ def test_update_distinguishes_omitted_metadata_from_explicit_values(
         assert (list(request.labels.labels), dict(request.properties.properties)) == expected
 
 
-def test_extractor_refresh_updates_fields_in_place() -> None:
-    """refresh() re-fetches via GetContainerizedExtractor and updates the same instance."""
+def test_extractor_lookup_preserves_constraints_that_cannot_be_registered() -> None:
+    """Stored image metadata stays readable even when a new write would violate registry limits."""
     clients = _clients()
-    extractor = ContainerizedExtractor._from_proto(clients, _ext("ri.ext"))
+    response = containerized_extractor_pb2.GetContainerizedExtractorResponse(extractor=_ext("ri.ext"))
+    parameters = response.extractor.active_container_image.parameters
+    bounds = parameters.add(environment_variable="STRIDE").type.integer
+    bounds.minimum, bounds.maximum = 5, 1
+    parameters.add(environment_variable="LIMIT").type.integer.maximum = 2**53
+    parameters.add(environment_variable="MODE").type.enum.values.extend(["fast", "fast"])
+    clients.containerized_extractor.GetContainerizedExtractor.return_value = response
+
+    extractor = core.NominalClient(_clients=clients).get_containerized_extractor("ri.ext")
+
+    assert extractor.active_image is not None
+    stride, limit, mode = extractor.active_image.parameters
+    assert (stride.minimum, stride.maximum) == (5, 1)
+    assert limit.maximum == 2**53
+    assert mode.values == ("fast", "fast")
+    with pytest.raises(ValueError, match="minimum"):
+        stride._to_proto()
+    with pytest.raises(ValueError, match="integer bounds"):
+        limit._to_proto()
+    with pytest.raises(ValueError, match="unique"):
+        mode._to_proto()
+
+
+def test_extractor_refresh_updates_fields_in_place() -> None:
+    """Refresh uses the extractor’s own workspace and updates the same instance."""
+    clients = _clients()
+    original = _ext("ri.ext")
+    original.workspace_rid = "ri.workspace.other"
+    extractor = ContainerizedExtractor._from_proto(clients, original)
     refreshed = containerized_extractor_pb2.ContainerizedExtractor(
-        rid="ri.ext", workspace_rid="ri.workspace.default", name="renamed", is_archived=True
+        rid="ri.ext", workspace_rid=original.workspace_rid, name="renamed", is_archived=True
     )
     clients.containerized_extractor.GetContainerizedExtractor.return_value = (
         containerized_extractor_pb2.GetContainerizedExtractorResponse(extractor=refreshed)
@@ -146,7 +174,11 @@ def test_extractor_refresh_updates_fields_in_place() -> None:
     assert returned is extractor
     assert extractor.name == "renamed"
     assert extractor.is_archived is True
-    assert clients.containerized_extractor.GetContainerizedExtractor.call_args.args[0].rid == "ri.ext"
+    clients.containerized_extractor.GetContainerizedExtractor.assert_called_once_with(
+        containerized_extractor_pb2.GetContainerizedExtractorRequest(
+            rid=original.rid, workspace_rid=original.workspace_rid
+        )
+    )
 
 
 def test_set_active_image_raises_when_image_not_ready() -> None:
@@ -182,6 +214,26 @@ def test_register_image_rejects_non_ingestible_output_formats_before_uploading(
         )
 
     clients.upload.CreateMultipartUpload.assert_not_called()
+    clients.registry.CreateImage.assert_not_called()
+
+
+def test_register_image_checks_direct_parameter_before_upload() -> None:
+    """The plain dataclass constructor cannot bypass validation at registration."""
+    clients = _clients()
+    extractor = ContainerizedExtractor._from_proto(clients, _ext("ri.ext"))
+    parameter = core.FileExtractionParameter("Stride", "STRIDE", type=core.ExtractorParameterKind.INTEGER, minimum=1.5)
+
+    with patch.object(containerized_extractor, "upload_multipart_file") as upload:
+        with pytest.raises(ValueError, match="integer"):
+            extractor.register_image(
+                "extractor.tar",
+                tag="v1",
+                inputs=[],
+                parameters=[parameter],
+                default_timestamp_column="ts",
+                default_timestamp_type="iso_8601",
+            )
+    upload.assert_not_called()
     clients.registry.CreateImage.assert_not_called()
 
 

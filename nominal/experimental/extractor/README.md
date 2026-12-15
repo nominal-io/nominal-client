@@ -172,8 +172,8 @@ All declared arguments resolve before user code runs. Binding failures raise `Ex
 and participate in the same error mappings as extraction failures.
 
 When registered `_NOMINAL_*` metadata is present, it is authoritative. Local runs without it
-resolve directly from the supplied environment. Parameter types and defaults are enforced by
-this runtime; the registration API currently stores neither as structured fields.
+resolve directly from the supplied environment. The extractor applies Python converters and defaults
+when binding arguments. Direct registration also publishes the wire types of known converters.
 
 ### Declaration reference
 
@@ -762,7 +762,7 @@ Notes worth knowing before you hit them:
 | Declaration | `register_image` argument |
 |---|---|
 | `@input` | `inputs`: `FileExtractionInput` objects with name, environment variable, description, suffixes, and requiredness |
-| `@parameter` | `parameters`: `FileExtractionParameter` objects with name, environment variable, description, and requiredness |
+| `@parameter` | `parameters`: `FileExtractionParameter` objects with name, environment variable, description, requiredness, and supported wire type |
 | `@error` | `exit_code_mappings`: `ExitCodeMapping` objects with exit code, canonical code, static message, and retryability |
 | Outer extractor decorator | `output_format`, `default_timestamp_column`, and `default_timestamp_type` |
 
@@ -772,7 +772,11 @@ required for generation; omitting them is allowed for runtime-only declarations.
 extractors also require an explicit output format for generation. The helper raises `ValueError`
 when these registration settings are incomplete.
 
-Direct SDK registration omits parameter types/defaults; catalog export includes them as described below.
+Direct registration preserves the types of `str`, `bool`, `int`, and `float` parameters,
+including types inferred from defaults. `IntRange` and `FloatRange` publish inclusive bounds.
+`Choice` publishes its case-sensitive values. If a bound or choice list exceeds the registry's limits,
+the decorator registers that parameter as untyped and enforces the full constraint in the container.
+Custom converters and subclasses also handle validation in the container. Python defaults apply there.
 Error mappings supply both runtime reporting and registered exit-code fallbacks.
 The helper does not build or upload an image, choose its tag, create an extractor, or
 activate it. Keep those deployment decisions in registration code, as above.
@@ -907,28 +911,42 @@ The keys of `sources` are the input environment variables you registered, and th
 active image's inputs exactly. `timestamp_column` / `timestamp_type` on this call override the image's
 default for this ingest.
 
-## Getting the container's logs
+### Tracing argument checks before upload
 
-The extractor's stdout and stderr land in a log dataset in your workspace, capped at 1 MiB per job. The
-runtime's own log lines go through the `nominal.experimental.extractor` logger; `run()` configures
-logging when it is the entrypoint, so your own `logging` calls show up there too.
-
-To trace the framework, configure logging before calling `run()`:
+Set the log level to `DEBUG` in the script that calls `Dataset.add_containerized` or
+`IngestBuilder.submit`. If the script already configures logging, change the level in that call.
 
 ```python
 import logging
 
-logging.basicConfig(level=logging.INFO)
-logging.getLogger("nominal.experimental.extractor").setLevel(logging.DEBUG)
+logging.basicConfig(level=logging.DEBUG)
+```
+
+The client identifies the active image and reports which arguments it validates, passes
+through, or rejects. For example, `validated STRIDE as integer` means the value passed the
+registered integer checks. If the builder finds no active image, it logs that the service
+handles validation. These messages omit argument values and input paths.
+
+## Getting the container's logs
+
+The extractor's stdout and stderr land in a log dataset in your workspace, capped at 1 MiB per job.
+The container entrypoint uses `INFO` by default. To trace input parsing inside the container,
+set the log level to `DEBUG` before calling `run()`.
+
+```python
+import logging
+
+logging.basicConfig(level=logging.DEBUG)
 convert.run()
 ```
 
-DEBUG events describe context lookup sources, argument binding, supplied-versus-default
-parameter selection, callback invocation, output finalization, registration/catalog export,
-and error mapping and termination-log writes. Binding logs include argument and environment
-variable names, but never parameter values or defaults. Existing output logs include file names;
-exception reporting still includes the exception message and traceback. Your logging handlers
-must also allow DEBUG records if you configure handler-level filters.
+DEBUG events show where the runtime looks up inputs, which files it resolves or omits,
+and whether it uses a default or converts a supplied parameter. They also trace callback
+invocation, output finalization, registration and catalog export, and error handling.
+
+Binding logs include argument and environment variable names. They omit parameter values,
+defaults, and input paths. Output logs can include file names, and exception reports include
+the exception message and traceback.
 
 ## Migrating context-based extractors
 

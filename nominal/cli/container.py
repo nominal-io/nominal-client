@@ -3,7 +3,7 @@ from __future__ import annotations
 import collections
 import json
 import pathlib
-from typing import Any, Mapping, NamedTuple, Protocol, Sequence, TypeVar, cast, get_args
+from typing import Any, Callable, Mapping, NamedTuple, Sequence, TypeVar, cast, get_args
 
 import click
 
@@ -416,7 +416,7 @@ def _parse_config(config: dict[str, Any]) -> _RegisterImageConfig:
             f"unknown config keys {sorted(unknown_keys)}; expected a subset of {sorted(_KNOWN_CONFIG_KEYS)}"
         )
     inputs = _parse_contract_items(config.get("inputs", []), FileExtractionInput, "inputs")
-    parameters = _parse_contract_items(config.get("parameters", []), FileExtractionParameter, "parameters")
+    parameters = _parse_contract_items(config.get("parameters", []), FileExtractionParameter.create, "parameters")
 
     contract_items: list[FileExtractionInput | FileExtractionParameter] = [*inputs, *parameters]
     env_var_counts = collections.Counter(item.environment_variable for item in contract_items)
@@ -456,25 +456,18 @@ def _non_empty_string_or_none(config: Mapping[str, Any], key: str) -> str | None
     return value
 
 
-class _ContractItem(Protocol):
-    @property
-    def name(self) -> str: ...
-    @property
-    def environment_variable(self) -> str: ...
+_ContractItemT = TypeVar("_ContractItemT", FileExtractionInput, FileExtractionParameter)
 
 
-_ContractItemT = TypeVar("_ContractItemT", bound=_ContractItem)
-
-
-def _parse_contract_items(raw: Any, item_type: type[_ContractItemT], field_name: str) -> list[_ContractItemT]:
+def _parse_contract_items(raw: Any, factory: Callable[..., _ContractItemT], field_name: str) -> list[_ContractItemT]:
     """Build FileExtractionInput / FileExtractionParameter entries from config JSON objects."""
     if not isinstance(raw, list) or not all(isinstance(item, dict) for item in raw):
         raise click.BadParameter(f"`{field_name}` in the config JSON must be a list of objects")
     items = []
     for item in raw:
         try:
-            parsed = item_type(**item)
-        except TypeError as ex:
+            parsed = factory(**item)
+        except (TypeError, ValueError) as ex:
             raise click.BadParameter(f"invalid `{field_name}` entry {item!r}: {ex}") from ex
         if not parsed.name or not parsed.environment_variable:
             raise click.BadParameter(

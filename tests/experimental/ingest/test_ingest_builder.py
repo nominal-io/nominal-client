@@ -13,13 +13,14 @@ import grpc
 import pytest
 
 from nominal import ts
-from nominal.core import ExtractorArgument, IngestionJobStatus, NominalClient
+from nominal.core import ContainerizedExtractor, ExtractorArgument, IngestionJobStatus, NominalClient
 from nominal.core.filetype import FileType
-from nominal.exceptions import NominalError, NominalIngestError, NominalIngestUploadFailed
+from nominal.exceptions import NominalError, NominalIngestError, NominalIngestUploadFailed, NominalUnavailableError
 from nominal.experimental.drives import DownloadAvailability, DriveFileRevision, DriveFileState
 from nominal.experimental.ingest._ingest_builder import IngestBuilder, MultipartUploader
-from nominal.protos.ingest.v2 import ingest_service_pb2
+from nominal.protos.ingest.v2 import containerized_extractor_pb2, ingest_service_pb2
 from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2
+from nominal.protos.registry.v2 import registry_pb2
 
 WriteFile = Callable[[str, int], pathlib.Path]
 
@@ -77,6 +78,7 @@ def client(mock_clients: MagicMock) -> NominalClient:
     mock_clients.ingest_jobs.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(
         ingest_job=ingest_jobs_pb2.IngestJob(rid=rid)
     )
+    mock_clients.resolve_default_workspace_rid.return_value = "workspace"
     return NominalClient(_clients=mock_clients)
 
 
@@ -235,6 +237,15 @@ class TestSubmit:
         builder = IngestBuilder(MagicMock(), "ri.catalog.test.dataset")
         with pytest.raises(ValueError, match="video path"):
             builder.add_video(write_file("readings.csv", 1), channel="camera.front", start=0)
+
+    def test_empty_submit_leaves_builder_usable(self, client: NominalClient, drive_revision: DriveFileRevision) -> None:
+        """Submitting an empty builder still lets the caller add an item and submit it once."""
+        builder = IngestBuilder(client, "dataset")
+        with pytest.raises(ValueError, match="no files"):
+            builder.submit()
+
+        builder.add_csv(drive_revision, "time", "epoch_seconds").submit()
+        client._clients.ingest_v2.Ingest.assert_called_once()
 
     def test_a_second_submit_raises_instead_of_reingesting(
         self, one_file_builder: tuple[NominalClient, IngestBuilder]
@@ -598,6 +609,9 @@ def test_containerized_sources_and_arguments(
 ) -> None:
     """Keep named local and remote inputs, and snapshot typed arguments before submission."""
     local = write_file("local.csv", 1)
+    response = containerized_extractor_pb2.GetContainerizedExtractorResponse()
+    response.extractor.active_container_image.SetInParent()
+    client._clients.containerized_extractor.GetContainerizedExtractor.return_value = response
     arguments: dict[str, ExtractorArgument] = {
         "text": " FALSE 001 ",
         "enabled": False,
@@ -669,3 +683,115 @@ def test_drive_sources_across_ingest_formats(drive_revision: DriveFileRevision, 
     assert all(source.file_store.file_revision_rid == drive_revision.rid for source in sources)
     assert request.items[0].file.ingest.HasField("parquet")
     assert request.items[1].file.ingest.HasField("avro")
+
+
+@pytest.mark.parametrize("allow_partial", [False, True])
+def test_invalid_containerized_argument_stops_all_builder_uploads(
+    client: NominalClient, write_file: WriteFile, allow_partial: bool
+) -> None:
+    """An external extractor cannot bypass validation of later items, even with partial uploads enabled."""
+    external = containerized_extractor_pb2.GetContainerizedExtractorResponse()
+    typed = containerized_extractor_pb2.GetContainerizedExtractorResponse()
+    typed.extractor.active_container_image.parameters.add(
+        environment_variable="STRIDE", type=registry_pb2.ParameterType(integer=registry_pb2.IntegerParameterType())
+    )
+    client._clients.containerized_extractor.GetContainerizedExtractor.side_effect = [external, typed]
+    source = write_file("source.csv", 1)
+    builder = IngestBuilder(client, "dataset").add_tabular_data(
+        source, timestamp_column="ts", timestamp_type="epoch_seconds"
+    )
+    builder.add_containerized("external", {"SOURCE": source}, arguments={"STRIDE": 4})
+    builder.add_containerized("extractor", {"SOURCE": source}, arguments={"STRIDE": "four"})
+    with patch.object(
+        MultipartUploader, "create", autospec=True, side_effect=AssertionError("upload started")
+    ) as upload:
+        with pytest.raises(ValueError, match="STRIDE.*integer"):
+            builder.submit(allow_partial=allow_partial)
+        with pytest.raises(NominalIngestError, match="single-use"):
+            builder.submit()
+    upload.assert_not_called()
+    client._clients.ingest_v2.Ingest.assert_not_called()
+
+
+def test_failed_extractor_lookup_consumes_builder_and_cleans_up_manifest(
+    client: NominalClient, write_file: WriteFile, fake_rpc_error: Callable[[grpc.StatusCode], grpc.RpcError]
+) -> None:
+    """A transient lookup failure consumes the batch and removes only the generated file."""
+    get = client._clients.containerized_extractor.GetContainerizedExtractor
+    get.side_effect = fake_rpc_error(grpc.StatusCode.UNAVAILABLE)
+    video = write_file("camera.mp4", 1)
+    source = write_file("source.csv", 1)
+    builder = IngestBuilder(client, "dataset").add_video(video, channel="camera", frame_timestamps=[1, 2])
+    builder.add_containerized("extractor", {"SOURCE": source}, arguments={"STRIDE": 4})
+    (manifest,) = builder._temp_files
+    assert manifest.is_file()
+
+    with patch.object(MultipartUploader, "create", autospec=True) as upload:
+        with pytest.raises(NominalUnavailableError):
+            builder.submit(allow_partial=True)
+        with pytest.raises(NominalIngestError, match="single-use"):
+            builder.submit()
+
+    get.assert_called_once()
+    upload.assert_not_called()
+    client._clients.ingest_v2.Ingest.assert_not_called()
+    assert not manifest.exists()
+    assert video.is_file() and source.is_file()
+
+
+def test_preflight_resolves_only_rids_with_arguments(client: NominalClient, drive_revision: DriveFileRevision) -> None:
+    """Only a RID with arguments needs an active image lookup in the client's default workspace."""
+    get = client._clients.containerized_extractor.GetContainerizedExtractor
+    response = containerized_extractor_pb2.GetContainerizedExtractorResponse()
+    response.extractor.active_container_image.SetInParent()
+    get.return_value = response
+    builder = IngestBuilder(client, "dataset")
+    builder.add_containerized("no-arguments", {"SOURCE": drive_revision})
+    builder.add_containerized("with-arguments", {"SOURCE": drive_revision}, arguments={"STRIDE": 3})
+    get.assert_not_called()
+
+    builder.submit()
+
+    get.assert_called_once_with(
+        containerized_extractor_pb2.GetContainerizedExtractorRequest(rid="with-arguments", workspace_rid="workspace")
+    )
+
+
+def test_external_extractor_forwards_arguments_without_a_registry_image(
+    client: NominalClient, drive_revision: DriveFileRevision, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An external extractor can run with arguments even when the lookup returns no active image."""
+    get = client._clients.containerized_extractor.GetContainerizedExtractor
+    get.return_value = containerized_extractor_pb2.GetContainerizedExtractorResponse(
+        extractor=containerized_extractor_pb2.ContainerizedExtractor(rid="external", workspace_rid="workspace")
+    )
+    builder = IngestBuilder(client, "dataset")
+    for stride in (2, 4):
+        builder.add_containerized("external", {"SOURCE": drive_revision}, arguments={"STRIDE": stride})
+
+    with caplog.at_level(logging.DEBUG, logger="nominal.experimental.ingest"):
+        builder.submit()
+
+    assert caplog.text.count("external has no active image") == 1
+    assert "server-side validation" in caplog.text
+    get.assert_called_once()
+    (request,) = client._clients.ingest_v2.Ingest.call_args.args
+    assert [dict(item.containerized.arguments) for item in request.items] == [{"STRIDE": "2"}, {"STRIDE": "4"}]
+
+
+def test_preflight_uses_extractor_workspace_once(client: NominalClient, drive_revision: DriveFileRevision) -> None:
+    """An extractor found in another workspace keeps that workspace when its active image is fetched."""
+    response = containerized_extractor_pb2.GetContainerizedExtractorResponse()
+    response.extractor.rid = "extractor"
+    response.extractor.workspace_rid = "other-workspace"
+    extractor = ContainerizedExtractor._from_proto(client._clients, response.extractor)
+    response.extractor.active_container_image.SetInParent()
+    get = client._clients.containerized_extractor.GetContainerizedExtractor
+    get.return_value = response
+    builder = IngestBuilder(client, "dataset")
+    for stride in (2, 4):
+        builder.add_containerized(extractor, {"SOURCE": drive_revision}, arguments={"STRIDE": stride})
+    builder.submit()
+    get.assert_called_once_with(
+        containerized_extractor_pb2.GetContainerizedExtractorRequest(rid="extractor", workspace_rid="other-workspace")
+    )

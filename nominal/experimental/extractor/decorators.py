@@ -7,17 +7,15 @@ both to invoke your callback and to describe the image for registration.
 
 from __future__ import annotations
 
-import builtins
 from typing import Callable, Sequence, overload
 
 from nominal import ts
-from nominal.core.container_image import FileExtractionInput, FileExtractionParameter, FileOutputFormat
+from nominal.core.container_image import FileExtractionInput, FileOutputFormat
 from nominal.experimental.extractor._arguments import _Input, _Parameter
 from nominal.experimental.extractor._definition import _MISSING, _Missing, _names
 from nominal.experimental.extractor._errors import _ErrorMapping
 from nominal.experimental.extractor.context import ManifestExtractorContext, SingleFileExtractorContext
 from nominal.experimental.extractor.runner import Extractor
-from nominal.experimental.extractor.types import _parameter_converter
 
 
 def input(
@@ -89,8 +87,9 @@ def parameter(
     Place below the outer extractor decorator, with no default on the callback argument.
     Binding happens before extraction and uses the runner's normal error mappings. Registered
     parameter metadata is authoritative: an unknown parameter fails even if it has a default.
-    Registration stores names, descriptions, environment variables, and requiredness;
-    catalog manifests also export built-in bool/int/float types and defaults.
+    Direct registration includes built-in types and constraints the registry can represent.
+    Other constraints are checked in the extractor.
+    Catalog manifests also export representable defaults.
 
     Args:
         argument: Name of the explicit callback argument to populate.
@@ -118,27 +117,14 @@ def parameter(
     or TypeError to sanitize them, or BadParameter with a message safe to display.
     """
     variable, display = _names(argument, envvar, name)
-    if type is _MISSING:
-        inferred = builtins.type(default)
-        type = inferred if inferred in (str, int, float, bool) else str
     try:
-        converter = _parameter_converter(type, None if default is _MISSING else default)
+        return _Parameter.from_declaration(
+            argument, name=display, variable=variable, description=description, declared_type=type, default=default
+        )
     except TypeError as error:
         raise TypeError(f"invalid declaration for parameter {argument!r}: {error}") from None
     except ValueError as error:
         raise ValueError(f"invalid default for parameter {argument!r}: {error}") from None
-    return _Parameter(
-        argument,
-        FileExtractionParameter(
-            name=display,
-            environment_variable=variable,
-            description=description,
-            required=default is _MISSING,
-        ),
-        converter,
-        default,
-        type,
-    )
 
 
 def error(

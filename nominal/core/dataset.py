@@ -1237,6 +1237,8 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
 
         Args:
             extractor: ContainerizedExtractor instance (or rid of one) to use for extracting and ingesting data.
+                When you supply arguments, the client fetches the current active image before uploading,
+                even if you pass an extractor instance.
             sources: Mapping of environment variables to source files to use with the extractor.
 
                 **Note:** These must match the registered inputs of the active container image exactly.
@@ -1262,7 +1264,7 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
             An `IngestionJob` handle for the asynchronous containerized ingest.
 
         Raises:
-            ValueError: An argument is a non-finite float.
+            ValueError: An argument is a non-finite float or violates the active image's registered parameter type.
         """
         _validate_timestamp_pair(timestamp_column, timestamp_type)
         normalized_arguments = _normalize_containerized_arguments(arguments)
@@ -1276,11 +1278,17 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
 
         if isinstance(extractor, str):
             extractor = _get_containerized_extractor(self._clients, extractor)
-        if extractor.active_image is None:
-            raise ValueError(
-                f"Extractor '{extractor.name}' has no active container image; register and activate one first."
+        elif normalized_arguments:
+            extractor = _get_containerized_extractor(
+                self._clients, extractor.rid, workspace_rid=extractor._workspace_rid
             )
-        for image_input in extractor.active_image.inputs:
+        image = extractor.active_image
+        if image is None:
+            raise ValueError(
+                f"Extractor {extractor.name!r} has no active container image; register and activate one first."
+            )
+        image._validate_arguments(normalized_arguments)
+        for image_input in image.inputs:
             if image_input.required and image_input.environment_variable not in sources:
                 raise ValueError(f"Required input '{image_input.environment_variable}' not present in sources!")
 

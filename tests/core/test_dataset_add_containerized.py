@@ -53,6 +53,9 @@ def _extractor(clients: MagicMock, *, active_image: registry_pb2.ContainerImage 
     )
     if active_image is not None:
         proto.active_container_image.CopyFrom(active_image)
+    clients.containerized_extractor.GetContainerizedExtractor.return_value = (
+        containerized_extractor_pb2.GetContainerizedExtractorResponse(extractor=proto)
+    )
     return ContainerizedExtractor._from_proto(clients, proto)
 
 
@@ -81,14 +84,19 @@ def test_add_containerized_raises_when_no_active_image() -> None:
 
 
 def test_add_containerized_returns_ingestion_job() -> None:
-    """Scalar arguments reach the wire as strings and a successful trigger returns an ingestion job."""
+    """An image activated since lookup accepts the supplied arguments and returns an ingestion job."""
     clients = MagicMock()
     dataset = _dataset(clients)
     # Active image with no required inputs, so empty sources passes validation and reaches the ingest trigger.
     image = registry_pb2.ContainerImage(
         rid="ri.img.1", tag="v1", extractor_rid="ri.ext.1", file_output_format=registry_pb2.FILE_OUTPUT_FORMAT_PARQUET
     )
-    extractor = _extractor(clients, active_image=image)
+    stale = registry_pb2.ContainerImage()
+    stale.parameters.add(environment_variable="text").type.integer.SetInParent()
+    extractor = _extractor(clients, active_image=stale)
+    clients.containerized_extractor.GetContainerizedExtractor.return_value.extractor.active_container_image.CopyFrom(
+        image
+    )
     clients.ingest.ingest.return_value = MagicMock(ingest_job_rid="ri.ingest-job.1")
     clients.ingest_jobs.GetIngestJob.return_value = ingest_jobs_pb2.GetIngestJobResponse(
         ingest_job=ingest_jobs_pb2.IngestJob(
@@ -132,3 +140,23 @@ def test_add_containerized_rejects_nonfinite_arguments_before_upload() -> None:
 
     upload.assert_not_called()
     clients.ingest.ingest.assert_not_called()
+
+
+def test_registered_integer_rejects_malformed_text_before_upload() -> None:
+    """An image activated after handle lookup can reject a previously valid argument before upload."""
+    clients = MagicMock()
+    image = _image_proto("INPUT_FILE")
+    image.parameters.add(
+        environment_variable="STRIDE", type=registry_pb2.ParameterType(integer=registry_pb2.IntegerParameterType())
+    )
+    extractor = _extractor(clients, active_image=_image_proto("INPUT_FILE"))
+    get = clients.containerized_extractor.GetContainerizedExtractor
+    get.return_value.extractor.active_container_image.CopyFrom(image)
+    with patch("nominal.core.dataset.upload_multipart_file", autospec=True) as upload:
+        with pytest.raises(ValueError, match="STRIDE.*integer"):
+            _dataset(clients).add_containerized(extractor, {"INPUT_FILE": "missing.csv"}, arguments={"STRIDE": "four"})
+    upload.assert_not_called()
+    clients.ingest.ingest.assert_not_called()
+    get.assert_called_once_with(
+        containerized_extractor_pb2.GetContainerizedExtractorRequest(rid=extractor.rid, workspace_rid="ri.ws")
+    )

@@ -8,11 +8,16 @@ carries identity and selects exactly one registered image as active.
 
 from __future__ import annotations
 
+import logging
+import math
+import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from datetime import timedelta
+from decimal import Decimal
 from enum import Enum
-from typing import Iterable, Protocol, Self, Sequence, assert_never
+from functools import partial
+from typing import Iterable, Mapping, Protocol, Self, Sequence, assert_never, cast
 
 from nominal import ts
 from nominal.core._clientsbunch import HasScoutParams
@@ -23,6 +28,8 @@ from nominal.core._utils.query_tools import create_search_container_images_query
 from nominal.exceptions import NominalContainerImageError
 from nominal.protos.registry.v2 import registry_pb2, registry_pb2_grpc
 from nominal.ts import IntegralNanosecondsUTC
+
+logger = logging.getLogger(__name__)
 
 
 class FileOutputFormat(Enum):
@@ -170,9 +177,124 @@ class FileExtractionInput:
         )
 
 
+class ExtractorParameterKind(Enum):
+    """Scalar types supported by the container image registry."""
+
+    STRING = "string"
+    BOOLEAN = "boolean"
+    INTEGER = "integer"
+    DOUBLE = "double"
+    ENUM = "enum"
+
+    @classmethod
+    def _validate_constraints(
+        cls,
+        kind: ExtractorParameterKind | None,
+        *,
+        minimum: int | float | None,
+        maximum: int | float | None,
+        values: Sequence[str],
+    ) -> tuple[ExtractorParameterKind | None, tuple[str, ...]]:
+        """Return the normalized kind and the exact choices checked for registration."""
+        if not isinstance(values, Sequence) or isinstance(values, str):
+            raise TypeError("Enum choices must be a sequence of strings")
+        choices = tuple(values)
+        if kind is not None:
+            kind = cls(kind)
+        if kind is cls.ENUM:
+            _validate_parameter_choices(choices)
+            if len(choices) > 64:
+                raise _UnsupportedParameterConstraint("Enum parameters accept at most 64 choices")
+            if any(len(choice) > 255 for choice in choices):
+                raise _UnsupportedParameterConstraint("Enum choices must be at most 255 characters")
+        elif choices:
+            raise ValueError("Only enum extractor parameters accept values")
+
+        for bound in (minimum, maximum):
+            if bound is None:
+                continue
+            if kind is cls.INTEGER:
+                _validate_integer_bound(bound)
+            elif kind is cls.DOUBLE:
+                _validate_double_bound(bound)
+            else:
+                raise ValueError("Only numeric extractor parameters accept bounds")
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError("Parameter minimum must not exceed maximum")
+        return kind, choices
+
+
+def _validate_parameter_choices(values: tuple[str, ...]) -> None:
+    """Check the choice constraints shared by the extractor and registry."""
+    if not values or any(not isinstance(value, str) for value in values):
+        raise ValueError("choices must contain strings and must not be empty")
+    if len(set(values)) != len(values):
+        raise ValueError("choices must be unique")
+
+
+class _UnsupportedParameterConstraint(ValueError):
+    """A valid Python converter constraint that the registry cannot represent."""
+
+
+def _validate_integer_bound(bound: int | float) -> None:
+    """Check the registry safe-integer range."""
+    if not isinstance(bound, int) or isinstance(bound, bool):
+        raise ValueError("Integer parameter bounds must be integers")
+    if abs(bound) > 2**53 - 1:
+        raise _UnsupportedParameterConstraint("Registry integer bounds must be between -(2**53 - 1) and 2**53 - 1")
+
+
+def _validate_double_bound(bound: int | float) -> None:
+    """Reject a bound that would change when encoded as a double."""
+    if not isinstance(bound, (int, float)) or isinstance(bound, bool):
+        raise ValueError("Double parameter bounds must be numbers")
+    try:
+        value = float(bound)
+    except OverflowError:
+        value = math.inf
+    if not math.isfinite(value) or value != bound:
+        raise _UnsupportedParameterConstraint("Double parameter bounds must be exactly representable as finite doubles")
+
+
+def _parse_boolean_argument(value: str) -> bool | None:
+    value = value.lower()
+    if value in ("true", "1", "yes", "on"):
+        return True
+    if value in ("false", "0", "no", "off"):
+        return False
+    return None
+
+
+def _parse_numeric_argument(kind: ExtractorParameterKind, name: str, value: str) -> Decimal | float:
+    # Python strips NEXT LINE and the three nonbreaking spaces that Java's String.strip() leaves intact.
+    if re.search(r"[\u0085\u00a0\u2007\u202f]", value):
+        raise ValueError(f"Extractor argument {name!r} contains unsupported numeric whitespace")
+    if kind is ExtractorParameterKind.INTEGER:
+        # The registry accepts arbitrary-precision decimal integers. int(text) has a digit limit.
+        text = value.strip()
+        if re.fullmatch(r"[+-]?\d+(?:_\d+)*", text) is None:
+            raise ValueError(f"Extractor argument {name!r} must be an integer")
+        return Decimal(text)
+    try:
+        number = float(value)
+        if math.isfinite(number):
+            return number
+    except ValueError:
+        pass
+    raise ValueError(f"Extractor argument {name!r} must be a finite double")
+
+
 @dataclass(frozen=True)
 class FileExtractionParameter:
-    """A scalar parameter passed to the extractor via an environment variable."""
+    """A scalar parameter passed to the extractor via an environment variable.
+
+    Integer bounds range from ``-(2**53 - 1)`` to ``2**53 - 1``. Double bounds must be
+    exactly representable as finite doubles. Enum parameters accept 1 to 64 distinct
+    strings of up to 255 Unicode code points each.
+
+    Use `FileExtractionParameter.create` to check constraints immediately. Image registration
+    also checks parameters constructed directly before uploading the image.
+    """
 
     name: str
     """Human-readable name of the parameter."""
@@ -183,22 +305,150 @@ class FileExtractionParameter:
     required: bool = False
     """Whether an ingest must provide this parameter to run the extractor."""
 
+    _: KW_ONLY
+    type: ExtractorParameterKind | None = None
+    """Registered wire type. An absent type accepts arbitrary text."""
+    minimum: int | float | None = None
+    """Inclusive lower bound for a numeric parameter."""
+    maximum: int | float | None = None
+    """Inclusive upper bound for a numeric parameter."""
+    values: Sequence[str] = ()
+    """Allowed case-sensitive strings for an enum parameter."""
+
+    @classmethod
+    def create(
+        cls,
+        name: str,
+        environment_variable: str,
+        *,
+        description: str | None = None,
+        required: bool = False,
+        type: ExtractorParameterKind | None = None,
+        minimum: int | float | None = None,
+        maximum: int | float | None = None,
+        values: Sequence[str] = (),
+    ) -> Self:
+        """Validate a parameter for registration and snapshot its enum choices.
+
+        Args:
+            name: Display name of the parameter.
+            environment_variable: Environment variable the container reads.
+            description: Description shown to users.
+            required: Whether an ingest must supply the parameter.
+            type: Registered type. Omit it to accept arbitrary text.
+            minimum: Inclusive lower bound for an integer or double.
+            maximum: Inclusive upper bound for an integer or double.
+            values: Allowed case-sensitive strings for an enum.
+
+        Returns:
+            The parameter to pass to `ContainerizedExtractor.register_image`.
+
+        Raises:
+            ValueError: Constraints conflict with the type or exceed registry limits.
+            TypeError: Enum choices are not a sequence of strings.
+        """
+        kind, choices = ExtractorParameterKind._validate_constraints(
+            type, minimum=minimum, maximum=maximum, values=values
+        )
+        return cls(
+            name,
+            environment_variable,
+            description,
+            required,
+            type=kind,
+            minimum=minimum,
+            maximum=maximum,
+            values=choices,
+        )
+
+    def _type_proto(self) -> registry_pb2.ParameterType | None:
+        kind, choices = ExtractorParameterKind._validate_constraints(
+            self.type, minimum=self.minimum, maximum=self.maximum, values=self.values
+        )
+        match kind:
+            case None:
+                return None
+            case ExtractorParameterKind.STRING:
+                return registry_pb2.ParameterType(string=registry_pb2.StringParameterType())
+            case ExtractorParameterKind.BOOLEAN:
+                return registry_pb2.ParameterType(boolean=registry_pb2.BooleanParameterType())
+            case ExtractorParameterKind.INTEGER:
+                # Integer bounds are checked before serialization.
+                return registry_pb2.ParameterType(
+                    integer=registry_pb2.IntegerParameterType(
+                        minimum=cast(int | None, self.minimum), maximum=cast(int | None, self.maximum)
+                    )
+                )
+            case ExtractorParameterKind.DOUBLE:
+                return registry_pb2.ParameterType(
+                    double=registry_pb2.DoubleParameterType(minimum=self.minimum, maximum=self.maximum)
+                )
+            case ExtractorParameterKind.ENUM:
+                return registry_pb2.ParameterType(enum=registry_pb2.EnumParameterType(values=choices))
+            case _:
+                assert_never(kind)
+
     def _to_proto(self) -> registry_pb2.FileExtractionParameter:
         return registry_pb2.FileExtractionParameter(
             name=self.name,
             description=self.description,
             environment_variable=self.environment_variable,
             required=self.required,
+            type=self._type_proto(),
         )
 
     @classmethod
     def _from_proto(cls, msg: registry_pb2.FileExtractionParameter) -> Self:
-        return cls(
+        variant = msg.type.WhichOneof("kind")
+        kind = ExtractorParameterKind(variant) if variant is not None else None
+        parameter = partial(
+            cls,
             name=msg.name,
             environment_variable=msg.environment_variable,
             description=msg.description if msg.HasField("description") else None,
             required=msg.required,
+            type=kind,
         )
+        match kind:
+            case ExtractorParameterKind.INTEGER | ExtractorParameterKind.DOUBLE:
+                bounds = msg.type.integer if kind is ExtractorParameterKind.INTEGER else msg.type.double
+                return parameter(
+                    minimum=bounds.minimum if bounds.HasField("minimum") else None,
+                    maximum=bounds.maximum if bounds.HasField("maximum") else None,
+                )
+            case ExtractorParameterKind.ENUM:
+                return parameter(values=tuple(msg.type.enum.values))
+            case None | ExtractorParameterKind.STRING | ExtractorParameterKind.BOOLEAN:
+                return parameter()
+            case _:
+                assert_never(kind)
+
+    def _validate_argument(self, value: str) -> None:
+        name = self.environment_variable
+        if not value and not self.required:
+            logger.debug("passing through empty optional argument %s", name)
+            return
+        match self.type:
+            case None:
+                logger.debug("passing through untyped argument %s", name)
+                return
+            case ExtractorParameterKind.STRING:
+                pass
+            case ExtractorParameterKind.INTEGER | ExtractorParameterKind.DOUBLE:
+                number = _parse_numeric_argument(self.type, name, value)
+                if self.minimum is not None and number < self.minimum:
+                    raise ValueError(f"Extractor argument {name!r} must be at least {self.minimum}")
+                if self.maximum is not None and number > self.maximum:
+                    raise ValueError(f"Extractor argument {name!r} must be at most {self.maximum}")
+            case ExtractorParameterKind.BOOLEAN:
+                if _parse_boolean_argument(value) is None:
+                    raise ValueError(f"Extractor argument {name!r} must be a boolean")
+            case ExtractorParameterKind.ENUM:
+                if value not in self.values:
+                    raise ValueError(f"Extractor argument {name!r} must be one of the registered choices")
+            case _:
+                assert_never(self.type)
+        logger.debug("validated %s as %s", name, self.type.value)
 
 
 RESERVED_EXTRACTOR_ERROR_CODES = frozenset(
@@ -363,6 +613,26 @@ class ContainerImage(HasRid, RefreshableMixin[registry_pb2.ContainerImage]):
             self._clients.registry.DeleteImage(
                 registry_pb2.DeleteImageRequest(rid=self.rid, workspace_rid=self._workspace_rid)
             )
+
+    def _validate_arguments(self, arguments: Mapping[str, str]) -> None:
+        if not arguments:
+            return
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "checking arguments for extractor %s against image %s before upload", self.extractor_rid, self.rid
+            )
+            unknown = arguments.keys() - {p.environment_variable for p in self.parameters}
+            if unknown:
+                logger.debug("passing through %d unregistered argument(s)", len(unknown))
+        for parameter in self.parameters:
+            name = parameter.environment_variable
+            if name not in arguments:
+                continue
+            try:
+                parameter._validate_argument(arguments[name])
+            except ValueError:
+                logger.debug("rejected %s before upload (registered type %s)", name, parameter.type)
+                raise
 
     def poll_until_ready(self, interval: timedelta = timedelta(seconds=1)) -> Self:
         """Block until this image has finished processing server-side, refreshing in place.

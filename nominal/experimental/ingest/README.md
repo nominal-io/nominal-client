@@ -74,7 +74,6 @@ builder.add_containerized(
 )
 
 # upload every file in parallel, then trigger ONE ingest job.
-# Builders are single-use: one submit() per builder, successful or not.
 job = builder.submit()
 
 # track the whole batch as a unit
@@ -82,10 +81,13 @@ for file in job.as_files_ingested():
     print(f"ingested {file.name}")
 ```
 
-By default `submit()` is atomic: any file failing permanently cancels the batch and raises an
-exception group naming each failed file, and nothing is ingested. Pass
-`submit(allow_partial=True)` to instead drop failed items (logged as errors) and ingest
-everything that uploaded cleanly.
+Each nonempty builder is single-use. If an extractor lookup or argument check fails,
+`submit()` stops before uploading any files. Fix the problem and create a new builder
+to try again, even if you passed `allow_partial=True`.
+
+By default, a permanent upload failure cancels the batch and raises an exception group
+naming the failed files. With `allow_partial=True`, the builder logs and drops items with
+failed uploads and submits the remaining items.
 
 ## New Upload Machinery
 

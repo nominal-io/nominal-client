@@ -320,22 +320,30 @@ def test_duplicate_environment_variables_are_rejected():
 
 def test_debug_logging_traces_execution_without_parameter_values(tmp_path, caplog):
     """DEBUG logs expose binding decisions without exposing defaults or supplied values."""
+    source = tmp_path / "private-input.csv"
+    source.touch()
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
 
     @ex.single_file_extractor
+    @ex.input("source", default=None)
     @ex.parameter("secret", default="private-default")
-    def extract(ctx, secret):
+    def extract(ctx, source, secret):
         write_output(ctx, "done")
 
     with caplog.at_level(logging.DEBUG, logger="nominal.experimental.extractor"):
-        extract.run(env={"OUTPUT_DIR": str(tmp_path)}, exit=False)
-        extract.run(env={"OUTPUT_DIR": str(tmp_path), "SECRET": "private-supplied"}, exit=False)
+        extract.run(env={"OUTPUT_DIR": str(output_dir)}, exit=False)
+        extract.run(
+            env={"OUTPUT_DIR": str(output_dir), "SOURCE": str(source), "SECRET": "private-supplied"}, exit=False
+        )
     for event in (
+        "optional input source is omitted",
+        "optional input source is resolved",
         "binding argument secret",
         "using default",
-        "converting supplied parameter",
+        "converting supplied parameter secret as string",
         "invoking callback",
         "finalizing outputs",
     ):
         assert event in caplog.text
-    assert "private-default" not in caplog.text
-    assert "private-supplied" not in caplog.text
+    assert "private-" not in caplog.text

@@ -24,11 +24,15 @@ from typing import Mapping, Self, Sequence, Union, overload
 
 from google.protobuf import timestamp_pb2
 
-from nominal.core import ContainerizedExtractor, Dataset, NominalClient
+from nominal.core import ContainerImage, ContainerizedExtractor, Dataset, NominalClient
 from nominal.core._types import PathLike
 from nominal.core._utils.api_tools import rid_from_instance_or_string
 from nominal.core._utils.grpc_tools import translate_grpc_errors
-from nominal.core.containerized_extractor import ExtractorArgument, _normalize_containerized_arguments
+from nominal.core.containerized_extractor import (
+    ExtractorArgument,
+    _get_containerized_extractor,
+    _normalize_containerized_arguments,
+)
 from nominal.core.filetype import FileType, FileTypes
 from nominal.core.ingestion_job import IngestionJob, _get_submitted_ingestion_job
 from nominal.core.run import Run
@@ -230,6 +234,7 @@ class _ContainerizedItem:
     """A containerized-extractor run over named input files."""
 
     extractor_rid: str
+    workspace_rid: str | None
     sources: Mapping[str, _Source]
     arguments: Mapping[str, str]
     timestamp_metadata: common_pb2.TimestampMetadata | None
@@ -866,6 +871,11 @@ class IngestBuilder:
 
         Args:
             extractor: The containerized extractor to run, as a `ContainerizedExtractor` or its RID.
+
+                **Note:** When you supply arguments, `submit` looks up the extractor before uploading.
+                A RID must identify an extractor in the client's default workspace. For another workspace,
+                pass a `ContainerizedExtractor` from that workspace. If the lookup returns no active image,
+                as with external registries, the service handles argument validation.
             sources: Mapping of each registered extractor input name to a local file or Drive revision.
                 The names must match the extractor's registered inputs exactly.
             arguments: Input arguments; strings are unchanged, booleans use lowercase, numbers use
@@ -895,6 +905,7 @@ class IngestBuilder:
         self._pending.append(
             _ContainerizedItem(
                 extractor_rid=rid_from_instance_or_string(extractor),
+                workspace_rid=extractor._workspace_rid if isinstance(extractor, ContainerizedExtractor) else None,
                 sources={
                     name: _prepare_source(source, FileType.from_path(_source_path(source)))
                     for name, source in sources.items()
@@ -906,6 +917,25 @@ class IngestBuilder:
         )
         return self
 
+    def _validate_extractor_arguments(self) -> None:
+        images: dict[tuple[str, str], ContainerImage | None] = {}
+        for item in self._pending:
+            if not isinstance(item, _ContainerizedItem) or not item.arguments:
+                continue
+            workspace = item.workspace_rid or self._client._clients.resolve_default_workspace_rid()
+            key = (workspace, item.extractor_rid)
+            if key not in images:
+                extractor = _get_containerized_extractor(
+                    self._client._clients, item.extractor_rid, workspace_rid=workspace
+                )
+                images[key] = extractor.active_image
+                if extractor.active_image is None:
+                    logger.debug(
+                        "extractor %s has no active image, deferring to server-side validation", item.extractor_rid
+                    )
+            if (image := images[key]) is not None:
+                image._validate_arguments(item.arguments)
+
     def submit(self, *, allow_partial: bool = False, runs_to_expand: Sequence[Run | str] | None = None) -> IngestionJob:
         """Upload local files and submit them alongside Drive revisions in one ingest job.
 
@@ -916,9 +946,13 @@ class IngestBuilder:
         and dropped. The job includes the remaining items, including Drive-only items.
         Server-side ingestion can fail after submission; track the returned job's status.
 
-        Single-use: one `submit()` consumes the builder, whether it succeeds or fails. A
-        failed trigger request can have been committed server-side (a timeout, say), so there
-        is no retry that cannot double-ingest — build a new builder instead.
+        Once you add an item, the first `submit()` consumes the builder. If extractor lookup
+        or argument validation fails, no uploads start and the builder removes any video
+        timestamp manifests it generated. Create a new builder to try again. If you call
+        `submit()` on an empty builder, you can still add items and submit them.
+
+        If the request to start the job times out, check whether the service accepted it
+        before submitting the same data again.
 
         Args:
             allow_partial: If true, items whose files failed to upload are dropped from the
@@ -935,12 +969,15 @@ class IngestBuilder:
 
         Raises:
             NominalIngestError: this builder was already submitted.
-            NominalError: the submission or subsequent metadata lookup failed. If the submission succeeded,
-                the exception note includes the job RID for `NominalClient.get_ingestion_job`.
+            NominalError: Extractor lookup, job submission, or the subsequent job lookup failed.
+                If submission succeeded, the exception note includes the job RID for
+                `NominalClient.get_ingestion_job`.
             NominalIngestUploadFailed: a local upload failed when `allow_partial` is false,
                 or upload failures left no eligible items when it is true. Members carry
                 per-file detail.
-            ValueError: if no files have been added.
+            ValueError: No files have been added, or an extractor argument violates its registered type.
+                The builder checks arguments against available active images before any batch uploads,
+                including with ``allow_partial=True``.
         """
         if self._submitted:
             raise NominalIngestError(
@@ -953,6 +990,7 @@ class IngestBuilder:
 
         all_files = [file for pending in self._pending for file in pending.files]
         try:
+            self._validate_extractor_arguments()
             outcomes = _upload_all(all_files, self._client, allow_partial=allow_partial)
         finally:
             # Builder-generated files (video timestamp manifests) are dead once the upload phase

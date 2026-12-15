@@ -1,12 +1,15 @@
 """Registration metadata comes only from static declarations."""
 
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+from nominal.core import ExtractorParameterKind
 from nominal.core.container_image import FileExtractionInput, FileExtractionParameter, FileOutputFormat
 from nominal.experimental import extractor as ex
+from nominal.protos.registry.v2 import registry_pb2
 
 
 def test_registration_is_pure_and_ordered():
@@ -121,3 +124,71 @@ def test_explicit_single_file_format_and_error_mapping(tmp_path):
             termination_log_path=tmp_path / "termination",
         )
     assert error.value.code == 65
+
+
+@pytest.mark.parametrize(
+    "converter,expected",
+    [
+        (bool, registry_pb2.ParameterType(boolean=registry_pb2.BooleanParameterType())),
+        (int, registry_pb2.ParameterType(integer=registry_pb2.IntegerParameterType())),
+        (float, registry_pb2.ParameterType(double=registry_pb2.DoubleParameterType())),
+        (str, registry_pb2.ParameterType(string=registry_pb2.StringParameterType())),
+        (
+            ex.IntRange(min=0, max=3),
+            registry_pb2.ParameterType(integer=registry_pb2.IntegerParameterType(minimum=0, maximum=3)),
+        ),
+        (ex.FloatRange(min=2**54), registry_pb2.ParameterType(double=registry_pb2.DoubleParameterType(minimum=2**54))),
+        (ex.FloatRange(max=1.5), registry_pb2.ParameterType(double=registry_pb2.DoubleParameterType(maximum=1.5))),
+        (ex.Choice(["a", "b"]), registry_pb2.ParameterType(enum=registry_pb2.EnumParameterType(values=["a", "b"]))),
+    ],
+)
+def test_registration_preserves_parameter_contract(
+    converter: Callable[[str], object], expected: registry_pb2.ParameterType
+) -> None:
+    """Persist decorator types and constraints and reconstruct the same contract on image lookup."""
+
+    @ex.manifest_extractor(default_timestamp_column="time", default_timestamp_type="epoch_seconds")
+    @ex.parameter("value", type=converter)
+    def extract(ctx, value):
+        pass
+
+    [parameter] = extract.registration_kwargs()["parameters"]
+    msg = parameter._to_proto()
+    assert msg.type == expected
+    restored = FileExtractionParameter._from_proto(msg)
+    assert restored == parameter
+    assert restored.type is ExtractorParameterKind(expected.WhichOneof("kind"))
+
+
+def test_custom_range_subclass_keeps_its_own_conversion_contract() -> None:
+    """A subclass can change conversion, so it owns validation at runtime."""
+
+    class CustomRange(ex.IntRange):
+        def __call__(self, raw: str) -> int:
+            return len(raw)
+
+    declaration = ex.parameter("value", type=CustomRange())
+    assert declaration.spec.type is None
+    assert declaration.converter("four") == 4
+
+
+@pytest.mark.parametrize(
+    "converter",
+    [ex.IntRange(min=10**18), ex.FloatRange(min=2**53 + 1), ex.Choice(map(str, range(65))), ex.Choice(["x" * 256])],
+)
+def test_unrepresentable_constraints_stay_in_the_extractor(converter: Callable[[str], object]) -> None:
+    """Valid Python converters can still run when the registry cannot express their constraints."""
+    declaration = ex.parameter("value", type=converter)
+    assert not declaration.spec._to_proto().HasField("type")
+    with pytest.raises(ex.BadParameter):
+        declaration.converter("-1")
+
+
+def test_registration_preserves_inclusive_registry_limits() -> None:
+    """Registry limits include both integer endpoints and count Unicode code points."""
+    limit = 2**53 - 1
+    bounds = ex.parameter("n", type=ex.IntRange(min=-limit, max=limit)).spec._to_proto().type.integer
+    assert (bounds.minimum, bounds.maximum) == (-limit, limit)
+    choices = ["🛰" * 255, *map(str, range(63))]
+    registered = ex.parameter("mode", type=ex.Choice(choices)).spec._to_proto()
+    assert list(registered.type.enum.values) == choices

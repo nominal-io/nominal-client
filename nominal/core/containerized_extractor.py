@@ -68,12 +68,7 @@ class ContainerizedExtractor(HasRid, RefreshableGrpcMixin[containerized_extracto
         def upload(self) -> uploads_pb2_grpc.UploadServiceStub: ...
 
     def _get_latest_api(self) -> containerized_extractor_pb2.ContainerizedExtractor:
-        with translate_grpc_errors():
-            return self._clients.containerized_extractor.GetContainerizedExtractor(
-                containerized_extractor_pb2.GetContainerizedExtractorRequest(
-                    rid=self.rid, workspace_rid=self._workspace_rid
-                )
-            ).extractor
+        return _get_containerized_extractor_proto(self._clients, self.rid, workspace_rid=self._workspace_rid)
 
     def update(
         self,
@@ -216,7 +211,8 @@ class ContainerizedExtractor(HasRid, RefreshableGrpcMixin[containerized_extracto
             `ContainerImage.poll_until_ready` directly).
 
         Raises:
-            ValueError: If `output_format` is not currently ingestible via containerized extraction.
+            ValueError: The output format is unsupported or a parameter violates the registry's constraints.
+            TypeError: A parameter's enum choices are not a sequence of strings.
             NominalAlreadyExistsError: If an image with this tag is already registered for this
                 extractor.
             NominalInvalidArgumentError: If a `resources` field is outside its documented bounds.
@@ -339,14 +335,22 @@ def _create_containerized_extractor(
     return ContainerizedExtractor._from_proto(clients, response.extractor)
 
 
-def _get_containerized_extractor(clients: ContainerizedExtractor._Clients, rid: str) -> ContainerizedExtractor:
+def _get_containerized_extractor(
+    clients: ContainerizedExtractor._Clients, rid: str, *, workspace_rid: str | None = None
+) -> ContainerizedExtractor:
+    if workspace_rid is None:
+        workspace_rid = clients.resolve_default_workspace_rid()
+    proto = _get_containerized_extractor_proto(clients, rid, workspace_rid=workspace_rid)
+    return ContainerizedExtractor._from_proto(clients, proto)
+
+
+def _get_containerized_extractor_proto(
+    clients: ContainerizedExtractor._Clients, rid: str, *, workspace_rid: str
+) -> containerized_extractor_pb2.ContainerizedExtractor:
+    """Fetch the extractor and its current image in the selected workspace."""
+    request = containerized_extractor_pb2.GetContainerizedExtractorRequest(rid=rid, workspace_rid=workspace_rid)
     with translate_grpc_errors():
-        response = clients.containerized_extractor.GetContainerizedExtractor(
-            containerized_extractor_pb2.GetContainerizedExtractorRequest(
-                rid=rid, workspace_rid=clients.resolve_default_workspace_rid()
-            )
-        )
-    return ContainerizedExtractor._from_proto(clients, response.extractor)
+        return clients.containerized_extractor.GetContainerizedExtractor(request).extractor
 
 
 def _iter_search_containerized_extractors(

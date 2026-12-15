@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import timedelta
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -10,6 +12,8 @@ from nominal.core._utils.query_tools import create_search_container_images_query
 from nominal.core.container_image import (
     ContainerImage,
     ContainerImageStatus,
+    ExtractorParameterKind,
+    FileExtractionParameter,
     FileOutputFormat,
     _get_container_image,
     _search_container_images,
@@ -189,3 +193,103 @@ def test_enum_from_proto_falls_back_to_unspecified_on_unknown_value() -> None:
     """A value a newer server might return (unknown to this SDK) decodes to UNSPECIFIED, not a crash."""
     assert FileOutputFormat._from_proto(999) is FileOutputFormat.UNSPECIFIED
     assert ContainerImageStatus._from_proto(999) is ContainerImageStatus.UNSPECIFIED
+
+
+@pytest.mark.parametrize(
+    "spec,valid,invalid",
+    [
+        (FileExtractionParameter("Count", "ARG", type=ExtractorParameterKind.INTEGER, minimum=0), "+0", "-1"),
+        pytest.param(
+            FileExtractionParameter("Count", "ARG", type=ExtractorParameterKind.INTEGER),
+            "9" * 5000,
+            "1.0",
+            id="large-integer",
+        ),
+        (FileExtractionParameter("Count", "ARG", type=ExtractorParameterKind.INTEGER), "\t+1_000\n", "4\u00a0"),
+        (FileExtractionParameter("Count", "ARG", type=ExtractorParameterKind.INTEGER), "\u20034", "\u20074"),
+        (FileExtractionParameter("Gain", "ARG", type=ExtractorParameterKind.DOUBLE), " 4.5 ", "4.5\u202f"),
+        (FileExtractionParameter("Gain", "ARG", type=ExtractorParameterKind.DOUBLE), "\u20034", "\u00854"),
+        (FileExtractionParameter("Gain", "ARG", type=ExtractorParameterKind.DOUBLE, maximum=0.5), "5e-1", "0.51"),
+        (FileExtractionParameter("Gain", "ARG", type=ExtractorParameterKind.DOUBLE), "-0.5", "nan"),
+        (FileExtractionParameter("Flag", "ARG", type=ExtractorParameterKind.BOOLEAN), "YeS", "enabled"),
+        (
+            FileExtractionParameter("Mode", "ARG", type=ExtractorParameterKind.ENUM, values=("fast", "slow")),
+            "fast",
+            "FAST",
+        ),
+    ],
+)
+def test_registered_argument_checks_wire_values(spec: FileExtractionParameter, valid: str, invalid: str) -> None:
+    """Validate scalar spellings, inclusive numeric bounds and case-sensitive choices."""
+    spec._validate_argument(valid)
+    spec._validate_argument("")
+    with pytest.raises(ValueError, match="ARG"):
+        spec._validate_argument(invalid)
+
+
+@pytest.mark.parametrize(
+    "kind,fields,error",
+    [
+        (ExtractorParameterKind.DOUBLE, {"minimum": 2**53 + 1}, "exactly representable"),
+        (ExtractorParameterKind.DOUBLE, {"maximum": -(2**53 + 1)}, "exactly representable"),
+        (ExtractorParameterKind.DOUBLE, {"minimum": 2, "maximum": 1}, "minimum"),
+        (ExtractorParameterKind.INTEGER, {"minimum": 2, "maximum": 1}, "minimum"),
+        (ExtractorParameterKind.INTEGER, {"minimum": -(2**53)}, "integer bounds"),
+        (ExtractorParameterKind.INTEGER, {"maximum": 2**53}, "integer bounds"),
+        (ExtractorParameterKind.ENUM, {"values": [str(n) for n in range(65)]}, "64"),
+        (ExtractorParameterKind.ENUM, {"values": ["🛰" * 256]}, "255"),
+    ],
+)
+def test_invalid_parameter_declaration_fails_immediately(
+    kind: ExtractorParameterKind, fields: dict[str, Any], error: str
+) -> None:
+    """Explicit constraints must fit the registry before the caller can start an upload."""
+    with pytest.raises(ValueError, match=error):
+        FileExtractionParameter.create("Gain", "GAIN", type=kind, **fields)
+
+
+class _ChangingChoices(list[str]):
+    """Simulate a source list that changes after its first read."""
+
+    def __iter__(self) -> Iterator[str]:
+        yield from super().__iter__()
+        self.clear()
+
+
+def test_create_parameter_snapshots_choices() -> None:
+    """The factory keeps the exact choices it validated, even if the source changes."""
+    choices = _ChangingChoices(["fast", "precise"])
+    parameter = FileExtractionParameter.create("Mode", "MODE", type=ExtractorParameterKind.ENUM, values=choices)
+    assert parameter.values == ("fast", "precise")
+    assert list(parameter._to_proto().type.enum.values) == ["fast", "precise"]
+
+
+def test_direct_registration_serializes_the_validated_choices() -> None:
+    """Registering a plain dataclass sends exactly the values checked before upload."""
+    choices = _ChangingChoices(["fast", "precise"])
+    parameter = FileExtractionParameter("Mode", "MODE", type=ExtractorParameterKind.ENUM, values=choices)
+    assert list(parameter._to_proto().type.enum.values) == ["fast", "precise"]
+
+
+def test_argument_debug_logs_explain_preflight_without_values(caplog: pytest.LogCaptureFixture) -> None:
+    """Show which checks ran without disclosing supplied text, enum choices, or unknown keys."""
+    msg = _img("ri.img.1")
+    msg.parameters.add(environment_variable="STRIDE").type.integer.SetInParent()
+    msg.parameters.add(environment_variable="LIMIT").type.double.SetInParent()
+    msg.parameters.add(environment_variable="TOKEN")
+    msg.parameters.add(environment_variable="MODE").type.enum.values.append("private-choice")
+    image = ContainerImage._from_proto(_clients(), "ri.ws", msg)
+
+    with caplog.at_level("DEBUG", logger="nominal.core.container_image"):
+        image._validate_arguments({"STRIDE": "93752", "LIMIT": "", "TOKEN": "private-token", "private-key": "extra"})
+        with pytest.raises(ValueError, match="MODE"):
+            image._validate_arguments({"MODE": "private-invalid"})
+
+    assert "ri.img.1" in caplog.text
+    assert "validated STRIDE as integer" in caplog.text
+    assert "empty optional argument LIMIT" in caplog.text
+    assert "untyped argument TOKEN" in caplog.text
+    assert "1 unregistered argument" in caplog.text
+    assert "rejected MODE" in caplog.text
+    assert "93752" not in caplog.text
+    assert "private-" not in caplog.text
