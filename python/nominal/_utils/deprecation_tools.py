@@ -53,15 +53,16 @@ def warn_on_deprecated_argument(
 
     def decorator(func: Callable[Param, T]) -> Callable[Param, T]:
         _increment_inner_warn_wrapper_offsets(func)
-        sig = inspect.signature(func)
-        param_names = list(sig.parameters.keys())
+        positional = [
+            p.name
+            for p in inspect.signature(func).parameters.values()
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        position = positional.index(argument_name) if argument_name in positional else None
 
         @wraps(func)
         def wrapper(*args: Param.args, **kwargs: Param.kwargs) -> T:
-            if argument_name in kwargs:
-                warnings.warn(warning_message, UserWarning, stacklevel=_stacklevel_for_wrapper(wrapper))
-            elif len(args) > len(param_names) - 1:
-                # TODO(drake): validate that this actually resolves to the deprecated kwarg
+            if argument_name in kwargs or (position is not None and len(args) > position):
                 warnings.warn(warning_message, UserWarning, stacklevel=_stacklevel_for_wrapper(wrapper))
 
             return func(*args, **kwargs)

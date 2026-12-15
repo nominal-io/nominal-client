@@ -12,7 +12,15 @@ from typing import BinaryIO
 
 import polars as pl
 from nominal.core.channel import Channel, ChannelDataType
-from nominal.ts import Epoch, Iso8601, Relative, _AnyExportableTimestampType, _SecondsNanos, _to_typed_timestamp_type
+from nominal.ts import (
+    _NANOSECONDS_PER_UNIT,
+    Epoch,
+    Iso8601,
+    Relative,
+    _AnyExportableTimestampType,
+    _SecondsNanos,
+    _to_typed_timestamp_type,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,17 +42,7 @@ def format_time_col(df: pl.DataFrame, time_col: str, timestamp_type: _AnyExporta
     elif isinstance(timestamp, (Epoch, Relative)):
         if isinstance(timestamp, Relative):
             nanos = nanos - _SecondsNanos.from_flexible(timestamp.start).to_nanoseconds()
-        ns_per_unit = {
-            "picoseconds": 0.001,
-            "nanoseconds": 1,
-            "microseconds": 1_000,
-            "milliseconds": 1_000_000,
-            "seconds": 1e9,
-            "minutes": 60e9,
-            "hours": 3600e9,
-            "days": 86400e9,
-        }
-        value = nanos.cast(pl.Float64) / ns_per_unit[timestamp.unit]
+        value = nanos.cast(pl.Float64) / _NANOSECONDS_PER_UNIT[timestamp.unit]
     else:
         raise ValueError(f"Unsupported export timestamp type: {timestamp_type!r}")
     return df.with_columns(value.alias(time_col))
@@ -140,7 +138,7 @@ def read_raw_frames(
         # A wide frame has one cell per channel and timestamp, so Polars rejects repeated samples.
         raise ValueError(
             "A channel has several samples at the same timestamp, which a joined frame cannot hold. "
-            "Use join_batches=False."
+            "Read that channel separately or use PolarsExportHandler.export(..., join_batches=False)."
         ) from error
     return [_wide_frame(wide, time_col, dict.fromkeys(names, points.schema["value"]))]
 
