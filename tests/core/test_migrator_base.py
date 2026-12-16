@@ -13,6 +13,7 @@ import pytest
 from nominal.experimental.migration.migration_state import MigrationState
 from nominal.experimental.migration.migrator.base import Migrator, ResourceCopyOptions
 from nominal.experimental.migration.migrator.context import MigrationContext
+from nominal.experimental.migration.migrator.dataset_migrator import DatasetCopyOptions, DatasetMigrator
 from nominal.experimental.migration.resource_type import ResourceType
 
 
@@ -103,6 +104,47 @@ class _TrackingFakeMigrator(_FakeMigrator):
     def _get_existing_destination_resource(self, destination_client: MagicMock, mapped_rid: str) -> _FakeResource:
         self.destination_fetch_count += 1
         return super()._get_existing_destination_resource(destination_client, mapped_rid)
+
+
+def test_copy_logs_resolved_destination_workspace(caplog: pytest.LogCaptureFixture) -> None:
+    """Log the selected client's workspace without fetching an already configured RID."""
+    client = MagicMock()
+    client._clients.workspace_rid = "pinned-rid"
+    ctx = _make_context()
+    ctx.destination_client_resolver = lambda source: client
+
+    with caplog.at_level(logging.DEBUG):
+        _FakeMigrator(ctx).copy_from(_FakeResource(rid="src-1", name="MyAsset"))
+
+    client.get_workspace.assert_not_called()
+    assert any(getattr(record, "destination_client_workspace", None) == "pinned-rid" for record in caplog.records)
+
+
+def test_unpinned_copy_still_requires_workspace_rid() -> None:
+    """Singleflight rejects an unpinned destination without a workspace lookup for logging."""
+    client = MagicMock()
+    client._clients.workspace_rid = None
+    ctx = MigrationContext(destination_client=client, migration_state=MigrationState())
+
+    with pytest.raises(ValueError, match="workspace RID is required for singleflight"):
+        _FakeMigrator(ctx).copy_from(_FakeResource(rid="src-1", name="MyAsset"))
+
+    client.get_workspace.assert_not_called()
+
+
+def test_dataset_copy_does_not_fetch_destination_workspace() -> None:
+    """Creating a dataset on a pinned destination makes no workspace request for log metadata."""
+    client = MagicMock()
+    client._clients.workspace_rid = "pinned-rid"
+    client.create_dataset.return_value = MagicMock(rid="new-ds")
+    source = MagicMock(rid="src-ds", description=None, properties={}, labels=[], bounds=None)
+    ctx = MigrationContext(destination_client=client, migration_state=MigrationState())
+
+    result = DatasetMigrator(ctx).copy_from(source, DatasetCopyOptions())
+
+    assert result.rid == "new-ds"
+    client.create_dataset.assert_called_once()
+    client.get_workspace.assert_not_called()
 
 
 def test_copy_from_logs_new_created_for_new_resource(caplog: pytest.LogCaptureFixture) -> None:

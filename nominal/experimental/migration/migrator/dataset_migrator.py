@@ -54,7 +54,7 @@ class DatasetMigrator(Migrator[Dataset, DatasetCopyOptions]):
         if existing_dataset is not None:
             return existing_dataset
 
-        log_extras = {"destination_client_workspace": self.ctx.destination_workspace_rid_for(source)}
+        log_extras = self._log_extras(source)
         dataset_name = options.new_dataset_name if options.new_dataset_name is not None else source.name
         dataset_description = (
             options.new_dataset_description if options.new_dataset_description is not None else source.description
