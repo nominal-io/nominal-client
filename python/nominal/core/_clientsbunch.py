@@ -12,6 +12,7 @@ from nominal_api import (
     scout_catalog,
     scout_checklistexecution_api,
     scout_checks_api,
+    scout_compute_api,
     scout_dataexport_api,
     scout_datasource,
     scout_video,
@@ -150,6 +151,7 @@ class ClientsBunch:
     checklist_execution: scout_checklistexecution_api.ChecklistExecutionService
     checklist: scout_checks_api.ChecklistService
     compute: compute_pb2_grpc.ComputeServiceStub
+    compute_conjure: scout_compute_api.ComputeService
     export_jobs: export_jobs_pb2_grpc.ExportJobServiceStub
     dataexport: scout_dataexport_api.DataExportService
     datasource: scout_datasource.DataSourceService
@@ -368,6 +370,7 @@ class ClientsBunch:
             checklist_execution=client_factory(scout_checklistexecution_api.ChecklistExecutionService),
             checklist=client_factory(scout_checks_api.ChecklistService),
             compute=grpc_factory(compute_pb2_grpc.ComputeServiceStub),
+            compute_conjure=client_factory(scout_compute_api.ComputeService),
             export_jobs=grpc_factory(export_jobs_pb2_grpc.ExportJobServiceStub),
             dataexport=client_factory(scout_dataexport_api.DataExportService),
             datasource=client_factory(scout_datasource.DataSourceService),

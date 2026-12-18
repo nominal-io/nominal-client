@@ -20,6 +20,7 @@ from nominal.core.channel import (
     Channel,
     ChannelDataType,
     CreateChannelRequest,
+    LastValue,
     filter_channels_with_data,
 )
 from nominal.core.checklist import Checklist
@@ -134,6 +135,7 @@ __all__ = [
     "IntegrationDetails",
     "KeepForever",
     "KeepUntilExpiry",
+    "LastValue",
     "LinkDict",
     "LogPoint",
     "LogStream",
