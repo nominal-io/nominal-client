@@ -17,7 +17,7 @@ Each element is matched by key, then classified:
     enum: members added (existing enum) ................ behavioral
   ADDED element ............................... additive
 
-With `--repo`, scans <root>/nominal and <root>/tests for references by leaf name so a
+With `--repo`, scans <root>/python/nominal and <root>/python/tests for references by leaf name so a
 breaking change with 0 call sites reads as a safe bump, and an unreferenced additive
 reads as an unwired capability.
 """
@@ -140,9 +140,9 @@ def diff(old: list[Element], new: list[Element]) -> Diff:
 
 # ---- repo reference scan ----------------------------------------------------
 def scan_refs(names: set[str], repo: Path) -> dict[str, list[str]] | None:
-    roots = [r for r in (repo / "nominal", repo / "tests") if r.exists()]
+    roots = [r for r in (repo / "python/nominal", repo / "python/tests") if r.exists()]
     if not roots:
-        print(f"warning: no nominal/ or tests/ under {repo}; skipping client ref scan", file=sys.stderr)
+        print(f"warning: no python/nominal/ or python/tests/ under {repo}; skipping client ref scan", file=sys.stderr)
         return None
     pats = {n: re.compile(rf"\b{re.escape(n)}\b") for n in names}
     hits: dict[str, list[str]] = {n: [] for n in names}
@@ -221,7 +221,7 @@ def render_markdown(d: Diff, hits: dict[str, list[str]] | None, label: str, repo
         lines.append(f"\n_Rows containing `{internal_substr}` (internal services) are sorted last._")
     if hits is not None:
         lines.append(
-            "\n_Client refs are textual matches of the element's leaf name in `nominal/` + `tests/`. "
+            "\n_Client refs are textual matches of the element's leaf name in `python/nominal/` + `python/tests/`. "
             "Verify import context for common names (e.g. `File`, `Error`, `State`) — they over-match._"
         )
     return "".join(s + "\n" for s in lines)

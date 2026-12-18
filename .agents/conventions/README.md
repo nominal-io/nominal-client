@@ -70,5 +70,5 @@ necessary but does not prove a model read or applied the rule.
 
 These conventions live in `.agents/conventions/` and serve human contributors, local agents,
 and CI review. `AGENTS.md` routes to them, and `CLAUDE.md` imports that entry point.
-Keep `docs/` for the published SDK documentation. Contributor links included in that site
+Keep `python/docs/` for the published SDK documentation. Contributor links included in that site
 use repository URLs to reach these guides.

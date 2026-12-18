@@ -121,8 +121,8 @@ def render_page(reports: list[dict], internal_substr: str = "Internal") -> str:
   <header>
     <p class="eyebrow">API surface migration report</p>
     <h1>Nominal bindings bump<br>{vlabel}</h1>
-    <p class="lede">Structural diff of the generated bindings, with a scan of <code>nominal/</code> +
-      <code>tests/</code> for references — a breaking change with zero call sites is a safe bump;
+    <p class="lede">Structural diff of the generated bindings, with a scan of <code>python/nominal/</code> +
+      <code>python/tests/</code> for references — a breaking change with zero call sites is a safe bump;
       an unreferenced additive is an unwired capability.</p>
     <div class="legend">
       <span><b style="color:#b42318">⚠ Breaking</b> removed / type change / new required</span>
@@ -134,7 +134,7 @@ def render_page(reports: list[dict], internal_substr: str = "Internal") -> str:
   {''.join(_report_section(r, internal_substr) for r in reports)}
   <p class="foot">Rows whose key contains <code>{html.escape(internal_substr)}</code> (internal services)
     are sorted last. Client refs are textual matches of the element's leaf name in
-    <code>nominal/</code> + <code>tests/</code> — verify import context for common names
+    <code>python/nominal/</code> + <code>python/tests/</code> — verify import context for common names
     (e.g. <code>File</code>, <code>Error</code>, <code>State</code>); they over-match.</p>
 </div>
 </body>

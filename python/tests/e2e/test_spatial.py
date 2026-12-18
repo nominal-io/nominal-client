@@ -2,8 +2,8 @@
 
 Run against a local backend:
 
-    uv run pytest tests/e2e/test_spatial.py --profile <profile> -v
-    uv run pytest tests/e2e/test_spatial.py --auth-token <token> -v   # defaults to api.nominal.test
+    uv run pytest python/tests/e2e/test_spatial.py --profile <profile> -v
+    uv run pytest python/tests/e2e/test_spatial.py --auth-token <token> -v   # defaults to api.nominal.test
 
 On macOS a local backend also needs the mkcert root passed explicitly, since the gRPC
 transport cannot read the Keychain:
