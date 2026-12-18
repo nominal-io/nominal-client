@@ -14,6 +14,7 @@ from nominal_api import (
     scout_checks_api,
     scout_dataexport_api,
     scout_datasource,
+    scout_spatial,
     scout_video,
     storage_writer_api,
 )
@@ -190,6 +191,7 @@ class ClientsBunch:
     secrets: secrets_pb2_grpc.SecretServiceStub
     skills: skills_pb2_grpc.SkillsServiceStub
     spatial: spatial_pb2_grpc.SpatialServiceStub
+    spatial_conjure: scout_spatial.SpatialService
     sql: sql_pb2_grpc.SqlServiceStub
     units: units_pb2_grpc.UnitsServiceStub
     users: users_pb2_grpc.UserServiceStub
@@ -407,6 +409,7 @@ class ClientsBunch:
             secrets=grpc_factory(secrets_pb2_grpc.SecretServiceStub),
             skills=grpc_factory(skills_pb2_grpc.SkillsServiceStub),
             spatial=grpc_factory(spatial_pb2_grpc.SpatialServiceStub),
+            spatial_conjure=client_factory(scout_spatial.SpatialService),
             sql=grpc_factory(sql_pb2_grpc.SqlServiceStub),
             units=grpc_factory(units_pb2_grpc.UnitsServiceStub),
             users=grpc_factory(users_pb2_grpc.UserServiceStub),
