@@ -257,7 +257,9 @@ impl AvroFileConsumer {
 
     fn open_deferred(&self) -> std::io::Result<AvroWriter<File>> {
         let overwrite = !holds_data(&self.path)?;
-        open_writer(&self.path, overwrite, self.dataset_rid.as_ref())
+        let writer = open_writer(&self.path, overwrite, self.dataset_rid.as_ref())?;
+        warn!("writing batches to fallback file {}", self.path.display());
+        Ok(writer)
     }
 }
 
