@@ -58,14 +58,14 @@ For data on the run's asset, get the dataset with {py:meth}`~nominal.core.Asset.
 
 The handler is experimental. Before you rely on an export, check that:
 
-- Your deployment has export storage configured. Each window runs as asynchronous export jobs in the client's selected workspace.
+- Your client has a selected workspace. Configure export storage for batches that need asynchronous jobs.
 - Your channels are `DOUBLE`, `INT`, `STRING` or `LOG`. The handler skips other types with a warning.
-- Your code handles a failure part-way through. Iteration raises if a job doesn't complete or its result can't be downloaded. Batches yielded before the failure are still valid.
+- Your code handles a failure part-way through. Iteration raises if a query, job or download fails. Batches yielded before the failure are still valid.
 
 ### How an export runs
 
 The handler splits the time range into windows and yields them in order.
-Each window runs one or more export jobs. A job covers up to 256 channels of one dataset by default, and reads them in one of two ways:
+Each window contains one or more batches. A batch covers up to 256 channels of one dataset by default and reads them in one of two ways:
 
 | Path | Used for | Result |
 | --- | --- | --- |
@@ -74,7 +74,9 @@ Each window runs one or more export jobs. A job covers up to 256 channels of one
 
 A channel can span several ingest files and still have one set of tags. When tags vary, the handler checks each window and can still use SQL if only one series matches there. When several match, compute can combine samples at the same timestamp into one value or return extra columns named `<channel>_<tag values>`. A joined export raises `ValueError` if an extra column has the same name as a requested channel, even if that channel has no samples. Pass `tags={"unit": "a"}` to read a specific series.
 
-SQL jobs return Parquet files. Compute jobs return Arrow files. Nothing is requested until you read the first DataFrame. The client polls each job for up to one hour. If a job is still pending, iteration raises `TimeoutError` with the job ID. The limit applies separately to each job and excludes the file download.
+For a batch stored entirely as integers or entirely as doubles, the client reads up to an estimated six million samples directly as Arrow. It reuses an existing sample count when possible. Otherwise it counts up to six million and one matching rows. Only the count is capped. If the SQL service rejects a result for exceeding its size limit, the client discards the partial result and retries the full batch as a Parquet job. Other query errors propagate.
+
+Larger SQL batches, strings, log messages, mixed numeric storage and queries too long to encode channel IDs use Parquet jobs. Compute jobs return Arrow files. Nothing is requested until you read the first DataFrame. The client polls each job for up to one hour. If a job is still pending, iteration raises `TimeoutError` with the job ID. The limit applies separately to each job and excludes the file download.
 
 Closing the iterator stops the client from waiting. An in-flight request can finish in the background, and jobs already submitted can continue on the server after a timeout or early close.
 

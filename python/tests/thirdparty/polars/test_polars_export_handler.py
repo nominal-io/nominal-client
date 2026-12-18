@@ -14,19 +14,30 @@ import grpc
 import polars as pl
 import pytest
 import requests
+from google.rpc import error_details_pb2, status_pb2
 
+from nominal.core import NominalClient
 from nominal.core.bounds import Bounds
 from nominal.core.channel import ChannelDataType
-from nominal.exceptions import NominalError, NominalPermissionDeniedError
+from nominal.exceptions import NominalError, NominalInvalidArgumentError, NominalPermissionDeniedError
+from nominal.experimental.http_transcoding import with_http_shim
 from nominal.protos.compute.v1 import (
     execution_results_pb2,
 )
 from nominal.protos.exportjobs.v1 import export_jobs_pb2 as jobs
-from nominal.thirdparty.polars._export_jobs import _POLL_FAILURES_TOLERATED, download_export
+from nominal.protos.sql.v1 import sql_pb2
+from nominal.thirdparty.polars._export_jobs import (
+    _POLL_FAILURES_TOLERATED,
+    DIRECT_SQL_POINTS,
+    MAX_SQL_QUERY_LENGTH,
+    direct_points,
+    download_export,
+)
 from nominal.thirdparty.polars._frames import read_compute_frames, read_raw_frames
 from nominal.thirdparty.polars._point_counts import PointEstimate, _estimate_response
 from nominal.thirdparty.polars.polars_export_handler import (
     PolarsExportHandler,
+    _export_job,
     _ExportJob,
 )
 from nominal.ts import Relative
@@ -64,7 +75,7 @@ def test_single_sample_estimate(kind):
     assert _estimate_response(result, TEN_SECONDS_NS, 100) == PointEstimate(0.1, 1)
 
 
-def set_storage_types(mock_client, rows, *, multiple_tags=()):
+def set_storage_types(mock_client, rows, *, multiple_tags=(), count=None):
     mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
     types = {}
     for name, kind in rows:
@@ -73,7 +84,11 @@ def set_storage_types(mock_client, rows, *, multiple_tags=()):
         json.dumps({"channel": name, "kinds": kinds, "tag_sets": 2 if name in multiple_tags else 1})
         for name, kinds in types.items()
     ).encode()
-    mock_client._clients.sql.Query.return_value = [MagicMock(payload=payload)]
+    query = mock_client._clients.sql.Query
+    query.return_value = [sql_pb2.SqlServiceQueryResponse(payload=payload)]
+    if count is not None:
+        result = sql_pb2.SqlServiceQueryResponse(payload=json.dumps({"n": count}).encode())
+        query.side_effect = [query.return_value, [result]]
 
 
 @pytest.mark.parametrize(
@@ -395,7 +410,7 @@ def test_raw_parquet_uses_typed_points_and_skips_rate_sampling(
     start = 1_800_000_000_000_000_000
     name = "count's"
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([3])
-    set_storage_types(mock_client, [(name, "INT64")])
+    set_storage_types(mock_client, [(name, "INT64")], count=DIRECT_SQL_POINTS + 1)
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
     service = mock_client._clients.export_jobs
@@ -433,6 +448,179 @@ def test_raw_parquet_uses_typed_points_and_skips_rate_sampling(
     assert "'count''s'" in request.sql.query
     assert "tags['flight'] = 'pilot''s'" in request.sql.query
     mock_client._clients.compute.BatchComputeWithUnits.assert_not_called()
+
+
+def test_direct_sql_reuses_summary_and_restores_native_clocks(
+    mock_client,
+    mock_clients,
+    make_channel,
+    make_series_count_response,
+    make_enriched_dataset,
+    make_numeric_response,
+    make_compute_result,
+):
+    """Use the existing full-range summary without a SQL count, and restore names by ID even out of order."""
+    names = ["first's", "timestamp", "0"]
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1, 1])
+    clients = mock_client._clients
+    clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
+    set_storage_types(mock_client, [(name, "INT64") for name in names])
+    clients.compute.BatchComputeWithUnits.return_value.results = [
+        make_compute_result(success=make_numeric_response([count])) for count in (2, 1, 1)
+    ]
+    data = io.BytesIO()
+    pl.DataFrame(
+        {"ts": [0, 0, 1, 2], "channel": [2, 1, 0, 0], "value": [5, 6, 7, 2**60 + 1]},
+        schema_overrides={"ts": pl.Datetime("ns"), "channel": pl.UInt8},
+    ).write_ipc_stream(data)
+    clients.sql.Query.side_effect = [
+        clients.sql.Query.return_value,
+        [sql_pb2.SqlServiceQueryResponse(payload=data.getvalue())],
+    ]
+    frames = list(
+        PolarsExportHandler(mock_client, num_workers=1).export(
+            [make_channel(name) for name in names],
+            0,
+            600 * 10**9,
+            join_batches=False,
+            timestamp_type=Relative("nanoseconds", 0),
+        )
+    )
+    assert {tuple(df.columns[1:]) for df in frames} == {("first's",), ("timestamp", "0")}
+    values = {name: df[name].to_list() for df in frames for name in df.columns[1:]}
+    assert values == {"first's": [7, 2**60 + 1], "timestamp": [6], "0": [5]}
+    assert "WHEN channel = 'first''s' THEN 0" in clients.sql.Query.call_args.args[0].query
+    clients.export_jobs.CreateExportJob.assert_not_called()
+
+
+def test_joined_direct_sql_counts_each_window_and_preserves_channel_names(
+    mock_client,
+    mock_clients,
+    make_channel,
+    make_series_count_response,
+    make_enriched_dataset,
+    make_numeric_response,
+    make_compute_result,
+):
+    """A large total can still fit per window. Only the count query is capped, even for an empty window."""
+    names = ["1", "rpm"]
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
+    clients = mock_client._clients
+    clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
+    set_storage_types(mock_client, [(name, "INT64") for name in names])
+    clients.compute.BatchComputeWithUnits.return_value.results = [
+        make_compute_result(success=make_numeric_response([DIRECT_SQL_POINTS // 2 + 1])) for _ in names
+    ]
+    points = pl.DataFrame(
+        {"ts": [1, 2, 2], "channel": [1, 1, 0], "value": [10, 20, 2**60 + 1]},
+        schema_overrides={"ts": pl.Datetime("ns", "UTC"), "channel": pl.UInt8},
+    )
+    query = clients.sql.Query
+    query.side_effect = [
+        query.return_value,
+        [sql_pb2.SqlServiceQueryResponse(payload=b'{"n":3}')],
+        [sql_pb2.SqlServiceQueryResponse(payload=points.write_ipc_stream(None).getvalue())],
+        [sql_pb2.SqlServiceQueryResponse(payload=b'{"n":0}')],
+        [sql_pb2.SqlServiceQueryResponse(payload=points.clear().write_ipc_stream(None).getvalue())],
+    ]
+    handler = PolarsExportHandler(mock_client, num_workers=1, points_per_request=DIRECT_SQL_POINTS * 2)
+    (frame,) = handler.export(
+        [make_channel(name) for name in names],
+        0,
+        TWENTY_SECONDS_NS,
+        batch_duration=datetime.timedelta(seconds=10),
+        timestamp_type=Relative("nanoseconds", 0),
+    )
+    assert frame.to_dict(as_series=False) == {"timestamp": [1, 2], "1": [None, 2**60 + 1], "rpm": [10, 20]}
+    _, count, data, empty_count, empty_data = [call.args[0].query for call in query.call_args_list]
+    for estimate, read in [(count, data), (empty_count, empty_data)]:
+        assert f"LIMIT {DIRECT_SQL_POINTS + 1}" in estimate
+        assert "LIMIT" not in read
+        assert estimate.split(" WHERE ")[1].split(" LIMIT ")[0] == read.split(" WHERE ")[1].split(" ORDER BY ")[0]
+    clients.export_jobs.CreateExportJob.assert_not_called()
+
+
+def test_split_query_does_not_apply_a_large_total_to_each_half(make_channel):
+    """A batch split by SQL length needs fresh counts for the smaller channel selections."""
+    channels = [make_channel("a" * (MAX_SQL_QUERY_LENGTH // 3)), make_channel("b" * (MAX_SQL_QUERY_LENGTH * 2 // 3))]
+    job = _ExportJob(channels, Bounds(1, 2), {}, raw_kind="points_int", point_count=DIRECT_SQL_POINTS + 1)
+    halves = list(job.fit_query_limit())
+    assert [part.channels for part in halves] == [channels[:1], channels[1:]]
+    assert all(part.point_count is None for part in halves)
+
+
+def test_long_channel_ids_skip_direct_sql_without_counting(mock_client, make_channel, no_stop):
+    """The plain Parquet query fits, but repeating the names in a CASE expression would exceed the limit."""
+    job = _ExportJob([make_channel("x" * (MAX_SQL_QUERY_LENGTH // 2))], Bounds(1, 2), {}, raw_kind="points_int")
+    assert len(job.sql_query) < MAX_SQL_QUERY_LENGTH
+    assert direct_points(mock_client, job.raw_kind, job.channels, job.sql_filter, None, no_stop) is None
+    mock_client._clients.sql.Query.assert_not_called()
+
+
+def test_direct_size_limit_discards_partial_result_and_retries_parquet(
+    mock_client, make_channel, no_stop, fake_rpc_error, monkeypatch
+):
+    """The full Parquet retry uses the same bounds and tags, without exposing any partial Arrow data."""
+    status = status_pb2.Status(code=3)
+    status.details.add().Pack(
+        error_details_pb2.ErrorInfo(domain="nominal.sql.v1", reason="SQL_ERROR_RESULT_SIZE_EXCEEDED")
+    )
+
+    def stream(request):
+        yield sql_pb2.SqlServiceQueryResponse(payload=b"partial")
+        raise fake_rpc_error(
+            grpc.StatusCode.INVALID_ARGUMENT, "over limit", (("grpc-status-details-bin", status.SerializeToString()),)
+        )
+
+    clients = mock_client._clients
+    clients.resolve_default_workspace_rid.return_value = "workspace"
+    clients.sql.Query.side_effect = stream
+    job = _ExportJob(
+        [make_channel("counter")], Bounds(1, 2), {"flight": "A"}, raw_kind="points_int", point_count=DIRECT_SQL_POINTS
+    )
+
+    @contextmanager
+    def download(_, request, _stop):
+        assert request.sql.query.split(" WHERE ")[1] == clients.sql.Query.call_args.args[0].query.split(" WHERE ")[1]
+        file = io.BytesIO()
+        pl.DataFrame(
+            {"ts": [1], "channel": ["counter"], "value": [2**60 + 1]}, schema_overrides={"ts": pl.Datetime("ns")}
+        ).write_parquet(file)
+        file.seek(0)
+        yield file
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler.download_export", download)
+    (frame,) = _export_job(job, mock_client, "timestamp", True, no_stop)
+    assert frame.to_dict(as_series=False) == {"timestamp": [1], "counter": [2**60 + 1]}
+
+
+def test_direct_sql_http_size_limit_selects_parquet(mock_client, make_channel, no_stop, monkeypatch):
+    """A size rejection from the HTTP gateway selects the same Parquet fallback as gRPC."""
+    client = with_http_shim(NominalClient.from_token("test", "https://example.test/api"))
+    mock_client._clients.sql = client._clients.sql
+    mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
+    response = requests.Response()
+    response.status_code = 400
+    response.headers["Content-Type"] = "application/json"
+    response.raw = io.BytesIO(b'{"errorCode":"INVALID_ARGUMENT","errorName":"NominalSqlV1:SqlErrorResultSizeExceeded"}')
+    monkeypatch.setattr(requests.Session, "send", MagicMock(return_value=response))
+
+    job = _ExportJob([make_channel("counter")], Bounds(1, 2), {}, raw_kind="points_int")
+    assert direct_points(mock_client, job.raw_kind, job.channels, job.sql_filter, 1, no_stop) is None
+
+
+@pytest.mark.parametrize("metadata", [(), (("grpc-status-details-bin", b"invalid"),)])
+def test_direct_sql_invalid_arguments_are_not_replayed(mock_client, make_channel, no_stop, fake_rpc_error, metadata):
+    """Neither a similar error message nor undecodable metadata authorizes another query."""
+    clients = mock_client._clients
+    clients.resolve_default_workspace_rid.return_value = "workspace"
+    clients.sql.Query.side_effect = fake_rpc_error(
+        grpc.StatusCode.INVALID_ARGUMENT, "SQL_ERROR_RESULT_SIZE_EXCEEDED", metadata
+    )
+    job = _ExportJob([make_channel("signal")], Bounds(0, 1), {}, raw_kind="points_double", point_count=1)
+    with pytest.raises(NominalInvalidArgumentError):
+        _export_job(job, mock_client, "timestamp", True, no_stop)
+    clients.export_jobs.CreateExportJob.assert_not_called()
 
 
 @pytest.mark.parametrize("integer", [17, 2**53 + 1])
@@ -735,7 +923,7 @@ def test_unjoined_raw_frames_follow_exact_sample_times(
         .with_columns(pl.col("ts").cast(pl.Datetime("ns")))
     )
     mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1] * len(names))
-    set_storage_types(mock_client, [(n, "INT64") for n in names])
+    set_storage_types(mock_client, [(n, "INT64") for n in names], count=DIRECT_SQL_POINTS + 1)
     mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     mock_client._clients.resolve_default_workspace_rid.return_value = "workspace"
     requests = []
@@ -1410,14 +1598,10 @@ def test_download_retries_only_transient_statuses(mock_client, no_stop, monkeypa
 def test_joined_column_names_are_literal(make_channel, name):
     """SQL and compute frames preserve channel names that Polars treats as selectors."""
     channel = make_channel(name, ChannelDataType.INT)
-    file = io.BytesIO()
-    pl.DataFrame(
-        {"ts": [1], "channel": [name], "value": [42]}, schema_overrides={"ts": pl.Datetime("ns")}
-    ).write_parquet(file)
-    file.seek(0)
+    points = pl.DataFrame({"ts": [1], "channel": [name], "value": [42]}, schema_overrides={"ts": pl.Datetime("ns")})
     arrow = pl.DataFrame({"timestamp": [1], "0": [42]}).write_ipc(None)
     expected = pl.DataFrame({"timestamp": [1], name: [42]})
-    (raw,) = read_raw_frames(file, [channel], "timestamp", joined=True, mixed_numeric=False)
+    (raw,) = read_raw_frames(points, [channel], "timestamp", joined=True)
     (compute,) = read_compute_frames(arrow, {"0": channel}, "timestamp", joined=True)
     assert raw.equals(expected)
     assert compute.equals(expected)
@@ -1429,8 +1613,5 @@ def test_joined_raw_frame_rejects_repeated_samples(make_channel):
         {"ts": [0, 0], "channel": ["signal", "signal"], "value": [1.0, 2.0]},
         schema={"ts": pl.Datetime("ns"), "channel": pl.String, "value": pl.Float64},
     )
-    file = io.BytesIO()
-    points.write_parquet(file)
-    file.seek(0)
     with pytest.raises(ValueError, match="several samples at the same timestamp.*join_batches=False"):
-        read_raw_frames(file, [make_channel("signal")], "timestamp", joined=True, mixed_numeric=False)
+        read_raw_frames(points, [make_channel("signal")], "timestamp", joined=True)
