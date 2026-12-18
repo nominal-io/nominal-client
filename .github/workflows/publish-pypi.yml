@@ -8,7 +8,8 @@ on:
   push:
     tags:
       - "v*.*.*"
-      - "*-v*.*.*"
+      - "nominal-tdms-v*.*.*"
+      - "nominal-ibis-v*.*.*"
 
 permissions:
   contents: read
@@ -30,12 +31,7 @@ jobs:
         env:
           # Store in an environment to guard against script injection
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
-        run: |
-          if [[ "$TAG" == v* ]]; then
-            echo "name=nominal" >> "$GITHUB_OUTPUT"
-          else
-            echo "name=${TAG%-v*}" >> "$GITHUB_OUTPUT"
-          fi
+        run: python3 .github/release/python_package.py
       - name: Build package
         env:
           PACKAGE: ${{ steps.package.outputs.name }}
