@@ -143,7 +143,7 @@ src = ["python"]
 line-length = 120
 # The imported workspaces run Ruff with their own configuration.
 extend-exclude = ["rust", "streaming"]
-include = ["python/nominal/**/*.py", "python/packages/**/*.py", "python/tests/**/*.py", "python/docs/src/examples/**/*.py", "python/docs/src/guides/_snippets/code/**/*.py", "python/docs/conf.py", "python/docs/_ext/*.py", "python/docs/_tests/*.py"]
+include = ["python/nominal/**/*.py", "python/packages/**/*.py", "python/tests/**/*.py", "python/docs/src/examples/**/*.py", "python/docs/src/guides/_snippets/code/**/*.py", "python/docs/conf.py", "python/docs/_ext/*.py", "python/docs/_tests/*.py", ".github/scripts/*.py"]
 
 [tool.ruff.lint.isort]
 # Group every nominal.* import as first party, including those from other distributions.
