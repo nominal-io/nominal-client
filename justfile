@@ -55,6 +55,45 @@ check-format:
 check-imports:
     uv run ruff check
 
+# Lint affected packages. Use --all for every package or --explain to inspect the plan.
+lint *args:
+    uv run --no-project --python '>=3.11' python ci/affected.py "$@"
+
+_lint-python:
+    uv lock --check
+    just check-format check-imports
+
+_lint-binding:
+    just --justfile streaming/justfile python::check-format python::check-imports
+
+_lint-toml:
+    just --justfile streaming/justfile check-toml
+
+_lint-dependencies:
+    just --justfile streaming/justfile rust::check-dependencies
+
+_actionlint:
+    go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+_install-rust-lint:
+    rustup toolchain install "$(just --justfile streaming/rust.just --evaluate fmt-toolchain)" --profile minimal --component rustfmt
+    rustup component add clippy
+
+_lint-rust +crates:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    packages=()
+    for crate in "$@"; do packages+=(-p "$crate"); done
+    fmt=$(just --justfile streaming/rust.just --evaluate fmt-toolchain)
+    cargo "+$fmt" fmt "${packages[@]}" --check
+    duplicates=$(cargo tree --locked --workspace --duplicates)
+    if grep -q '^nominal-api v' <<< "$duplicates"; then
+        echo "Multiple nominal-api versions resolved" >&2
+        echo "$duplicates" >&2
+        exit 1
+    fi
+    cargo clippy --locked "${packages[@]}" --all-targets --all-features -- -D warnings
+
 # run all static analysis checks
 check: check-format check-types check-imports
 

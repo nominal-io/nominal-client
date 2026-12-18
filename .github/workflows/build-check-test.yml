@@ -1,6 +1,3 @@
-# This workflow will install Python dependencies, run tests and lint with a variety of Python versions
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-python
-
 name: Check and test
 
 on:
@@ -10,9 +7,127 @@ on:
     types: [opened, reopened, synchronize]
     branches: ["main"]
 
+concurrency:
+  group: check-and-test-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   fork-check:
     uses: ./.github/workflows/fork-check.yml
+
+  select:
+    name: Select affected checks
+    needs: fork-check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      lint: ${{ steps.plan.outputs.lint }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -m unittest discover -b -s ci
+      - id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          args=(--base "$BASE" --head "$HEAD_SHA")
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then args+=(--direct); fi
+          python3 ci/affected.py --explain "${args[@]}"
+
+  lint-python:
+    name: Python lint
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'lint-python')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.4"
+          enable-cache: false
+          python-version: "3.13"
+      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+      - run: just _lint-python
+      - if: fromJSON(needs.select.outputs.lint).binding
+        run: just _lint-binding
+
+  lint-rust:
+    name: Rust lint
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'lint-rust')
+    runs-on: depot-ubuntu-24.04-4
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          cache-bin: false
+      - run: just _install-rust-lint
+      - name: Check formatting, dependency versions and Clippy
+        env:
+          CRATES: ${{ join(fromJSON(needs.select.outputs.lint).crates, ' ') }}
+        run: |
+          read -ra crates <<< "$CRATES"
+          just _lint-rust "${crates[@]}"
+
+  lint-config:
+    name: Workflows and configuration
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'lint-config')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+      - if: fromJSON(needs.select.outputs.lint).workflows
+        run: just _actionlint
+      - if: fromJSON(needs.select.outputs.lint).toml
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
+        with:
+          tool: taplo@0.10.0
+          fallback: none
+      - if: fromJSON(needs.select.outputs.lint).toml
+        run: just _lint-toml
+      - if: fromJSON(needs.select.outputs.lint).machete
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
+        with:
+          tool: cargo-machete@0.9.1
+          fallback: none
+      - if: fromJSON(needs.select.outputs.lint).machete
+        run: just _lint-dependencies
+
+  lint:
+    name: Lint
+    needs: [fork-check, select, lint-python, lint-rust, lint-config]
+    if: always() && needs.fork-check.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Require all selected checks
+        env:
+          SELECTED: ${{ needs.select.outputs.jobs }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 ci/affected.py --gate
 
   check-and-test:
     needs: fork-check
@@ -37,15 +152,6 @@ jobs:
       - name: Install dependencies
         run: |
           just install
-      - name: Check uv lockfile metadata
-        run: |
-          if ! uv lock --check; then echo "::error::`uv lock --check` has failed, ensure you have the latest `uv` version installed with `uv self update` and run `uv sync`"; exit 1; fi
-      - name: Check format
-        run: |
-          just check-format
-      - name: Check import order
-        run: |
-          just check-imports
       - name: Static type check
         run: |
           just check-types
@@ -82,17 +188,16 @@ jobs:
         run: |
           python3 -m json.tool release-please-config.json
           python3 -m json.tool .release-please-manifest.json
-      # Validates config structure only — targets the PR branch, not main,
-      # so the computed version bump is not meaningful here.
+      # Local mode checks out main before reading the target. Pin the tested commit
+      # so a detached PR checkout never has to fetch a moving branch by name.
       - name: Dry-run release-please
         run: |
-          TARGET="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
-          npx release-please release-pr \
+          npx --yes release-please@17.13.1 release-pr \
             --dry-run \
             --local \
             --local-path . \
             --repo-url nominal-io/nominal-client \
             --config-file release-please-config.json \
             --manifest-file .release-please-manifest.json \
-            --target-branch "$TARGET" \
+            --target-branch "$GITHUB_SHA" \
             --token ${{ github.token }}
