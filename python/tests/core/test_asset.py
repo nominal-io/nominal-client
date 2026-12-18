@@ -3,6 +3,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
+from google.protobuf.timestamp_pb2 import Timestamp
 
 from nominal.core._utils.query_tools import ArchiveStatusFilter
 from nominal.core.asset import Asset
@@ -11,6 +12,7 @@ from nominal.core.retention import KeepForever
 from nominal.exceptions import NominalNotFoundError
 from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.datasets.v1 import datasets_pb2
+from nominal.protos.datasources.v1 import data_sources_pb2
 
 SCOPE_NAME = "test-scope"
 
@@ -175,6 +177,45 @@ def asset_with_scopes(mock_asset, mock_clients):
     mock_clients.assets.GetAssets.return_value = asset_pb2.GetAssetsResponse(responses={mock_asset.rid: api_asset})
     mock_clients.assets.UpdateAsset.return_value = asset_pb2.UpdateAssetResponse(asset=api_asset)
     return mock_asset
+
+
+@pytest.mark.parametrize("end_time, expected", [(None, None), (Timestamp(), 0)])
+def test_latest_data_time(asset_with_scopes, mock_clients, end_time, expected):
+    """Dataset tags are preserved, video scopes are skipped, and epoch zero is a valid timestamp."""
+    latest = mock_clients.data_sources.GetLatestDataScopeEndTime
+    latest.return_value = data_sources_pb2.GetLatestDataScopeEndTimeResponse(end_time=end_time)
+
+    assert asset_with_scopes.get_latest_data_time() == expected
+    assert list(latest.call_args.args[0].data_scopes) == [
+        data_sources_pb2.DataScope(
+            data_source_rid="ri.dataset.1", tag_filter=data_sources_pb2.TagFilter(tags={"vehicle": "a"})
+        )
+    ]
+
+
+def test_latest_data_time_across_batches(mock_asset, mock_clients):
+    """Distinct tag filters count separately, and the maximum timestamp can come from any batch."""
+    scopes = [
+        asset_pb2.DataScope(
+            data_scope_name=str(i), data_source=asset_pb2.DataSource(dataset="ds"), series_tags={"id": str(i % 201)}
+        )
+        for i in range(202)
+    ]
+    _stub_scopes(mock_clients, *scopes)
+    latest = mock_clients.data_sources.GetLatestDataScopeEndTime
+    latest.side_effect = [
+        data_sources_pb2.GetLatestDataScopeEndTimeResponse(end_time=Timestamp(seconds=1, nanos=n)) for n in (2, 42, 1)
+    ]
+
+    assert mock_asset.get_latest_data_time() == 1_000_000_042
+    assert [len(call.args[0].data_scopes) for call in latest.call_args_list] == [100, 100, 1]
+
+
+def test_latest_data_time_without_datasets(mock_asset, mock_clients):
+    """An asset without datasets has no latest timestamp and needs no data query."""
+    _stub_scopes(mock_clients)
+    assert mock_asset.get_latest_data_time() is None
+    mock_clients.data_sources.GetLatestDataScopeEndTime.assert_not_called()
 
 
 def test_remove_data_scopes_resends_survivors_unchanged(asset_with_scopes, mock_clients):

@@ -37,6 +37,7 @@ from nominal.protos.comments.v1 import comments_pb2_grpc
 from nominal.protos.compute.v1 import compute_pb2_grpc
 from nominal.protos.datareview.v2 import data_review_pb2_grpc
 from nominal.protos.datasets.v1 import dataset_files_pb2_grpc, datasets_pb2_grpc
+from nominal.protos.datasources.v1 import data_sources_pb2_grpc
 from nominal.protos.event.v2 import event_pb2_grpc
 from nominal.protos.exportjobs.v1 import export_jobs_pb2_grpc
 from nominal.protos.file_store.v1 import drives_pb2_grpc, files_pb2_grpc
@@ -175,6 +176,7 @@ class ClientsBunch:
     containerized_extractor: containerized_extractor_pb2_grpc.ContainerizedExtractorServiceStub
     datareview: data_review_pb2_grpc.DataReviewServiceStub
     datasets: datasets_pb2_grpc.DatasetServiceStub
+    data_sources: data_sources_pb2_grpc.DataSourceServiceStub
     dataset_retention: dataset_retention_pb2_grpc.DatasetRetentionServiceStub
     event: event_pb2_grpc.EventServiceStub
     drive_files: files_pb2_grpc.FilesServiceStub
@@ -392,6 +394,7 @@ class ClientsBunch:
             containerized_extractor=grpc_factory(containerized_extractor_pb2_grpc.ContainerizedExtractorServiceStub),
             datareview=grpc_factory(data_review_pb2_grpc.DataReviewServiceStub),
             datasets=grpc_factory(datasets_pb2_grpc.DatasetServiceStub),
+            data_sources=grpc_factory(data_sources_pb2_grpc.DataSourceServiceStub),
             dataset_retention=grpc_factory(dataset_retention_pb2_grpc.DatasetRetentionServiceStub),
             event=grpc_factory(event_pb2_grpc.EventServiceStub),
             drive_files=grpc_factory(files_pb2_grpc.FilesServiceStub),

@@ -8,6 +8,7 @@ from typing import Iterable, Mapping, Protocol, Self, Sequence, TypeAlias
 
 from typing_extensions import deprecated
 
+from nominal._utils.iterator_tools import batched
 from nominal.core import _display, data_review, streaming_checklist
 from nominal.core._checklist_types import Priority
 from nominal.core._clientsbunch import HasScoutParams
@@ -39,6 +40,7 @@ from nominal.core.workspace import Workspace
 from nominal.exceptions import LegacyVideoDeprecationWarning, NominalDataScopeNotFoundError, NominalNotFoundError
 from nominal.protos.asset.v2 import asset_pb2, asset_pb2_grpc
 from nominal.protos.comments.v1 import comments_pb2_grpc
+from nominal.protos.datasources.v1 import data_sources_pb2, data_sources_pb2_grpc
 from nominal.protos.run.v1 import run_service_pb2_grpc
 from nominal.protos.spatial.v2 import spatial_pb2_grpc
 from nominal.ts import IntegralNanosecondsDuration, IntegralNanosecondsUTC
@@ -82,6 +84,8 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
         def assets(self) -> asset_pb2_grpc.AssetServiceStub: ...
         @property
         def comments(self) -> comments_pb2_grpc.CommentsServiceStub: ...
+        @property
+        def data_sources(self) -> data_sources_pb2_grpc.DataSourceServiceStub: ...
         @property
         def run(self) -> run_service_pb2_grpc.RunServiceStub: ...
         @property
@@ -284,6 +288,32 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             `list_spatials_in_asset` lists them.
         """
         return tuple(_resolve_scopes(self._clients, self._scopes()).items())
+
+    def get_latest_data_time(self) -> IntegralNanosecondsUTC | None:
+        """Return the latest data timestamp across this asset's dataset scopes.
+
+        Each scope's series tags filter the data. Timestamps use the original dataset time,
+        without scope offsets.
+
+        Returns:
+            Nanoseconds since the Unix epoch, or `None` if no dataset scope has a known end time.
+        """
+        scopes = {(scope.rid, frozenset(scope.series_tags.items())) for scope in self._scopes().datasets.values()}
+        end_times = []
+        for batch in batched(scopes, 100):
+            request = data_sources_pb2.GetLatestDataScopeEndTimeRequest(
+                data_scopes=[
+                    data_sources_pb2.DataScope(
+                        data_source_rid=rid, tag_filter=data_sources_pb2.TagFilter(tags=dict(tags))
+                    )
+                    for rid, tags in batch
+                ]
+            )
+            with translate_grpc_errors():
+                response = self._clients.data_sources.GetLatestDataScopeEndTime(request)
+            if response.HasField("end_time"):
+                end_times.append(response.end_time.ToNanoseconds())
+        return max(end_times, default=None)
 
     def remove_data_scopes(
         self,
