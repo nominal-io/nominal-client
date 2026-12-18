@@ -69,6 +69,9 @@ _lint-python:
 _lint-binding:
     just --justfile streaming/justfile python::check-format python::check-imports
 
+_lint-video:
+    uv run --locked ruff check --config video/pyproject.toml video
+
 _lint-toml:
     just --justfile streaming/justfile check-toml
 
