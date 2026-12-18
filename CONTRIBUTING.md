@@ -62,10 +62,6 @@ For a change confined to one crate, start with its package tests, for example
 the streaming crate. Follow the changed symbol into those consumers to choose tests.
 For a shared dependency or feature change with unclear scope, run the workspace checks above.
 
-From the root, build the Rust SDK and CLI site with
-`just --justfile rust/client/justfile build-docs` and the streaming site with
-`just --justfile streaming/justfile build-docs`.
-
 See the [streaming contributor guide](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md) for the Python wheel and streaming-only checks.
 
 ## Docs
@@ -118,7 +114,13 @@ the same guidance even when the template is not inserted automatically.
 
 [AGENTS.md](https://github.com/nominal-io/nominal-client/blob/main/AGENTS.md) is the shared implementation and review guide. Codex loads it
 as repository instructions; [CLAUDE.md](https://github.com/nominal-io/nominal-client/blob/main/CLAUDE.md) imports the same file for Claude Code.
-The CI reviewer uses these conventions too. Start a fresh session after instruction changes;
+The [Claude review workflow](https://github.com/nominal-io/nominal-client/blob/main/.github/workflows/claude-review.yml)
+reviews eligible PRs against `main` when opened ready or promoted from draft.
+Claude follows the same task routes in `AGENTS.md` using the PR's base commit.
+Later pushes do not trigger another review. Check the reviewed commit before
+relying on the results.
+
+Start a fresh session after instruction changes;
 ask the assistant which repository instructions it loaded if behavior seems inconsistent.
 For another editor, explicitly include `AGENTS.md` if it does not load that file itself.
 

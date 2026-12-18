@@ -31,12 +31,19 @@ state the conflict rather than guessing a new team-wide policy. See
 
 ## Read by task
 
-Before implementation or review, read the applicable guides below and any scoped
-instructions for affected paths. These linked guides are required repository conventions,
-not optional background. Read only relevant routes; changes can need more than one.
+Start with the behavior that changes and follow it to its callers. Read the required
+guides below for each affected task and the scoped `AGENTS.md` files along those paths.
+A mixed change can need several guides. For example, a Rust writer change that affects
+Python callers also needs a review of the binding and SDK adapter. A change confined
+to `nomctl` argument parsing can stay in the CLI.
+
+For moves and deletions, check the old location and remaining callers. For files
+without a specific guide, trace how the owning package or tool uses them and apply
+the shared standards above.
 
 | Task | Required guidance |
 | --- | --- |
+| Change a shared dependency, manifest or lockfile | Trace affected consumers from the [Cargo](Cargo.toml) or [uv](pyproject.toml) workspace. Check member requirements, enabled features or extras, and what each affected package publishes. Follow the language guides below. |
 | Change a Rust crate, Cargo dependency or nomctl command | [Rust guidance](rust/AGENTS.md), affected crate manifest and callers |
 | Change streaming or the SDK stream adapter | [Streaming guidance](streaming/AGENTS.md), [binding guide](streaming/py-nominal-streaming/AGENTS.md) for PyO3 and Python consumers, [streaming review skill](.agents/skills/reviewing-streaming-changes/SKILL.md) for writer behavior |
 | Write or review Python code, imports, dependencies, or performance | [Python quality](.agents/conventions/python.md), affected distribution's `pyproject.toml` and callers |
@@ -45,6 +52,7 @@ not optional background. Read only relevant routes; changes can need more than o
 | Change Python SDK docstrings, examples, or documentation rendering | [Documentation policy](.agents/conventions/documentation.md), [site setup](python/docs/AGENTS.md), [renderer configuration](python/docs/conf.py), `nominal-docs` skill |
 | Upgrade the Python dependency `nominal-api`, `nominal-api-protos`, or `nominal-compute` | Pin all three to the same published version in one change. Follow the [API upgrade skill](.agents/skills/reviewing-nominal-api-bumps/SKILL.md) and affected contracts above. |
 | Review or simplify structure | [Structural review skill](.agents/skills/thermo-nuclear-code-quality-review/SKILL.md), plus affected contracts above |
+| Change workflows, build recipes, job selection, release configuration or publishing | [Workflows and releases](.github/AGENTS.md), affected callers and package manifests |
 | Change AI instructions, review automation, or shared skills | [Guidance ownership](.agents/conventions/README.md) |
 | Prepare or update a PR | [PR template](.github/pull_request_template.md), [contributor guidance](CONTRIBUTING.md#preparing-a-pull-request) |
 
@@ -53,8 +61,9 @@ on observable behavior, failure cases and deterministic tests applies across lan
 The pytest, mocking library and docstring instructions apply to Python tests.
 
 For public contract changes, follow the documentation route even if no docs changed.
-Use the `nominal-docs` skill for shared writing conventions across sites. For Rust
-or streaming, check the affected reference generator and examples in
+Use the `nominal-docs` skill for shared writing conventions across sites. See the
+[site build instructions](CONTRIBUTING.md#docs). For Rust or streaming, check
+the affected reference generator and examples in
 [rust/client/docs](rust/client/docs) or [streaming/docs](streaming/docs).
 
 If a required guide is missing or conflicts with source, report the mismatch and resolve
