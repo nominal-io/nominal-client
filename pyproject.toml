@@ -94,8 +94,14 @@ docs = [
     "jupytext>=1.19.6",
 ]
 
+notebook = [
+    "jupyterlab>=4.4,<4.6",  # check that jupyterlab-myst renders before raising the cap
+    "jupyterlab-myst>=2.4",
+]
+
 [tool.uv.dependency-groups]
 docs = { requires-python = ">=3.12" }
+notebook = { requires-python = ">=3.12" }
 
 [tool.uv.sources]
 # uv.lock pins the theme's commit. No rev here, so `uv lock --upgrade-package nominal-sphinx-theme`
