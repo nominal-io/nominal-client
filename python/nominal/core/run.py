@@ -54,7 +54,9 @@ class Run(HasRid, RefreshableGrpcMixin[run_service_pb2.Run], _DatasetScopeIngest
     labels: Sequence[str]
     links: Sequence[LinkDict]
     start: IntegralNanosecondsUTC
+    """Start of the run, in integer nanoseconds since the Unix epoch (UTC). See `start_datetime` for a datetime."""
     end: IntegralNanosecondsUTC | None
+    """End of the run, in integer nanoseconds since the Unix epoch (UTC), or None while the run is ongoing."""
     run_number: int
     assets: Sequence[str]
     created_at: IntegralNanosecondsUTC
@@ -86,6 +88,16 @@ class Run(HasRid, RefreshableGrpcMixin[run_service_pb2.Run], _DatasetScopeIngest
     def nominal_url(self) -> str:
         """Returns a link to the page for this Run in the Nominal app"""
         return run_url(self._clients, self.rid)
+
+    @property
+    def start_datetime(self) -> datetime:
+        """`start` as a UTC datetime, truncated to microseconds. Use `start` where nanoseconds matter."""
+        return _SecondsNanos.from_nanoseconds(self.start).to_datetime()
+
+    @property
+    def end_datetime(self) -> datetime | None:
+        """`end` as a UTC datetime truncated to microseconds, or None while the run is ongoing."""
+        return None if self.end is None else _SecondsNanos.from_nanoseconds(self.end).to_datetime()
 
     @_display.card
     def _repr_html_(self) -> str | None:

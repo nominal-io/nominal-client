@@ -25,7 +25,9 @@ dataset = client.get_dataset("<DATASET_RID>")
 df = datasource_to_dataframe(dataset, channel_exact_match=["temperature"], start="2026-09-10T14:38:00Z")
 ```
 
-Leave out the filters to read every channel. `start` and `end` also take datetimes and epoch nanoseconds.
+Leave out the filters to read every channel. `channel_exact_match` keeps channels whose names contain every string in the list.
+To read several channels by their full names, pass `channel_names=["temperature", "pressure"]`.
+`start` and `end` also take datetimes and epoch nanoseconds.
 For charts of long recordings, read fewer points with [Decimate data](/guides/datasets/decimating-data.md).
 
 ## Export in batches
