@@ -104,11 +104,14 @@ async fn successful_put_without_etag_lists_and_completes_without_retrying() {
         .mount(&server)
         .await;
 
-    let client = crate::NominalClient::builder("test-token")
-        .base_url(server.uri())
-        .build()
-        .unwrap()
-        .ingest();
+    let client = crate::NominalClient::builder(
+        "test-token",
+        "ri.security.example.workspace.00000000-0000-0000-0000-000000000001",
+    )
+    .base_url(server.uri())
+    .build()
+    .unwrap()
+    .ingest();
     let result = upload_reader_to(
         client.conjure_client,
         &client.runtime,

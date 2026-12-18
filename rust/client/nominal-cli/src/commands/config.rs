@@ -1,7 +1,7 @@
 use anyhow::{Context, bail};
 use clap::{ArgAction, Subcommand};
 use inquire::{Confirm, Select, Text};
-use nominal::{Config, NominalClient, Profile, User, Workspace, default_config_path};
+use nominal::{Config, NominalClient, Profile, User, default_config_path};
 
 use crate::context::display_config_path;
 use crate::output::{
@@ -58,7 +58,7 @@ pub async fn handle(cmd: ConfigCommands) -> anyhow::Result<()> {
                 token,
                 workspace_rid,
                 validate,
-            } => add_profile(&name, &url, &token, Some(&workspace_rid), validate).await,
+            } => add_profile(&name, &url, &token, &workspace_rid, validate).await,
             ProfileCommands::Remove { name } => remove_profile(&name),
             ProfileCommands::List => list_profiles(),
             ProfileCommands::Show { name } => show_profile(&name),
@@ -70,7 +70,7 @@ async fn add_profile(
     name: &str,
     url: &str,
     token: &str,
-    workspace_rid: Option<&str>,
+    workspace_rid: &str,
     validate: bool,
 ) -> anyhow::Result<()> {
     let user = if validate {
@@ -91,7 +91,7 @@ fn save_profile(
     name: &str,
     url: &str,
     token: &str,
-    workspace_rid: Option<&str>,
+    workspace_rid: &str,
     user: Option<&User>,
 ) -> anyhow::Result<()> {
     let mut config = Config::load_or_default().context("Failed to load config")?;
@@ -100,7 +100,7 @@ fn save_profile(
         Profile::new(
             url.to_string(),
             token.to_string(),
-            workspace_rid.map(ToString::to_string),
+            workspace_rid.to_string(),
         ),
     );
     config.save().context("Failed to save config")?;
@@ -130,24 +130,19 @@ fn list_profiles() -> anyhow::Result<()> {
     }
 
     println!("Profiles from `{config_path}`:\n");
-    for (profile_name, profile) in config.profiles() {
-        let mut tags: Vec<&str> = Vec::new();
-        if profile.workspace_rid().is_some() {
-            tags.push("workspace");
-        }
+    let mut profiles: Vec<_> = config.profiles().iter().collect();
+    profiles.sort_by_key(|(name, _)| *name);
+    for (profile_name, profile) in profiles {
+        let mut tags = vec![profile.workspace_rid()];
         if profile.token().is_empty() {
             tags.push("missing token");
         }
 
-        if tags.is_empty() {
-            println!("  {profile_name}  {}", profile.base_url());
-        } else {
-            println!(
-                "  {profile_name}  {}  [{}]",
-                profile.base_url(),
-                tags.join(", ")
-            );
-        }
+        println!(
+            "  {profile_name}  {}  [{}]",
+            profile.base_url(),
+            tags.join(", ")
+        );
     }
 
     Ok(())
@@ -163,9 +158,7 @@ fn show_profile(name: &str) -> anyhow::Result<()> {
     println!("Profile '{name}' from `{config_path}`:");
     println!("  base_url: {}", profile.base_url());
 
-    if let Some(workspace_rid) = profile.workspace_rid() {
-        println!("  workspace_rid: {workspace_rid}");
-    }
+    println!("  workspace_rid: {}", profile.workspace_rid());
 
     Ok(())
 }
@@ -207,8 +200,8 @@ async fn handle_init() -> anyhow::Result<()> {
 
     // Validate against the API, but stay usable when the API is unreachable:
     // offer to save without validation rather than blocking setup entirely.
-    match validate_profile(&url, &token, Some(&workspace_rid)).await {
-        Ok(user) => save_profile(&name, &url, &token, Some(&workspace_rid), Some(&user)),
+    match validate_profile(&url, &token, &workspace_rid).await {
+        Ok(user) => save_profile(&name, &url, &token, &workspace_rid, Some(&user)),
         Err(err) if is_api_unreachable(&err) => {
             eprintln!("{err}");
             let proceed = Confirm::new("Save this profile anyway, without validation?")
@@ -216,7 +209,7 @@ async fn handle_init() -> anyhow::Result<()> {
                 .prompt()
                 .context("Failed to read confirmation")?;
             if proceed {
-                save_profile(&name, &url, &token, Some(&workspace_rid), None)
+                save_profile(&name, &url, &token, &workspace_rid, None)
             } else {
                 bail!("Aborted. Re-run `nomctl config init` once the API is reachable.");
             }
@@ -229,7 +222,7 @@ async fn handle_init() -> anyhow::Result<()> {
 /// pick from a list. Always falls back to manual RID entry when the list can't
 /// be fetched (network outage, invalid token) or the user prefers to type it.
 async fn select_workspace(url: &str, token: &str) -> anyhow::Result<String> {
-    match fetch_workspaces(url, token).await {
+    match NominalClient::list_workspaces(url, token).await {
         Ok(workspaces) if !workspaces.is_empty() => {
             let mut options: Vec<String> = workspaces
                 .iter()
@@ -265,12 +258,6 @@ fn workspace_label(display_name: Option<&str>, rid: &str) -> String {
         Some(name) => format!("{name} ({rid})"),
         None => rid.to_string(),
     }
-}
-
-/// List the workspaces reachable with the given credentials.
-async fn fetch_workspaces(url: &str, token: &str) -> Result<Vec<Workspace>, nominal::Error> {
-    let client = NominalClient::builder(token).base_url(url).build()?;
-    client.workspaces().list_workspaces().await
 }
 
 /// Free-text workspace RID prompt with an empty-input guard.
