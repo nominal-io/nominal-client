@@ -24,6 +24,7 @@ from nominal.experimental.http_transcoding import TranscodeError, with_http_shim
 from nominal.experimental.http_transcoding._transcode import _HttpRpc, _validate_binding
 from nominal.protos.attachments.v2 import attachments_pb2
 from nominal.protos.authorization.markings.v1 import markings_pb2
+from nominal.protos.dataexports.v1 import data_exports_pb2
 from nominal.protos.file_store.v1 import file_store_pb2, files_pb2
 from nominal.protos.ingest.v2.internal import internal_ingest_service_pb2, internal_ingest_service_pb2_grpc
 from nominal.protos.skills.v1 import skills_pb2
@@ -307,6 +308,13 @@ def test_upload_ndjson(clients: ClientsBunch, response: requests.Response) -> No
         {"metadata": {"fileName": "a.csv", "sizeBytes": "3"}},
         {"data": "YSxi"},
     ]
+
+
+def test_export_stream(clients: ClientsBunch, response: requests.Response) -> None:
+    """An unprojected export stream delivers each JSON message as a decoded chunk."""
+    response.raw = io.BytesIO(b'{"data":"AAE="}\n{"data":"AgM="}\n')
+    chunks = clients.grpc_dataexport.StreamExport(data_exports_pb2.StreamExportRequest())
+    assert [chunk.data for chunk in chunks] == [b"\x00\x01", b"\x02\x03"]
 
 
 def test_sql_requires_a_byte_stream(clients: ClientsBunch, response: requests.Response) -> None:

@@ -10,7 +10,7 @@ import inspect
 import json
 import logging
 import re
-from collections.abc import Generator, Iterable, Iterator
+from collections.abc import Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from types import TracebackType
@@ -73,6 +73,7 @@ _HTTP_STATUS_TO_STATUS: dict[int, grpc.StatusCode] = {
 }
 
 _HTTP_BODY = "google.api.HttpBody"
+_STREAM_EXPORT = "nominal.dataexports.v1.DataExportService.StreamExport"
 _QUERY_ID_HEADER = "x-nominal-query-id"
 _STREAM_CHUNK_BYTES = 1024 * 1024
 
@@ -121,7 +122,7 @@ def _validate_response(method: MethodDescriptor, projection: str) -> None:
     name = method.full_name
     output = method.output_type
     if method.server_streaming:
-        if output.full_name == _HTTP_BODY and not projection:
+        if not projection and (output.full_name == _HTTP_BODY or name == _STREAM_EXPORT):
             return
         payload = output.fields_by_name.get(projection)
         if payload is None or payload.type != payload.TYPE_BYTES or payload.is_repeated:
@@ -358,8 +359,15 @@ class _HttpRpc:
         return _HttpResponseStream(self._response_messages(self._bind_request(request)))
 
     def _response_messages(self, request: _HttpRequest) -> Generator[Message, None, None]:
-        """The gateway streams raw bytes and sends first-message metadata as headers."""
+        """Decode unprojected export messages as NDJSON and projected byte streams as raw chunks."""
         with self._channel.send(self._method_desc, request) as resp:
+            if self._method_desc.full_name == _STREAM_EXPORT and not self._response_field:
+                for line in resp.iter_lines(chunk_size=_STREAM_CHUNK_BYTES):
+                    try:
+                        yield json_format.Parse(line, self._response_cls(), ignore_unknown_fields=True)
+                    except json_format.ParseError as error:
+                        raise TranscodeError("Invalid export stream message") from error
+                return
             field = self._response_field or "data"
             first_only: dict[str, str] = {}
             if self._method_desc.output_type.full_name == _HTTP_BODY:
@@ -405,6 +413,7 @@ class HttpTranscodeChannel(grpc.Channel):
         auth_header: str,
         header_provider: HeaderProvider | None = None,
         no_retry_methods: tuple[tuple[str, str], ...] = (),
+        minimum_timeouts: Mapping[str, float] | None = None,
         supports_nested_query_params: bool = False,
     ) -> None:
         validate_api_base_url(api_base_url)
@@ -421,6 +430,7 @@ class HttpTranscodeChannel(grpc.Channel):
         self._session = _build_session(header_provider, retry)
         self._no_retry_session = _build_session(header_provider, 0)
         self._no_retry_methods = {f"{service}.{method}" for service, method in no_retry_methods}
+        self._minimum_timeouts = minimum_timeouts or {}
         self._timeout: tuple[float, float] = (service_config.connect_timeout, service_config.read_timeout)
         security = service_config.security
         self._verify: str | None = security.trust_store_path if security is not None else None
@@ -435,6 +445,7 @@ class HttpTranscodeChannel(grpc.Channel):
     def send(self, method: MethodDescriptor, request: _HttpRequest) -> Iterator[requests.Response]:
         """Keep HTTP error translation and cleanup active through the last stream read."""
         logger.debug("transcode %s -> %s %s", method.full_name, request.verb, request.path)
+        timeout = self._minimum_timeouts.get(f"/{method.containing_service.full_name}/{method.name}", 0.0)
         headers = self._headers.copy()
         if request.body is not None:
             headers["content-type"] = "application/x-ndjson" if method.client_streaming else "application/json"
@@ -445,7 +456,7 @@ class HttpTranscodeChannel(grpc.Channel):
                 params=request.params,
                 data=request.body,
                 headers=headers,  # Per request so the header provider cannot override credentials.
-                timeout=self._timeout,
+                timeout=(self._timeout[0], max(self._timeout[1], timeout)),
                 verify=self._verify,
                 allow_redirects=False,  # A 307 or 308 could otherwise replay a write.
                 stream=method.server_streaming,
