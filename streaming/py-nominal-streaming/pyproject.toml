@@ -12,17 +12,14 @@ classifiers = [
 # Let maturin source the version from Cargo.toml
 dynamic = ["readme", "urls", "authors", "license", "version"]
 
-dependencies = [
-  # Any version is okay for these dependencies
-  "python-dateutil>=0.0.0",
-]
+dependencies = ["python-dateutil>=2.8.2"]
 
 [project.optional-dependencies]
 numpy = ["numpy>=1.24"]
 
 [build-system]
 # Older Maturin leaves SDK and CLI default members in the streaming-only source archive.
-requires = ["maturin>=1.12,<2.0"]
+requires = ["maturin>=1.12,<2"]
 build-backend = "maturin"
 
 [tool.maturin]
@@ -38,3 +35,54 @@ features = ["pyo3/extension-module"]
 # Tell maturin where the python code lives.
 # All files under this directory will be included in the wheel.
 python-source = "python"
+
+[tool.ruff]
+line-length = 120
+include = ["**/*.py", "**/*.pyi"]
+extend-exclude = [".venv", "dist", "build", ".pytest_cache", "__pycache__"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint]
+# See rules and codes: https://docs.astral.sh/ruff/rules/
+select = [
+  "F",    # pyFlakes
+  "E",    # pycodestyle (Err)
+  "W",    # pycodestyle (Warn)
+  "D",    # pyDocstyle
+  "I001", # Isort
+  "FIX",  # Flake8-FIXme
+  "PL",   # PyLinT
+  "NPY",  # NumPY
+  "T100", # debugger
+]
+
+extend-select = [
+  "D417", # no missing arguments
+]
+ignore = [
+  "D100",    # missing-module-docstring
+  "D101",    # missing-public-class-docstring
+  "D102",    # missing-public-method-docstring
+  "D103",    # missing-class-docstring
+  "D104",    # missing-package-docstring
+  "D203",    # one-blank-line-before-class
+  "D205",    # 1 blank line between summary and description
+  "D213",    # multiline-summary-docs
+  "D400",    # doc line ends in period
+  "D401",    # imperative mood
+  "D415",    # doc line ends in punctuation
+  "FIX002",  # Ignore TODOs
+  "PLC0415", # import should be at top-level of a file
+  "PLR0913", # too many arguments
+  "PLR0917", # preserve positional arguments on the public stream factories
+  "PLR2004", # magic values
+  "PLW0603", # globals
+]
+
+[tool.mypy]
+strict = true
+files = ["python/nominal_streaming", "tests/typing"]
+pretty = true
+warn_unused_configs = true

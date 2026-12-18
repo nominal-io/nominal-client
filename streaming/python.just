@@ -1,75 +1,69 @@
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
-# List available commands by default
+# Keep the checkout's native module out of the SDK's environment.
+export UV_PROJECT_ENVIRONMENT := source_directory() / ".venv"
+run := "uv run --project .. --no-sync"
+tools := "uv run --directory py-nominal-streaming --project ../.. --only-group dev --locked"
+mypy := tools + " --only-group streaming mypy"
+
+# List the Python binding recipes.
 default:
     @just --list python
 
-# Install all neessary python packages for building / running python code
-install:
-    @echo "Running 'install' for Python code"
-    uv sync
+# Install the SDK and local binding together.
+install: dev
 
-# Build python code + rust bindings into wheel file
+# Build the source archive and wheel from the Maturin package.
 build:
-    @echo "Running 'build' for py-nominal-streaming"
-    uv build --package nominal-streaming
+    uv build --out-dir dist py-nominal-streaming
 
-# Build python code + rust bindings into local dev mode
-dev:
-    @echo "Running 'dev' for py-nominal-streaming"
-    uv run maturin develop --manifest-path py-nominal-streaming/Cargo.toml
+# Rebuild native code incrementally and install the local binding.
+dev profile="dev":
+    uv sync --project .. --locked --group streaming --no-install-package nominal-streaming
+    {{run}} maturin develop --uv --locked --profile {{quote(profile)}} --manifest-path py-nominal-streaming/Cargo.toml
 
-# Start python repl with package prepared
+# Start Python with the local SDK and native binding.
 repl: dev
-    @echo "Running 'repl' for Python code"
-    uv run python
+    {{run}} python
 
-# Validate typehints of all python code
+# Type-check the binding source and stubs.
 check-types:
-    @echo "Running 'check-types' for Python code"
-    uv run mypy
+    {{mypy}}
 
-# Validate typehints of all python code across all supported python versions
+# Check all supported Python versions.
 check-types-all:
-    @echo "Running 'check-types-all' for Python code"
-    uv run mypy --python-version 3.15
-    uv run mypy --python-version 3.14
-    uv run mypy --python-version 3.13
-    uv run mypy --python-version 3.12
-    uv run mypy --python-version 3.11
+    {{mypy}} --python-version 3.15
+    {{mypy}} --python-version 3.14
+    {{mypy}} --python-version 3.13
+    {{mypy}} --python-version 3.12
+    {{mypy}} --python-version 3.11
 
-# Validate formatting of all python code
+# Check formatting without changing files.
 check-format:
-    @echo "Running 'check-format' for Python code"
-    uv run --only-group dev --locked ruff format --check
+    {{tools}} ruff format --check
 
-# Validate formatting of all python imports
+# Check imports and lint the binding with Ruff.
 check-imports:
-    @echo "Running 'check-imports' for Python code"
-    uv run --only-group dev --locked ruff check
+    {{tools}} ruff check
 
-# Validate formatting and typehints of all python code
+# Check formatting, types and lint rules.
 check: check-format check-types check-imports
-    @echo "Running 'check' for Python code"
 
-# Automatically fix formatting of all python imports
+# Apply Ruff fixes, including import sorting.
 fix-imports:
-    @echo "Running 'fix-imports' for Python code"
-    uv run ruff check --fix
+    {{tools}} ruff check --fix
 
-# Automatically fix formatting of all python code
+# Format the binding with Ruff.
 fix-format:
-    @echo "Running 'fix-format' for Python code"
-    uv run --only-group dev --locked ruff format
+    {{tools}} ruff format
 
-# Automatically apply all python codestyle fixes
+# Apply formatting and lint fixes.
 fix: fix-format fix-imports
 
-# Clean any python build artifacts
-clean:
-    @echo "Running 'clean' for Python code"
-    uv cache clean
+# Run the binding suite against a fresh build of this checkout.
+test: dev
+    {{run}} python -m unittest discover -s py-nominal-streaming/tests -v
 
-# Run Python tests against installed native bindings
-test:
-    uv run --group test python -m unittest discover -s py-nominal-streaming/tests -v
+# Clear only cached builds of the binding.
+clean:
+    uv cache clean nominal-streaming

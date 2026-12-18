@@ -43,7 +43,7 @@ import threading
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Mapping, Self, Sequence, SupportsIndex, Type
 
-import dateutil
+import dateutil.parser
 
 from nominal_streaming._nominal_streaming import (
     PyNominalDatasetStream,

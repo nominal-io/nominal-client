@@ -1,6 +1,6 @@
 """Stream points to a local avro file without configuring a Nominal API consumer.
 
-Run: `uv run python py-nominal-streaming/examples/test_file_only.py`
+Run: `uv run --no-project --python streaming/.venv python streaming/py-nominal-streaming/examples/test_file_only.py`
 
 No Nominal credentials are required: the stream is configured with `to_file(...)`
 only, so no `auth_header` or `dataset_rid` is provided.

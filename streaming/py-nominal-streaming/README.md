@@ -89,28 +89,24 @@ require explicit conversion. Lists and tuples continue to work without NumPy.
 
 ### Building and testing wheels
 
-All builds use the Python 3.11 stable ABI (`cp311-abi3`) with native NumPy buffer
-support. Build a wheel with the standard workspace command:
+The wheel uses the Python 3.11 stable ABI (`cp311-abi3`). From the repository
+root, build a release wheel or run the binding tests against a local development build.
 
 ```sh
-uv build --package nominal-streaming
+just --justfile streaming/justfile python::build
+just --justfile streaming/justfile python::test
 ```
 
-NumPy is never needed to import the library or use lists. CI shares one wheel
-across parallel Python 3.11 through 3.15 jobs. Each job exercises lists without
-NumPy, then runs the batch regression tests and type checks with the locked test
-dependencies. To run tests locally with the `test` dependency group:
-
-```sh
-uv run --group test python -m unittest discover -s py-nominal-streaming/tests -v
-```
+The tests include NumPy arrays. Importing the binding and passing lists work without
+NumPy. See [binding development](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md#python-bindings) for environment setup.
 
 ### Measuring enqueue performance
 
-With a wheel and the `test` dependencies installed:
+Use the release profile for measurements. From the repository root, run
 
 ```sh
-python py-nominal-streaming/benchmarks/enqueue_batch.py
+just --justfile streaming/justfile python::dev release
+uv run --no-project --python streaming/.venv python streaming/py-nominal-streaming/benchmarks/enqueue_batch.py
 ```
 
 This compares direct arrays, pre-existing lists, and `.tolist()` plus the enqueue

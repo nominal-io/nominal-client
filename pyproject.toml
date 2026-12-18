@@ -60,14 +60,18 @@ Repository = "https://github.com/nominal-io/nominal-client"
 
 [tool.uv]
 default-groups = ["dev"]
+# Prefer a single version across workspace members and Python versions where possible.
+fork-strategy = "fewest"
 
 [tool.uv.workspace]
 members = ["python/packages/*"]
+# The SDK depends on a published wheel. Build the checkout separately with Maturin.
+exclude = ["streaming/py-nominal-streaming"]
 
 [dependency-groups]
 dev = [
     "coverage[toml]>=7.0.0",
-    "mypy>=1.18.2,<2",
+    "mypy>=2.4.0,<3",
     "pandas-stubs~=2.0",
     "pyarrow-stubs>=20.0.0.20260819",
     "pytest-cov>=5.0.0,<6",
@@ -80,27 +84,56 @@ dev = [
     "types-requests>=2.32.0.20240712,<3",
     "types-tabulate>=0.9.0.20241207,<0.10",
 ]
-docs = [
+# NumPy 2.4 has wheels for Python 3.11. Use 2.5 on newer Pythons for 3.15 wheels.
+numpy = [
+    "numpy>=2.4.6",
+    "numpy>=2.5.4; python_version >= '3.12'",
+]
+streaming = [
+    { include-group = "numpy" },
+    "maturin>=1.12,<2",
+    "ipykernel>=7.0.1",
+    "fastavro",
+    "cramjam",
+]
+sphinx = [
     "sphinx>=9.1.0",
     "nominal-sphinx-theme",
     "sphinx-design>=0.7.0",
     "sphinx-copybutton>=0.5.2",
+    "docutils<0.23",
+]
+rust-docs = [
+    { include-group = "sphinx" },
+    "myst-parser>=5.1",
+    "sphinx-rustdoc",
+]
+streaming-docs = [
+    { include-group = "rust-docs" },
+    "sphinx-autoapi>=3.6",
+]
+docs = [
+    { include-group = "sphinx" },
+    { include-group = "numpy" },
     "sphinx-click>=6.0.0",
     "sphinxext-rediraffe>=0.3.0",
     "myst-nb>=1.4.0",
     "sphinx-autobuild>=2025.8.25",
     "matplotlib>=3.11.2",
-    "numpy>=2.4.6",
     "jupytext>=1.19.6",
 ]
 
 [tool.uv.dependency-groups]
+sphinx = { requires-python = ">=3.12" }
+rust-docs = { requires-python = ">=3.12" }
+streaming-docs = { requires-python = ">=3.12" }
 docs = { requires-python = ">=3.12" }
 
 [tool.uv.sources]
 # uv.lock pins the theme's commit. No rev here, so `uv lock --upgrade-package nominal-sphinx-theme`
 # can update it.
 nominal-sphinx-theme = { git = "https://github.com/nominal-io/nominal-sphinx-theme" }
+sphinx-rustdoc = { git = "https://github.com/nominal-io/sphinx-rustdoc" }
 nominal = { workspace = true }
 nominal-ibis = { workspace = true }
 nominal-tdms = { workspace = true }
@@ -141,7 +174,7 @@ exclude = ["/python/packages/**", "/rust/**", "/streaming/**"]
 [tool.ruff]
 src = ["python"]
 line-length = 120
-# The imported workspaces run Ruff with their own configuration.
+# The Python binding has its own Ruff configuration.
 extend-exclude = ["rust", "streaming"]
 include = ["python/nominal/**/*.py", "python/packages/**/*.py", "python/tests/**/*.py", "python/docs/src/examples/**/*.py", "python/docs/src/guides/_snippets/code/**/*.py", "python/docs/conf.py", "python/docs/_ext/*.py", "python/docs/_tests/*.py"]
 

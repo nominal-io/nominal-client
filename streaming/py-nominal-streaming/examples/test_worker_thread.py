@@ -5,7 +5,7 @@ Before the fix, this would raise:
     ValueError: signal only works in main thread of the main interpreter
 
 Usage:
-    uv run python py-nominal-streaming/examples/test_worker_thread.py
+    uv run --no-project --python streaming/.venv python streaming/py-nominal-streaming/examples/test_worker_thread.py
 """
 
 import logging

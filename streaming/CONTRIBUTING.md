@@ -46,51 +46,34 @@ nix develop
 
 This will spin up a minimal dev environment with some Rust utilities.
 
-
 ## Python bindings
 
-The py-nominal-streaming crate contains pyo3 and maturin bindings to allow users to stream data performantly from python.
+The root `uv.lock` pins development tools for the SDK and the binding. Keep runtime
+dependencies in [the binding manifest](py-nominal-streaming/pyproject.toml). Add a
+binding test dependency from the repository root with `uv add --group streaming PACKAGE`.
 
-From the repository root, run `uv build --directory streaming --package nominal-streaming` to build the source archive and wheel.
-From `streaming/`, run `uv run maturin develop -m py-nominal-streaming/Cargo.toml` to install a development build, or `uv run maturin build -m py-nominal-streaming/Cargo.toml` to build a wheel with maturin directly.
+Run these commands from the repository root.
 
-Working with the rust => python bindings is done using `uv` and `maturin` and exposed to developers using `justfile`s.
-
-The most common workflows are as follows:
-
-```shell
-# Install dependencies and initialize workspace
-just install
-
-# Build python bindings in developer mode
-just python::dev
-
-# (Optional) check codestyle / formatting
-just python::check
-
-# (Optional) fix codestyle / formatting
-just python::fix
-
-# Run test script
-uv run py-nominal-streaming/examples/test.py
-
-# Build wheel file for installing in other environments
-just python::build
+```sh
+just --justfile streaming/justfile python::test
+just --justfile streaming/justfile python::check
+just --justfile streaming/justfile python::build
 ```
 
-To run common workflows manually, either `cd` into the `py-nominal-streaming` directory or use `--directory` to specify the working directory in all `uv` commands (the following details will assume you did the former).
+The test recipe builds the local extension with Maturin and runs the binding tests
+in `streaming/.venv`. That environment uses the SDK from this checkout. The SDK in
+the root `.venv` still uses its pinned, published wheel on supported platforms.
+The build recipe writes the source archive and release wheel to `streaming/dist/`.
 
-- Build and run in developer mode:
-  
-  ```shell
-  uv run maturin develop    # Build bindings / dependent rust code
-  uv run python             # Run python interpreter with bindings loaded 
-  ```
+For an interactive session, use `just --justfile streaming/justfile python::repl`.
+To run a file against the local extension, build it first. Repeat the first command
+after editing Rust.
 
-- Build wheel file for distributing / installing:
+```sh
+just --justfile streaming/justfile python::dev
+uv run --no-project --python streaming/.venv python streaming/py-nominal-streaming/examples/test_file_only.py
+```
 
-  ```shell
-  uv run maturin build  # Places the `whl` file in the `target/wheels` directory
-  ```
-
-If updating any public-facing bindings from the rust side (e.g. updating `PyNominalDatasetStream` or `PyNominalStreamOpts`), ensure that you make the appropriate changes to [the python bindings](py-nominal-streaming/python/nominal_streaming/_nominal_streaming.pyi).
+Keep exported PyO3 signatures and defaults in sync with
+[the type stub](py-nominal-streaming/python/nominal_streaming/_nominal_streaming.pyi)
+and the Python wrappers.

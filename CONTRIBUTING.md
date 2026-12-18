@@ -4,6 +4,18 @@ Developer workflows are run with [`just`](https://github.com/casey/just). You ca
 
 We use `uv` for packaging and developing. This repository is a uv workspace: the root package is `nominal`, and extension distributions live in `python/packages/`. Add a dependency with `uv add dep`, `uv add --dev dep` for a dev dependency, or `uv add --package PACKAGE dep` when the dependency belongs to a workspace package.
 
+The root `uv.lock` also pins the streaming development tools and the Rust documentation
+tools. Use `uv add --group streaming PACKAGE` for a binding test dependency. The
+[binding development environment](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md#python-bindings)
+installs the local extension separately so `uv sync` and `just verify` can use the
+SDK's released wheel without compiling Rust.
+
+uv prefers one version of each dependency across the workspace. For tools used by
+multiple groups, declare the requirement once and reuse it with `include-group`.
+Keep runtime requirements in each published package. Match bounds when the supported
+versions agree, and check wheel availability across Python versions before combining
+pins. Use `uv tree --locked --all-groups --invert --package numpy` to trace a shared dependency.
+
 We use `ruff` for formatting and imports, `mypy` for static typing, and `pytest` for testing.
 
 To run all tests and checks: `just verify`. To include e2e tests (for Nominal developers): `just verify-e2e`.
