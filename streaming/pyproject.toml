@@ -20,7 +20,7 @@ dev = [
   { include-group = "typing" },
   "ipykernel>=7.0.1",
   "ruff>=0.14.0",
-  "maturin>=1.6,<2.0",
+  "maturin>=1.12,<2.0",
   "nominal>=1.70.0",
 ]
 # The docs site (docs/). `just build-docs` installs only this group, in its own venv on Python 3.12+

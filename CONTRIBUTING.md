@@ -1,5 +1,7 @@
 Developer workflows are run with [`just`](https://github.com/casey/just). You can use `just -l` to list commands, and view the `justfile` for the commands.
 
+## Python
+
 We use `uv` for packaging and developing. This repository is a uv workspace: the root package is `nominal`, and extension distributions live in `python/packages/`. Add a dependency with `uv add dep`, `uv add --dev dep` for a dev dependency, or `uv add --package PACKAGE dep` when the dependency belongs to a workspace package.
 
 We use `ruff` for formatting and imports, `mypy` for static typing, and `pytest` for testing.
@@ -27,6 +29,22 @@ uv run pytest python/tests/e2e --auth-token AUTH_TOKEN [--base-url BASE_URL]
 ```
 
 or with `just test-e2e-token <token>`.
+
+## Rust
+
+The SDK, CLI, streaming library, and Python binding share the root `Cargo.toml`
+and `Cargo.lock`. Declare dependency versions in `[workspace.dependencies]`, even for a
+single crate. In each consuming crate, use `workspace = true` and select the features
+that crate needs. For example, the SDK enables `stream` on `reqwest`.
+
+Run these commands from the repository root.
+
+- `cargo build --locked` builds the SDK, CLI, and streaming library.
+- `cargo test --workspace --locked` runs tests for all four crates.
+- `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` checks all four crates.
+- `cargo tree --workspace --locked -d` lists duplicate dependencies to review when updating versions.
+
+See the [streaming contributor guide](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md) for the Python wheel and streaming-only checks.
 
 ## Docs
 

@@ -15,28 +15,31 @@ logging = ["tracing-subscriber"]
 instrument = []
 
 [dependencies]
-apache-avro = { workspace = true }
+apache-avro = { workspace = true, features = ["snappy"] }
 async-channel = { workspace = true }
 chrono = { workspace = true }
 conjure-error = { workspace = true }
 conjure-http = { workspace = true }
 conjure-object = { workspace = true }
-conjure-runtime-rustls-platform-verifier = { workspace = true }
+conjure-runtime = { workspace = true }
 crossbeam-channel = { workspace = true }
 futures = { workspace = true }
 nominal-api = { workspace = true }
 parking_lot = { workspace = true }
 prost = { workspace = true }
-reqwest = { workspace = true }
+reqwest-013 = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["full", "tracing", "io-util"] }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, features = [
+  "fmt",
+  "env-filter",
+], optional = true }
 url = { workspace = true }
 zstd = { workspace = true }
 
 [dev-dependencies]
 rstest = { workspace = true }
-test-log = { workspace = true }
 tempfile = { workspace = true }
+test-log = { workspace = true, features = ["trace"] }

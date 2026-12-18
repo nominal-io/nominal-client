@@ -1,0 +1,81 @@
+[workspace]
+members = [
+  "rust/client/nominal",
+  "rust/client/nominal-cli",
+  "streaming/nominal-streaming",
+  "streaming/py-nominal-streaming",
+]
+# Maturin builds the Python extension separately.
+default-members = [
+  "rust/client/nominal",
+  "rust/client/nominal-cli",
+  "streaming/nominal-streaming",
+]
+resolver = "2"
+
+[workspace.dependencies]
+anyhow = "1"
+apache-avro = "0.17.0"
+async-channel = "2.5.0"
+bytes = "1"
+cargo_metadata = "0.23"
+chrono = "0.4.44"
+clap = "4"
+clap_complete = "4"
+conjure-error = "5.18"
+conjure-http = "5.18"
+conjure-object = "5.18"
+conjure-runtime = { package = "conjure-runtime-rustls-platform-verifier", version = "0.2" }
+crossbeam-channel = "0.5.15"
+dirs = "7"
+futures = "0.3"
+http = "1"
+http-body-util = "0.1"
+inquire = "0.9"
+nominal = { path = "rust/client/nominal", version = "0.8.2" }
+nominal-api = "0.1558.0"
+nominal-streaming = { path = "streaming/nominal-streaming", version = "0.12.1" }
+once_cell = "1"
+parking_lot = "0.12"
+# Match the Message trait used by nominal-api-proto and tonic.
+prost = "0.13"
+prost-build = "0.13.5"
+prost-reflect = "0.15.3"
+protoc-bin-vendored = "3.2"
+pyo3 = "0.30"
+rand = "0.10"
+regex = "1.12"
+# The SDK and CLI rely on native roots honoring SSL_CERT_FILE on macOS.
+reqwest = { version = "0.12.28", default-features = false, features = [
+  "http2",
+  "rustls-tls-native-roots",
+] }
+# Streaming's public upload API accepts reqwest 0.13 clients and returns its errors.
+reqwest-013 = { package = "reqwest", version = "0.13.4" }
+rstest = { version = "0.28.0", default-features = false }
+serde = "1.0.219"
+serde_json = "1.0.150"
+serde_yaml = "0.9.34"
+tempfile = "3"
+test-log = "0.2.20"
+thiserror = "2"
+tokio = "1"
+tokio-util = "0.7"
+tonic = "0.13"
+tower = "0.5"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+url = "2.5.8"
+# Keep the SDK's TLS root bundles above the versions containing distrusted eMudhra emSign roots.
+webpki-root-certs = "1.0.11"
+webpki-roots = "1.0.11"
+wiremock = "=0.6.5"
+# The streaming encoder does not need zstd's legacy, arrays or zdict_builder features.
+zstd = { version = "0.14", default-features = false }
+
+# Retain debug information for the streaming library and its Python extension.
+[profile.release.package.nominal-streaming]
+debug = true
+
+[profile.release.package.py-nominal-streaming]
+debug = true
