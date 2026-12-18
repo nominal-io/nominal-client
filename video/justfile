@@ -11,6 +11,11 @@ dev:
 build:
     uv build --out-dir dist .
 
+# Build the manylinux wheel against system GStreamer on Ubuntu 22.04.
+[linux]
+build-linux-wheel:
+    uv run --project .. --locked --isolated --only-group bindings bash packaging/build-linux-wheel.sh
+
 # Run Rust, Python binding and SDK adapter tests against this checkout.
 test: dev
     cargo test --locked -p nominal_video
