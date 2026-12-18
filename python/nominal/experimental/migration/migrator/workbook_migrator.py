@@ -127,7 +127,9 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
         and metadata (labels/properties) propagation.
         """
         content_v2 = raw_notebook.content_v2
-        content = (content_v2.workbook if content_v2 is not None else None) or raw_notebook.content
+        report_content = content_v2.report_workbook if content_v2 is not None else None
+        workbook_content = content_v2.workbook if content_v2 is not None else None
+        content = report_content or workbook_content or raw_notebook.content
         if content is None:
             raise ValueError(f"Missing content for workbook {source.rid}")
 
@@ -141,16 +143,23 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
         )
         new_content = self._migrate_content_attachments(source, new_content)
 
+        new_content_v2 = (
+            scout_workbookcommon_api.UnifiedWorkbookContent(report_workbook=new_content)
+            if report_content is not None
+            else scout_workbookcommon_api.UnifiedWorkbookContent(workbook=new_content)
+        )
+
         destination_client = self.destination_client_for(source)
         dest_clients = destination_client._clients
         request = scout_notebook_api.CreateNotebookRequest(
             title=raw_notebook.metadata.title,
+            notebook_type=raw_notebook.metadata.notebook_type,
             description=raw_notebook.metadata.description,
             is_draft=source.is_draft(),
             state_as_json="{}",
             data_scope=data_scope,
             layout=new_layout,
-            content_v2=scout_workbookcommon_api.UnifiedWorkbookContent(workbook=new_content),
+            content_v2=new_content_v2,
             event_refs=[],
             labels=self.ctx.destination_labels(raw_notebook.metadata.labels, override=labels),
             properties=dict(properties if properties is not None else raw_notebook.metadata.properties),
