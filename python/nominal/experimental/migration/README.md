@@ -77,8 +77,10 @@ Optional flags:
   - Defaults to `migration_state.json` in the current directory.
   - On re-run, already-migrated resources are skipped so it is safe to resume after a failure.
   - Previous state files are automatically versioned (e.g. `migration_state.json` → `migration_state_v2.json`) so no history is lost.
-- `--max-workers <n>` — number of assets/templates to migrate concurrently (default: 1). Start with 2–4
-  workers and adjust based on performance and API rate limits.
+- `--max-workers <n>` — maximum concurrent copies in each phase. The default is 1.
+  After all top-level resources migrate successfully, the same workers copy deferred
+  multi-asset and multi-run workbooks. Retention runs last, if enabled.
+  Start with 2–4 workers and adjust based on performance and rate limits.
 - `--dry-run` — log what would be created without writing anything to the destination tenant or state file.
   Video files are evaluated through the real read path, so the end-of-run skip summary predicts what a
   real run would flag (unusable files, timing payloads) before any bytes move.
@@ -242,7 +244,7 @@ nom migrate copy \
   -vv
 ```
 
-Example — run with parallel top-level migration workers:
+Run with up to four workers per phase.
 
 ```sh
 nom migrate copy \

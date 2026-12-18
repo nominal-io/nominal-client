@@ -9,8 +9,9 @@ import threading
 import time
 from contextlib import contextmanager
 from types import FrameType
-from typing import Callable, Iterator
+from typing import Callable, Iterator, cast
 
+from nominal.core._clientsbunch import ClientsBunch
 from nominal.core.checklist import Checklist
 from nominal.core.dataset import Dataset
 from nominal.core.video import Video
@@ -20,6 +21,7 @@ from nominal.experimental.migration.migrator.asset_migrator import AssetCopyOpti
 from nominal.experimental.migration.migrator.checklist_migrator import ChecklistCopyOptions, ChecklistMigrator
 from nominal.experimental.migration.migrator.dataset_migrator import DatasetCopyOptions, DatasetMigrator
 from nominal.experimental.migration.migrator.video_migrator import VideoMigrator
+from nominal.experimental.migration.migrator.workbook_migrator import WorkbookMigrator
 from nominal.experimental.migration.migrator.workbook_template_migrator import WorkbookTemplateMigrator
 from nominal.experimental.migration.parallel_migration_executor import (
     MigrationTask,
@@ -273,7 +275,20 @@ def run_parallel_migration(runner: MigrationRunner, max_workers: int) -> None:
             # would serialize the full O(state size) tree once per task — quadratic when
             # many small template/checklist tasks settle in a burst.
             run_concurrent(executor, tasks, on_task_complete=debounced_save)
-            runner.migrate_deferred_workbooks(ctx)
+            if max_workers == 1:
+                runner.migrate_deferred_workbooks(ctx)
+            elif runner.asset_inclusion_config.include_workbooks:
+                clients = {
+                    rid: cast(ClientsBunch, resources.asset._clients)
+                    for rid, resources in runner.migration_resources.source_assets.items()
+                }
+                workbooks = WorkbookMigrator(ctx)
+                for label, copies in (
+                    ("multi-asset workbook", workbooks.deferred_asset_workbooks(clients)),
+                    ("multi-run workbook", workbooks.deferred_run_workbooks(clients)),
+                ):
+                    workbook_tasks = (MigrationTask(rid, label, copy) for rid, copy in copies)
+                    run_concurrent(executor, workbook_tasks, max_in_flight=max_workers)
             runner.migrate_retention(ctx)
         executor.shutdown(wait=True)
     except BaseException:

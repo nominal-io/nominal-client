@@ -8,6 +8,7 @@ task failures retry in place (copies resume from migration state), everything el
 from __future__ import annotations
 
 import threading
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -20,6 +21,24 @@ _NO_SLEEP = lambda _delay: None  # noqa: E731
 
 def _reset() -> urllib3.exceptions.ProtocolError:
     return urllib3.exceptions.ProtocolError("Connection broken: ConnectionResetError(104, 'Connection reset by peer')")
+
+
+def test_bounded_tasks_refill_while_an_earlier_task_is_blocked() -> None:
+    """Consume only the current window, then refill it without waiting for a slow sibling."""
+    release = threading.Event()
+    settled = threading.Event()
+
+    def slow() -> None:
+        assert release.wait(timeout=5)
+
+    def tasks() -> Iterator[MigrationTask]:
+        yield MigrationTask("1", "asset", slow)
+        yield MigrationTask("2", "asset", lambda: None)
+        assert settled.is_set()
+        yield MigrationTask("3", "asset", release.set)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        run_concurrent(executor, tasks(), max_in_flight=2, on_task_complete=settled.set)
 
 
 def test_transient_task_failure_is_retried_to_success() -> None:

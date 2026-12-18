@@ -6,7 +6,7 @@ import concurrent.futures
 import logging
 import os
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Iterable, Iterator
 
 from nominal.experimental.migration.utils.retry_utils import retry_transient
 
@@ -35,9 +35,11 @@ def validate_max_workers(max_workers: int) -> int:
 
 def run_concurrent(
     executor: concurrent.futures.ThreadPoolExecutor,
-    tasks: list[MigrationTask],
+    tasks: Iterable[MigrationTask],
     on_task_complete: Callable[[], None] | None = None,
     sleep: Callable[[float], None] | None = None,
+    *,
+    max_in_flight: int | None = None,
 ) -> None:
     """Submit tasks concurrently and raise a RuntimeError listing all failures.
 
@@ -55,24 +57,12 @@ def run_concurrent(
             save, so persistence may lag by up to one debounce interval; unconditional
             saves happen at the signal flush and the runner's final `finally`.
         sleep: Injectable backoff sleep for tests; defaults to time.sleep.
+        max_in_flight: Limit pending futures for large task streams. Defaults to submitting all tasks.
     """
-    if not tasks:
-        return
-
+    if max_in_flight is not None and max_in_flight < 1:
+        raise ValueError("max_in_flight must be positive")
     errors: list[Exception] = []
-    futures = {
-        executor.submit(
-            retry_transient,
-            task.fn,
-            description=f"migration of {task.label} (rid: {task.rid})",
-            max_attempts=TASK_ATTEMPTS,
-            backoff_base_seconds=_TASK_BACKOFF_BASE_SECONDS,
-            sleep=sleep,
-        ): task
-        for task in tasks
-    }
-    for future in concurrent.futures.as_completed(futures):
-        task = futures[future]
+    for task, future in _completed_tasks(executor, tasks, max_in_flight, sleep):
         try:
             future.result()
             logger.info("Completed migration for %s (rid: %s)", task.label, task.rid)
@@ -84,3 +74,30 @@ def run_concurrent(
     if errors:
         error_summary = "; ".join(str(e) for e in errors)
         raise RuntimeError(f"Parallel migration had {len(errors)} failure(s): {error_summary}")
+
+
+def _completed_tasks(
+    executor: concurrent.futures.ThreadPoolExecutor,
+    tasks: Iterable[MigrationTask],
+    max_in_flight: int | None,
+    sleep: Callable[[float], None] | None,
+) -> Iterator[tuple[MigrationTask, concurrent.futures.Future[None]]]:
+    pending: dict[concurrent.futures.Future[None], MigrationTask] = {}
+    for task in tasks:
+        future = executor.submit(
+            retry_transient,
+            task.fn,
+            description=f"migration of {task.label} (rid: {task.rid})",
+            max_attempts=TASK_ATTEMPTS,
+            backoff_base_seconds=_TASK_BACKOFF_BASE_SECONDS,
+            sleep=sleep,
+        )
+        pending[future] = task
+        if len(pending) == max_in_flight:
+            # Refill as soon as any task finishes, even if an earlier task is retrying.
+            done, _ = concurrent.futures.wait(pending, return_when=concurrent.futures.FIRST_COMPLETED)
+            for completed in done:
+                yield pending.pop(completed), completed
+
+    for completed in concurrent.futures.as_completed(pending):
+        yield pending[completed], completed
