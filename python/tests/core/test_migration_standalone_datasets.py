@@ -117,7 +117,9 @@ def test_prep_lists_orphaned_datasets_as_standalone_datasets(tmp_path: Path) -> 
     client = MagicMock()
     client.search_runs.return_value = []
     client.search_workbooks.return_value = []
-    client.search_assets.return_value = [asset]
+    client.search_assets.side_effect = lambda archive_status=ArchiveStatusFilter.NOT_ARCHIVED: (
+        [asset] if archive_status == ArchiveStatusFilter.NOT_ARCHIVED else []
+    )
     client.get_asset.return_value = asset
     client.search_datasets.return_value = [scoped, *orphans]
     client.search_videos.return_value = []
