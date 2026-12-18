@@ -642,7 +642,7 @@ def test_disabled_workbooks_leave_resumed_queues_untouched(tmp_path: Path) -> No
 
 
 def test_parallel_deferred_copies_overlap_and_finish_before_retention(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Both queues run concurrently within each phase and preserve individual failures for resume."""
     monkeypatch.setattr("os.cpu_count", lambda: 2)
@@ -679,12 +679,16 @@ def test_parallel_deferred_copies_overlap_and_finish_before_retention(
 
     asset._clients.notebook.get.side_effect = read
     with (
+        caplog.at_level(logging.INFO),
         patch.object(AssetMigrator, "copy_from", side_effect=record_mappings),
         patch.object(runner, "migrate_retention", side_effect=check_retention) as retention,
     ):
         run_parallel_migration(runner, max_workers=2)
     retention.assert_called_once()
     assert asset._clients.notebook.get.call_count == 4
+    assert f"Failed to copy deferred workbook (rid: {_wb_rid(3)})" in caplog.messages
+    assert f"Migrated multi-run workbook {_wb_rid(4)}" in caplog.messages
+    assert not any("Completed migration for multi-" in message for message in caplog.messages)
 
 
 def test_deferred_interrupt_saves_pending_workbooks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

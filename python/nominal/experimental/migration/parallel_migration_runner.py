@@ -25,6 +25,7 @@ from nominal.experimental.migration.migrator.workbook_migrator import WorkbookMi
 from nominal.experimental.migration.migrator.workbook_template_migrator import WorkbookTemplateMigrator
 from nominal.experimental.migration.parallel_migration_executor import (
     MigrationTask,
+    run_bounded,
     run_concurrent,
     validate_max_workers,
 )
@@ -283,12 +284,8 @@ def run_parallel_migration(runner: MigrationRunner, max_workers: int) -> None:
                     for rid, resources in runner.migration_resources.source_assets.items()
                 }
                 workbooks = WorkbookMigrator(ctx)
-                for label, copies in (
-                    ("multi-asset workbook", workbooks.deferred_asset_workbooks(clients)),
-                    ("multi-run workbook", workbooks.deferred_run_workbooks(clients)),
-                ):
-                    workbook_tasks = (MigrationTask(rid, label, copy) for rid, copy in copies)
-                    run_concurrent(executor, workbook_tasks, max_in_flight=max_workers)
+                run_bounded(executor, max_workers, workbooks.deferred_asset_workbooks(clients))
+                run_bounded(executor, max_workers, workbooks.deferred_run_workbooks(clients))
             runner.migrate_retention(ctx)
         executor.shutdown(wait=True)
     except BaseException:

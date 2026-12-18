@@ -237,15 +237,15 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
 
     def migrate_deferred_workbooks(self, source_clients_by_asset_rid: dict[str, ClientsBunch]) -> None:
         """Copy pending workbooks after the asset and run mappings are complete."""
-        for _, copy in self.deferred_asset_workbooks(source_clients_by_asset_rid):
+        for copy in self.deferred_asset_workbooks(source_clients_by_asset_rid):
             copy()
-        for _, copy in self.deferred_run_workbooks(source_clients_by_asset_rid):
+        for copy in self.deferred_run_workbooks(source_clients_by_asset_rid):
             copy()
 
     def deferred_asset_workbooks(
         self, source_clients_by_asset_rid: Mapping[str, ClientsBunch]
-    ) -> Iterator[tuple[str, Callable[[], None]]]:
-        """Yield each pending multi-asset workbook RID and its copy operation."""
+    ) -> Iterator[Callable[[], None]]:
+        """Yield each pending multi-asset workbook copy operation."""
         state = self.ctx.migration_state
         pending = state.pending_multi_asset_workbooks.copy()
         if not pending:
@@ -263,11 +263,11 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
         for rid, assets in pending.items():
             clients = self._resolve_source_clients(rid, assets, source_clients_by_asset_rid)
             if clients is not None:
-                yield rid, partial(copy, rid, clients)
+                yield partial(copy, rid, clients)
 
     def deferred_run_workbooks(
         self, source_clients_by_asset_rid: Mapping[str, ClientsBunch]
-    ) -> Iterator[tuple[str, Callable[[], None]]]:
+    ) -> Iterator[Callable[[], None]]:
         """Yield multi-run copies after the asset queue finishes. A resumed workbook may be in both."""
         state = self.ctx.migration_state
         pending = state.pending_multi_run_workbooks.copy()
@@ -294,7 +294,7 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
             elif clients is None:
                 logger.warning("No source assets available to fetch multi-run workbook %s — skipping", rid)
             else:
-                yield rid, partial(copy, rid, clients)
+                yield partial(copy, rid, clients)
 
     def _copy_deferred_workbook(
         self, workbook_rid: str, source_clients: ClientsBunch, options: WorkbookCopyOptions
