@@ -93,8 +93,8 @@ The wheel uses the Python 3.11 stable ABI (`cp311-abi3`). From the repository
 root, build a release wheel or run the binding tests against a local development build.
 
 ```sh
-just --justfile streaming/justfile python::build
-just --justfile streaming/justfile python::test
+just streaming::python::build
+just streaming::python::test
 ```
 
 The tests include NumPy arrays. Importing the binding and passing lists work without
@@ -105,7 +105,7 @@ NumPy. See [binding development](https://github.com/nominal-io/nominal-client/bl
 Use the release profile for measurements. From the repository root, run
 
 ```sh
-just --justfile streaming/justfile python::dev release
+just streaming::python::dev release
 uv run --no-project --python streaming/.venv python streaming/py-nominal-streaming/benchmarks/enqueue_batch.py
 ```
 

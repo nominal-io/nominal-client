@@ -1,8 +1,24 @@
 set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 
-# List the recipes
+[private]
 default:
     @just --list
+
+# Build the Rust SDK and CLI.
+build:
+    cargo build --locked -p nominal -p nominal-cli
+
+# Run Rust SDK and CLI tests, including doctests.
+test:
+    cargo test --locked -p nominal -p nominal-cli --all-features
+
+# Check formatting and lint the Rust SDK and CLI.
+check:
+    cargo fmt -p nominal -p nominal-cli --check
+    cargo clippy --locked -p nominal -p nominal-cli --all-targets --all-features -- -D warnings
+
+# Check and test the Rust SDK and CLI.
+verify: check test
 
 docs-group := 'rust-docs'
 docs-watch := '--watch nominal/src --watch nominal-cli/src'

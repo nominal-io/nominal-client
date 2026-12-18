@@ -8,6 +8,11 @@ Run these commands from the repository root. Install Rust, uv, and the
 sudo apt install pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev libssl-dev
 ```
 
+Run `just video::verify` for lint and tests together. Use `just video::check` for
+Ruff, Rust formatting and Clippy, or `just video::check-python` for the Python
+files alone. Only the Python lint command works without the native prerequisites.
+See the [root lint setup](../CONTRIBUTING.md#linting) for the pinned Rust tools.
+
 ## Rust
 
 `nominal_video` inherits dependencies from the root Cargo workspace. Run the

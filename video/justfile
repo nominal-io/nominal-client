@@ -4,6 +4,21 @@ set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 export UV_PROJECT_ENVIRONMENT := source_directory() / ".venv"
 run := "uv run --project .. --no-sync"
 
+[private]
+default:
+    @just --list
+
+# Check the Python wrappers, stubs and tests with the video package settings.
+check-python:
+    uv run --project .. --locked --isolated --only-group dev ruff check --config pyproject.toml python tests
+
+# Check video formatting, Clippy and Python lint.
+check: check-python
+    just --justfile ../justfile _lint-rust nominal_video
+
+# Check and test the video crate, binding and SDK adapter.
+verify: check test
+
 # Install the SDK and rebuild the local extension from the root lockfiles.
 dev:
     uv sync --project .. --locked --group bindings --no-install-package nominal-video
