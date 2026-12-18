@@ -55,14 +55,21 @@ html_copy_source = False
 html_context = {
     "source_type": "github",
     "source_user": "nominal-io",
-    "source_repo": "nominal-streaming",
+    "source_repo": "nominal-client",
     "source_version": "main",
-    "source_docs_path": "/docs/",
+    "source_docs_path": "/streaming/docs/",
 }
-# the page's contents and its edit link, without Shibuya's card of the repo's stars and forks
-html_sidebars = {"**": ["sidebars/localtoc.html", "sidebars/edit-this-page.html"]}
+# Only the reference landing page is checked in. Generated pages have no source file to edit.
+page_sidebar = ["sidebars/localtoc.html", "sidebars/edit-this-page.html"]
+html_sidebars = {
+    "*": page_sidebar,
+    "guides/**": page_sidebar,
+    "examples/**": page_sidebar,
+    "ref/index": page_sidebar,
+    "ref/*/**": ["sidebars/localtoc.html"],
+}
 html_theme_options = theme_options(
-    github_url="https://github.com/nominal-io/nominal-streaming",
+    github_url="https://github.com/nominal-io/nominal-client",
     nav_links=[
         {"title": "Quickstart", "url": "index"},
         {"title": "Guides", "url": "guides/index"},

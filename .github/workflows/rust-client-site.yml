@@ -1,0 +1,36 @@
+name: Rust SDK and CLI docs artifact
+
+# The hub looks up the latest successful run of each site's workflow independently.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/rust-client-site.yml'
+      - '.github/workflows/rust-docs.yml'
+      - 'justfile'
+      - 'native-docs.just'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - 'Cargo.lock'
+      - '**/Cargo.toml'
+      - 'rust/client/justfile'
+      - 'rust/client/docs/**'
+      - 'rust/client/nominal/src/**'
+      - 'rust/client/nominal*/build.rs'
+      - 'rust/client/nominal-cli/src/**'
+      - 'streaming/nominal-streaming/build.rs'
+      - 'streaming/nominal-streaming/src/**'
+  schedule:
+    - cron: '17 4 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  site:
+    uses: ./.github/workflows/rust-docs.yml
+    with:
+      project: client
