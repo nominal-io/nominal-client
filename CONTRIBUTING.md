@@ -1,5 +1,23 @@
 Developer workflows are run with [`just`](https://github.com/casey/just). You can use `just -l` to list commands, and view the `justfile` for the commands.
 
+## Linting
+
+Run `just lint` from the root to check changes since the merge base with `origin/main`,
+including local edits and new files. Use `--base origin/<branch>` for a stacked PR,
+`--explain` to inspect the selection, or `--all` to check every package.
+
+Cargo supplies the dependency graph. Changing the CLI checks the CLI alone. Changing
+the streaming crate also checks the Rust SDK, CLI, Python binding and its SDK consumers.
+The SDK and extensions share a Ruff configuration. The binding uses its own configuration
+in `streaming/py-nominal-streaming/`. A root lock or manifest change checks both.
+
+For a first run, `just lint --all --install-tools` installs the pinned Rust formatter,
+cargo-machete and Taplo alongside Clippy. It also uses Go to run actionlint. For subsequent
+workflow checks, install actionlint or keep passing `--install-tools`. Python tools use the root `uv.lock`.
+
+GitHub Actions runs the selected Python, Rust and configuration checks in parallel.
+`Lint` verifies the results. A skipped check is valid only when the selector left it out.
+
 ## Python
 
 We use `uv` for packaging and developing. This repository is a uv workspace: the root package is `nominal`, and extension distributions live in `python/packages/`. Add a dependency with `uv add dep`, `uv add --dev dep` for a dev dependency, or `uv add --package PACKAGE dep` when the dependency belongs to a workspace package.
