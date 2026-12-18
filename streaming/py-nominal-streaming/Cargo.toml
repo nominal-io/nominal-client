@@ -19,15 +19,15 @@ pyo3 = { version = "0.30", features = [
 ] }
 
 nominal-api = { workspace = true }
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 
 # Logging setup
-tracing = "0.1"
+tracing = { workspace = true }
 
 nominal-streaming = { workspace = true, features = ["logging"] }
 
-anyhow = "1"
-crossbeam-channel = "0.5"
+anyhow = { workspace = true }
+crossbeam-channel = { workspace = true }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }

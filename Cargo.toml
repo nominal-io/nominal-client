@@ -1,21 +1,42 @@
 [workspace]
 members = [
-    "rust/client/nominal",
-    "rust/client/nominal-cli",
-    "streaming/nominal-streaming",
-    "streaming/py-nominal-streaming",
+  "rust/client/nominal",
+  "rust/client/nominal-cli",
+  "streaming/nominal-streaming",
+  "streaming/py-nominal-streaming",
 ]
 # Maturin builds the Python extension separately.
 default-members = [
-    "rust/client/nominal",
-    "rust/client/nominal-cli",
-    "streaming/nominal-streaming",
+  "rust/client/nominal",
+  "rust/client/nominal-cli",
+  "streaming/nominal-streaming",
 ]
 resolver = "2"
 
 [workspace.dependencies]
+anyhow = "1"
+bytes = "1"
+chrono = "0.4.44"
+conjure-error = "5.18"
+conjure-http = "5.18"
+conjure-object = "5.18"
+crossbeam-channel = "0.5.15"
+dirs = "7"
+futures = "0.3"
 nominal-api = "0.1558.0"
 nominal-streaming = { path = "streaming/nominal-streaming", version = "0.12.1" }
+# The SDK and CLI share the 0.12 TLS configuration. Streaming uses reqwest 0.13.
+reqwest = { version = "0.12", default-features = false, features = [
+  "http2",
+  "rustls-tls-native-roots",
+] }
+serde_json = "1.0.150"
+tempfile = "3"
+thiserror = "2"
+tokio = "1"
+tracing = "0.1"
+url = "2.5.8"
+wiremock = "=0.6.5"
 
 # Retain debug information for the streaming library and its Python extension.
 [profile.release.package.nominal-streaming]
