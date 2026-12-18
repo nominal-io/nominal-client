@@ -617,6 +617,83 @@ def test_long_native_numeric_export_uses_complete_counts(
     compute.assert_called_once()
 
 
+@pytest.mark.parametrize("missing_error", ["LogicalSeries:UnableToResolve", "Compute:SelectSeriesResolvedNoChannels"])
+@pytest.mark.parametrize("batch_duration", [None, datetime.timedelta(seconds=10)])
+def test_derived_tag_selects_only_matching_channels_despite_zero_series_counts(
+    missing_error,
+    batch_duration,
+    mock_client,
+    mock_clients,
+    make_channel,
+    make_enriched_dataset,
+    make_series_count_response,
+    make_compute_result,
+    make_numeric_response,
+):
+    """A derived input can add a tag that does not exist on the stored series."""
+    stored = make_channel("stored", data_source="physical")
+    derived = make_channel("derived", data_source="view")
+    other = make_channel("other", data_source="view")
+    unsized = make_channel("unsized", data_source="view")
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([0, 0, 0, 0])
+    mock_client._clients.compute.BatchComputeWithUnits.return_value.results = [
+        make_compute_result(success=make_numeric_response([3])),
+        make_compute_result(error=missing_error),
+        # Open-ended ranges can fail sizing even though the series can be exported.
+        make_compute_result(error="Compute:ResolutionIntervalTooSmallForRange"),
+    ]
+    mock_client._clients.catalog.get_enriched_datasets.return_value = [
+        make_enriched_dataset("physical"),
+        make_enriched_dataset("view", derived_definition=MagicMock()),
+    ]
+    tags = {"source": "daq1"}
+    plan = PolarsExportHandler(mock_client)._compute_export_jobs(
+        [stored, derived, other, unsized],
+        Bounds(0, TEN_SECONDS_NS - 1),
+        tags=tags,
+        batch_duration=batch_duration,
+    )
+    (job,) = (job for window in plan for job in window)
+    assert job.raw_kind is None
+    assert list(job.channels) == [derived, unsized]
+    assert job.tags == tags
+    mock_client._clients.compute.BatchComputeWithUnits.assert_called_once()
+
+
+def test_derived_tag_check_supplies_the_window_estimate(
+    mock_client,
+    mock_clients,
+    make_channel,
+    make_enriched_dataset,
+    make_series_count_response,
+    make_compute_result,
+    make_numeric_response,
+):
+    """Channels with stored and derived tags share a catalog lookup and each contribute one rate."""
+    channels = [make_channel(name, data_source="view") for name in ("stored_tag", "added_tag")]
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 0])
+    catalog = mock_client._clients.catalog.get_enriched_datasets
+    catalog.return_value = [make_enriched_dataset("view", derived_definition=MagicMock())]
+    compute = mock_client._clients.compute.BatchComputeWithUnits
+    compute.side_effect = [
+        MagicMock(results=[make_compute_result(success=make_numeric_response([count]))]) for count in (8, 2)
+    ]
+
+    plan = PolarsExportHandler(mock_client, points_per_dataframe=5, points_per_request=10)._compute_export_jobs(
+        channels, Bounds(0, TEN_SECONDS_NS), tags={"source": "daq1"}
+    )
+    jobs = [job for window in plan for job in window]
+    assert [job.bounds for job in jobs] == [Bounds(0, 4_999_999_999), Bounds(5_000_000_000, TEN_SECONDS_NS)]
+    # With a point budget, the faster channel goes first even when its rate came from tag resolution.
+    for job in jobs:
+        assert job.raw_kind is None
+        assert [ch.name for ch in job.channels] == ["added_tag", "stored_tag"]
+    catalog.assert_called_once()
+    inputs = [item for call in compute.call_args_list for item in call.args[0].inputs]
+    assert len(inputs) == 2
+    assert inputs[0] != inputs[1]
+
+
 def test_raw_jobs_require_plain_dataset_and_single_series(
     mock_client, mock_clients, make_channel, make_enriched_dataset, make_series_count_response
 ):

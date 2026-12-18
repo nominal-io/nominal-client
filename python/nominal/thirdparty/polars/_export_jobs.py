@@ -12,7 +12,6 @@ of two sources:
 
 from __future__ import annotations
 
-import collections
 import json
 import logging
 import tempfile
@@ -118,7 +117,10 @@ _RAW_SOURCES: dict[frozenset[str], RawSource] = {
 
 
 def raw_sources(
-    client: NominalClient, channels: Sequence[Channel], tags: Mapping[str, str]
+    client: NominalClient,
+    by_dataset: Mapping[str, Sequence[Channel]],
+    datasets: Sequence[scout_catalog.EnrichedDataset],
+    tags: Mapping[str, str],
 ) -> tuple[dict[tuple[str, str], RawSource], set[tuple[str, str]]]:
     """Map each channel that raw SQL can export to its point table, keyed by dataset RID and name.
 
@@ -131,19 +133,12 @@ def raw_sources(
     Raises:
         ValueError: If a listed channel cannot be read losslessly from the supported point tables.
     """
-    by_dataset: dict[str, list[Channel]] = collections.defaultdict(list)
-    for ch in channels:
-        by_dataset[ch.data_source].append(ch)
-    if not by_dataset:
-        return {}, set()
     sources = {}
     single_tag_set = set()
-    clients = client._clients
-    # The enriched catalog records external connections, which the gRPC dataset message omits.
-    request = scout_catalog.GetDatasetsRequest(dataset_rids=list(by_dataset))
-    for ds in clients.catalog.get_enriched_datasets(clients.auth_header, request):
+    for ds in datasets:
         if (
-            ds.derived_definition is not None
+            ds.rid not in by_dataset
+            or ds.derived_definition is not None
             or ds.external_connection_metadata is not None
             or ds.default_group_by_and_aggregation_config is not None
         ):

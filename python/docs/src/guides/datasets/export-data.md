@@ -183,7 +183,7 @@ for duration in (None, timedelta(minutes=2)):
 ## Filter by tags
 
 A run or asset can select part of a dataset by [tags](/guides/streaming/overview.md#add-tags-to-filter-data-in-a-run-or-asset).
-Exports don't apply that selection automatically, so pass the same tags:
+Exports don't apply that selection automatically, so pass the same tags. For derived datasets, the client checks tags added by the definition with compute. A channel without a matching series can then be skipped without losing the other channels.
 
 ```python
 for df in PolarsExportHandler(client).export(channels, start=run.start, end=end, tags={"test_id": "flight-042"}):

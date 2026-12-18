@@ -201,6 +201,46 @@ def _estimate_response(
     return _sample_estimate([p.timestamp for p in samples.samples], bool(samples.next_page_token), span_ns, budget)
 
 
+def _series_summaries(
+    client: NominalClient,
+    ranges: Sequence[tuple[Channel, Bounds]],
+    tags: Mapping[str, str] | None,
+) -> compute_pb2.BatchComputeWithUnitsResponse:
+    """Evaluate the filtered series individually so a missing series does not mask its peers."""
+    request = compute_pb2.BatchComputeWithUnitsRequest(
+        inputs=[
+            ch._series_summary_input(bounds.start, bounds.end, tags, buckets=_RATE_BUCKETS) for ch, bounds in ranges
+        ]
+    )
+    with translate_grpc_errors():
+        return client._clients.compute.BatchComputeWithUnits(request)
+
+
+def resolve_derived_tags(
+    client: NominalClient,
+    candidates: Iterable[Channel],
+    bounds: Bounds,
+    tags: Mapping[str, str],
+    point_budget: int | None,
+) -> dict[tuple[str, str], PointEstimate | None]:
+    """Keep possible matches for tags added by a derived definition, along with any usable sizes."""
+    matches = {}
+    for batch in batched(candidates, SAMPLE_BATCH_SIZE):
+        response = _series_summaries(client, [(ch, bounds) for ch in batch], tags)
+        for ch, result in zip(batch, response.results, strict=True):
+            # One unresolved series rejects an entire compute export. Only omit confirmed misses.
+            if result.outcome.failure.error_type in (
+                "LogicalSeries:UnableToResolve",
+                "Compute:SelectSeriesResolvedNoChannels",
+            ):
+                continue
+            size = None
+            if result.outcome.HasField("success"):
+                size = _estimate_response(result.outcome.success, bounds.duration, _RATE_BUCKETS, point_budget)
+            matches[ch.data_source, ch.name] = size
+    return matches
+
+
 def sample_sizes(
     client: NominalClient,
     ranges: Sequence[tuple[Channel, Bounds]],
@@ -208,14 +248,8 @@ def sample_sizes(
     point_budget: int | None = None,
 ) -> dict[tuple[str, str], PointEstimate]:
     """Sample channel rates and retain complete totals when the response includes them."""
-    request = compute_pb2.BatchComputeWithUnitsRequest(
-        inputs=[
-            ch._series_summary_input(bounds.start, bounds.end, tags, buckets=_RATE_BUCKETS) for ch, bounds in ranges
-        ]
-    )
     try:
-        with translate_grpc_errors():
-            response = client._clients.compute.BatchComputeWithUnits(request)
+        response = _series_summaries(client, ranges, tags)
     except Exception:
         logger.warning("Could not sample %d channels for export sizing", len(ranges), exc_info=True)
         return {}
@@ -238,6 +272,7 @@ def estimate_export_sizes(
     tags: Mapping[str, str] | None,
     num_workers: int,
     point_budget: int | None,
+    known_sizes: Mapping[tuple[str, str], PointEstimate | None],
 ) -> dict[tuple[str, str], PointEstimate]:
     """Estimate every channel's peak rate, leaving out channels confirmed to have no samples.
 
@@ -249,12 +284,12 @@ def estimate_export_sizes(
     """
     # The service allows 500 channel computations in flight. Two batches of 200 leave headroom.
     sample = functools.partial(sample_sizes, client, tags=tags, point_budget=point_budget)
+    # A failed tag summary is still a completed lookup. Only sample channels we have not checked.
+    sizes = {key: size for key, size in known_sizes.items() if size is not None}
+    remaining = ((ch, bounds) for ch in channels if (ch.data_source, ch.name) not in known_sizes)
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(num_workers, 2)) as pool:
-        sizes = {
-            key: size
-            for batch in pool.map(sample, batched(((ch, bounds) for ch in channels), SAMPLE_BATCH_SIZE))
-            for key, size in batch.items()
-        }
+        for batch in pool.map(sample, batched(remaining, SAMPLE_BATCH_SIZE)):
+            sizes.update(batch)
 
     positive = {key: size for key, size in sizes.items() if size.peak_rate}
     unknown = [(ch.data_source, ch.name) for ch in channels if (ch.data_source, ch.name) not in sizes]

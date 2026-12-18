@@ -25,6 +25,8 @@ import threading
 import time
 from typing import Iterable, Iterator, Mapping, Self, Sequence
 
+from nominal_api import scout_catalog
+
 import polars as pl
 from nominal._utils.iterator_tools import batched
 from nominal.core._utils.api_tools import build_compute_tag_filter
@@ -56,6 +58,7 @@ from nominal.thirdparty.polars._point_counts import (
     PointEstimate,
     estimate_export_sizes,
     refine_bursts,
+    resolve_derived_tags,
     sample_sizes,
     windows,
 )
@@ -113,6 +116,33 @@ def _total_points(sizes: Iterable[PointEstimate]) -> int | None:
             return None
         total += size.total
     return total
+
+
+@dataclasses.dataclass(frozen=True)
+class _ChannelSelection:
+    """Full-range source decisions and estimates shared by all windows of one export."""
+
+    channels: list[Channel]
+    sources: dict[_ChannelKey, RawSource]
+    single_series: set[_ChannelKey]
+    ambiguous: set[_ChannelKey]
+    known_sizes: dict[_ChannelKey, PointEstimate | None]
+
+    def group_by_source(
+        self, sizes: Mapping[_ChannelKey, PointEstimate] | None, *, full_range: bool
+    ) -> Iterator[tuple[RawSource | None, list[Channel]]]:
+        """Group channels that can share a request, keeping each mixed numeric dtype decision separate."""
+        groups: dict[tuple[str, RawSource | None, str | None], list[Channel]] = collections.defaultdict(list)
+        for channel in self.channels:
+            key = _key(channel)
+            if sizes is not None and key not in sizes:
+                continue  # A successful summary found no samples.
+            # When a single window covers the whole range, the known multi-series count requires compute.
+            kind = None if full_range and key in self.ambiguous else self.sources.get(key)
+            alone = channel.name if kind == "mixed_numeric" else None
+            groups[channel.data_source, kind, alone].append(channel)
+        for (_, kind, _), channels in groups.items():
+            yield kind, channels
 
 
 @dataclasses.dataclass(frozen=True)
@@ -297,6 +327,49 @@ class PolarsExportHandler:
         self._channels_per_request = channels_per_request
         self._num_workers = num_workers
 
+    def _select_channels(
+        self, channels: Sequence[Channel], time_range: Bounds, tags: Mapping[str, str], *, decimated: bool
+    ) -> _ChannelSelection:
+        """Use one catalog lookup for raw SQL eligibility and tags added by derived datasets."""
+        matches = _channels_with_series_counts(
+            channels,
+            tags=tags,
+            start_time=time_range.start,
+            end_time=time_range.end,
+            num_workers=min(self._num_workers, 4),
+            batch_size=_SERIES_COUNT_BATCH_SIZE,
+        )
+        matched = {_key(ch) for ch, _ in matches}
+        missing = [ch for ch in channels if _key(ch) not in matched] if tags else []
+        # Only verified, full-resolution channels are eligible for SQL.
+        raw_candidates: dict[str, list[Channel]] = collections.defaultdict(list)
+        for channel, count in matches:
+            if count is not None and not decimated:
+                raw_candidates[channel.data_source].append(channel)
+        dataset_rids = raw_candidates.keys() | {ch.data_source for ch in missing}
+        datasets: Sequence[scout_catalog.EnrichedDataset] = []
+        if dataset_rids:
+            # The enriched catalog records external connections, which the gRPC dataset message omits.
+            clients = self._client._clients
+            request = scout_catalog.GetDatasetsRequest(dataset_rids=sorted(dataset_rids))
+            datasets = clients.catalog.get_enriched_datasets(clients.auth_header, request)
+
+        derived = {ds.rid for ds in datasets if ds.derived_definition is not None}
+        candidates = (ch for ch in missing if ch.data_source in derived)
+        resolved = resolve_derived_tags(self._client, candidates, time_range, tags, self._points_per_request)
+        matched.update(resolved)
+
+        sources, single_tag_set = raw_sources(self._client, raw_candidates, datasets, tags)
+        multi_series = {_key(ch) for ch, count in matches if count is not None and count > 1}
+        return _ChannelSelection(
+            channels=[ch for ch in channels if _key(ch) in matched],
+            sources=sources,
+            # Only single-series raw channels can use a summary to bound the entire export.
+            single_series={key for key, kind in sources.items() if kind != "mixed_numeric"} - multi_series,
+            ambiguous=multi_series - single_tag_set,
+            known_sizes=resolved,
+        )
+
     def _compute_export_jobs(
         self,
         channels: Sequence[Channel],
@@ -310,8 +383,8 @@ class PolarsExportHandler:
     ) -> Iterator[Iterator[_ExportJob]]:
         """Plan the export and yield the jobs of each output window, in time order.
 
-        Channel grouping is decided once. The jobs of a window are only built when that window is
-        consumed, so a long export does not hold its whole plan in memory.
+        Plan each channel group once. Expand its time slices and split long queries only as
+        each window is consumed, so a long export does not hold its whole plan in memory.
 
         `channels` is expected to be already filtered to exportable data types by the caller.
         """
@@ -319,62 +392,37 @@ class PolarsExportHandler:
         tags = dict(tags or {})
         reserved_names = frozenset(ch.name for ch in channels) if join_batches else frozenset()
 
-        matches = _channels_with_series_counts(
-            channels,
-            tags=tags,
-            start_time=time_range.start,
-            end_time=time_range.end,
-            num_workers=min(self._num_workers, 4),
-            batch_size=_SERIES_COUNT_BATCH_SIZE,
+        selection = self._select_channels(
+            channels, time_range, tags, decimated=buckets is not None or resolution is not None
         )
-        if not matches:
+        channels = selection.channels
+        if not channels:
             return
-
-        # Decimated and unverified channels need compute. Multiple files can share one tag set.
-        channels = [ch for ch, _ in matches]
-        multi_series = {_key(ch) for ch, count in matches if count is not None and count > 1}
-        decimated = buckets is not None or resolution is not None
-        counted = [ch for ch, count in matches if count is not None]
-        sources, single_tag_set = ({}, set()) if decimated else raw_sources(self._client, counted, tags)
-        ambiguous = multi_series - single_tag_set
-        # Only single-series raw channels can use a summary to bound the entire export.
-        single_series = {key for key, kind in sources.items() if kind != "mixed_numeric"} - multi_series
-
-        window_ns, sizes = self._window_size(
-            channels,
-            time_range,
-            tags,
-            batch_duration,
-            sources,
-            join_batches=join_batches,
-            all_single_series=len(single_series) == len(channels),
-            ambiguous_tags=bool(ambiguous),
-        )
+        single_series = selection.single_series
+        window_ns, sizes = self._window_size(selection, time_range, tags, batch_duration, join_batches=join_batches)
 
         budget = self._points_per_request
         if budget is not None and sizes and single_series:
             candidates = (ch for ch in channels if _key(ch) in single_series)
             refine_bursts(self._client, candidates, sizes, tags, time_range, window_ns, budget)
 
-        # Group by dataset and table. A mixed numeric channel needs its own dtype decision.
-        compatible: dict[tuple[str, RawSource | None, str | None], list[Channel]] = collections.defaultdict(list)
-        for channel in channels:
-            key = _key(channel)
-            if sizes is not None and key not in sizes:
-                continue  # A successful summary found no samples.
-            kind = sources.get(key)
-            if key in ambiguous and window_ns >= time_range.duration:
-                kind = None  # The whole-range count already applies to this job.
-            alone = channel.name if kind == "mixed_numeric" else None
-            compatible[channel.data_source, kind, alone].append(channel)
-        if not compatible:
-            return
-
+        full_range = window_ns >= time_range.duration
         groups = []
-        for (_, kind, _), compatible_channels in compatible.items():
-            for batch, oversized in self._channel_groups(compatible_channels, sizes, window_ns, single_series):
-                recheck = frozenset(ch.name for ch in batch if _key(ch) in ambiguous)
-                groups.append((batch, kind, recheck, oversized))
+        for kind, compatible in selection.group_by_source(sizes, full_range=full_range):
+            for batch, oversized in self._channel_groups(compatible, sizes, window_ns, single_series):
+                job = _ExportJob(
+                    batch,
+                    time_range,
+                    tags,
+                    buckets,
+                    resolution,
+                    raw_kind=kind,
+                    ambiguous_channels=frozenset(ch.name for ch in batch if _key(ch) in selection.ambiguous),
+                    reserved_names=reserved_names,
+                )
+                groups.append((job, oversized))
+        if not groups:
+            return
         logger.debug(
             "Export plan: %d channels, window %.3fs, %d channel groups, %d workers, planning %.3fs",
             len(channels),
@@ -385,39 +433,26 @@ class PolarsExportHandler:
         )
 
         def jobs_for_window(window: Bounds) -> Iterator[_ExportJob]:
-            for batch, kind, recheck, oversized in groups:
+            for job, oversized in groups:
                 slices = (
                     oversized.request_slices(window, budget)
                     if oversized is not None and budget is not None
                     else (window,)
                 )
                 for bounds in slices:
-                    job = _ExportJob(
-                        batch,
-                        bounds,
-                        tags,
-                        buckets,
-                        resolution,
-                        raw_kind=kind,
-                        ambiguous_channels=recheck,
-                        reserved_names=reserved_names,
-                    )
-                    yield from job.fit_query_limit()
+                    yield from dataclasses.replace(job, bounds=bounds).fit_query_limit()
 
         for window in windows(time_range, window_ns):
             yield jobs_for_window(window)
 
     def _window_size(
         self,
-        channels: Sequence[Channel],
+        selection: _ChannelSelection,
         bounds: Bounds,
         tags: Mapping[str, str],
         duration: datetime.timedelta | None,
-        sources: Mapping[_ChannelKey, RawSource],
         *,
         join_batches: bool,
-        all_single_series: bool,
-        ambiguous_tags: bool,
     ) -> tuple[int, dict[_ChannelKey, PointEstimate] | None]:
         """Return the window length in nanoseconds and per-channel sizes if rates were sampled.
 
@@ -432,9 +467,12 @@ class PolarsExportHandler:
         if fixed_ns is not None and self._points_per_request is None:
             return fixed_ns, None
 
+        channels = selection.channels
+        sources = selection.sources
+        all_single_series = len(selection.single_series) == len(channels)
         no_size_options = fixed_ns is None and self._points_per_request is None and self._points_per_dataframe is None
         if not join_batches and no_size_options and all(_key(ch) in sources for ch in channels):
-            if ambiguous_tags or "mixed_numeric" in sources.values():
+            if selection.ambiguous or "mixed_numeric" in sources.values():
                 window_ns = _SHORT_WINDOW_NS
             elif not all_single_series or any(kind in ("points_string", "logs") for kind in sources.values()):
                 window_ns = _NATIVE_WINDOW_NS
@@ -449,6 +487,7 @@ class PolarsExportHandler:
             tags,
             self._num_workers,
             point_budget=self._points_per_request,
+            known_sizes=selection.known_sizes,
         )
         if fixed_ns is not None:
             return fixed_ns, sizes
