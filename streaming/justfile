@@ -1,47 +1,49 @@
 # Set shell for Windows OSs:
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
-# Rust specific commands
+# Streaming crate and binding crate.
 mod rust
 
-# Python specific commands
+# Python binding and SDK adapter.
 mod python
 
-######################
-# Repo-wide Commands #
-######################
-
-# List available commands by default
+[private]
 default:
     @just --list
 
-# Install all necessary dependencies for building and running code
+# Install the Rust tools, local binding and Taplo.
 install: rust::install python::install install-toml
 
-# Build all crates / packages
+# Build the streaming library, source archive and wheel.
 build: rust::build python::build
 
-# Build / prepare development environment
-dev: rust::build python::dev
+# Build and install the local extension with the Python SDK.
+dev: python::dev
 
-# Check formatting / codestyle and run linting
-check: rust::check python::check check-toml
+# Test both crates, the Python binding and the SDK adapter.
+test: rust::test python::test python::test-sdk
 
-# Fix formatting / codestyle
+# Check and test streaming with the local extension.
+verify: check test
+
+# Check Rust, Python and TOML, including Clippy.
+check: rust::check rust::lint python::check check-toml
+
+# Format Rust, Python and TOML and apply Ruff fixes.
 fix: rust::fix python::fix fix-toml
 
-# Clean cached artifacts
+# Clean streaming build artifacts and cached wheels.
 clean: rust::clean python::clean
 
-# Install the pinned TOML formatter
+# Install the pinned TOML formatter.
 install-toml:
     cargo install taplo-cli --version 0.10.0 --locked
 
-# Check repository TOML formatting
+# Check streaming TOML formatting.
 check-toml:
     taplo format --check
 
-# Apply repository TOML formatting
+# Format streaming TOML files.
 fix-toml:
     taplo format
 

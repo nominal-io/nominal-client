@@ -45,6 +45,7 @@ the shared standards above.
 | --- | --- |
 | Change a shared dependency, manifest or lockfile | Trace affected consumers from the [Cargo](Cargo.toml) or [uv](pyproject.toml) workspace. Check member requirements, enabled features or extras, and what each affected package publishes. Follow the language guides below. |
 | Change a Rust crate, Cargo dependency or nomctl command | [Rust guidance](rust/AGENTS.md), affected crate manifest and callers |
+| Change video or the SDK video adapter | [Video guidance](video/AGENTS.md), affected pipeline, binding and SDK callers |
 | Change streaming or the SDK stream adapter | [Streaming guidance](streaming/AGENTS.md), [binding guide](streaming/py-nominal-streaming/AGENTS.md) for PyO3 and Python consumers, [streaming review skill](.agents/skills/reviewing-streaming-changes/SKILL.md) for writer behavior |
 | Write or review Python code, imports, dependencies, or performance | [Python quality](.agents/conventions/python.md), affected distribution's `pyproject.toml` and callers |
 | Change a Python SDK operation, API, result, conversion, or failure contract | [SDK contracts](.agents/conventions/sdk.md), relevant callers and neighboring wrappers |
@@ -74,9 +75,9 @@ which behavior is intended; do not silently skip the policy or claim full confor
 These instructions guide implementation and local review as well as CI review. Start with
 `CONTRIBUTING.md` and `just --list` for setup and commands; do not maintain a second set of
 build commands here. The root uv workspace owns the Python SDK and its extensions.
-Its lockfile also pins binding tools. The local binding builds in a separate environment
-so it can coexist with the SDK's released wheel.
-The Rust SDK, CLI, streaming library and Python binding share the root Cargo workspace.
+Its lockfile also pins binding tools. Each local binding has its own environment
+so the SDK can keep using the released wheels. The Rust SDK, CLI, streaming crates
+and video crate share the root Cargo workspace.
 
 1. Before editing, inspect the working tree, relevant callers/tests, and a neighboring
    implementation. Identify the existing owner of the behavior and any public contract
@@ -87,9 +88,9 @@ The Rust SDK, CLI, streaming library and Python binding share the root Cargo wor
    rather than waiting for a review to find violations. Preserve unrelated local changes.
 3. Run focused tests while iterating. Before handoff, run `just verify` for Python SDK
    changes. Select [Rust checks](CONTRIBUTING.md#rust) by affected crate and consumer.
-   When behavior crosses PyO3, follow the [binding checks](streaming/CONTRIBUTING.md#python-bindings)
-   against the local build. Build the affected site and inspect representative pages
-   for rendering changes. For instruction or workflow changes alone, check links and
+   When behavior crosses PyO3, test the local [streaming](streaming/CONTRIBUTING.md#python-bindings)
+   or [video](video/CONTRIBUTING.md#python) binding. For rendering changes, build the
+   affected site and inspect representative pages. For instruction or workflow changes alone, check links and
    configuration. Report commands run, failures and omitted checks. Never claim
    validation from inspection alone.
 4. Before handing off substantial changes, review the final diff against the applicable
