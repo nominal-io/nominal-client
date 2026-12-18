@@ -1613,5 +1613,5 @@ def test_joined_raw_frame_rejects_repeated_samples(make_channel):
         {"ts": [0, 0], "channel": ["signal", "signal"], "value": [1.0, 2.0]},
         schema={"ts": pl.Datetime("ns"), "channel": pl.String, "value": pl.Float64},
     )
-    with pytest.raises(ValueError, match="several samples at the same timestamp.*join_batches=False"):
+    with pytest.raises(ValueError, match="same timestamp.*separately.*join_batches=False"):
         read_raw_frames(points, [make_channel("signal")], "timestamp", joined=True)

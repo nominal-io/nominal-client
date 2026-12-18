@@ -488,6 +488,17 @@ _LiteralTimeUnit: TypeAlias = Literal[
     "days",
 ]
 
+_NANOSECONDS_PER_UNIT: dict[_LiteralTimeUnit, float] = {
+    "picoseconds": 0.001,
+    "nanoseconds": 1,
+    "microseconds": 1_000,
+    "milliseconds": 1_000_000,
+    "seconds": 1e9,
+    "minutes": 60e9,
+    "hours": 3600e9,
+    "days": 86400e9,
+}
+
 _LiteralNumericAbsolute: TypeAlias = Literal[
     "epoch_picoseconds",
     "epoch_nanoseconds",
@@ -818,13 +829,3 @@ def _to_export_timestamp_format(type_: _AnyExportableTimestampType) -> scout_dat
         )
     else:
         raise TypeError(f"Unsupported timestamp type for data export: {type_}")
-
-
-def _to_export_timestamp_type(
-    relative_to: datetime | IntegralNanosecondsUTC | None = None,
-    relative_resolution: _LiteralTimeUnit = "nanoseconds",
-) -> _AnyExportableTimestampType:
-    if relative_to is None:
-        return "iso_8601"
-    else:
-        return Relative(unit=relative_resolution, start=_SecondsNanos.from_flexible(relative_to).to_nanoseconds())

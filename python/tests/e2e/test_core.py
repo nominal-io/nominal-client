@@ -236,35 +236,29 @@ def exportable_dataset(ingested_dataset: Dataset) -> Dataset:
     return ingested_dataset
 
 
-def test_get_channel_pandas(exportable_dataset: Dataset, csv_data):
+@pytest.fixture
+def expected_export(csv_data: bytes) -> pd.DataFrame:
+    """Match the dataset's floating-point values and nanosecond UTC clock regardless of CSV inference."""
+    frame = pd.read_csv(BytesIO(csv_data), index_col="timestamp", parse_dates=["timestamp"]).astype(float)
+    frame.index = frame.index.as_unit("ns")
+    return frame
+
+
+def test_get_channel_pandas(exportable_dataset: Dataset, expected_export: pd.DataFrame):
     """Converting a channel to a pandas Series produces values identical to the original CSV."""
-    c = exportable_dataset.get_channel("temperature")
-    s = channel_to_series(c)
-    assert s.name == c.name == "temperature"
-    assert s.index.name == "timestamp"
-    assert s.dtype == "float64"
-
-    # Parse the reference CSV with matching dtype and index for a direct comparison
-    df = pd.read_csv(
-        BytesIO(csv_data), parse_dates=["timestamp"], index_col="timestamp", dtype={"temperature": "float64"}
-    )
-    assert s.equals(df["temperature"])
+    channel = exportable_dataset.get_channel("temperature")
+    pd.testing.assert_series_equal(channel_to_series(channel), expected_export["temperature"])
 
 
-def test_get_dataset_pandas(exportable_dataset: Dataset, csv_data):
-    """Converting a full dataset to a DataFrame matches the original CSV; channel_exact_match filters columns."""
-    expected_data = pd.read_csv(BytesIO(csv_data), index_col="timestamp", parse_dates=["timestamp"])
-    for col in expected_data.columns:
-        expected_data[col] = expected_data[col].astype(float)
-
+def test_get_dataset_pandas(exportable_dataset: Dataset, expected_export: pd.DataFrame):
+    """Converting a full dataset matches the original CSV and respects channel name filters."""
     df = datasource_to_dataframe(exportable_dataset)
-    df_sorted = df.reindex(expected_data.columns, axis=1)
-    pd.testing.assert_frame_equal(df_sorted, expected_data)
+    pd.testing.assert_frame_equal(df.sort_index(axis=1), expected_export.sort_index(axis=1))
 
     # channel_exact_match filters to channels whose names contain ALL listed substrings;
     # "relative" AND "minutes" matches only "relative_minutes"
     df2 = datasource_to_dataframe(exportable_dataset, channel_exact_match=["relative", "minutes"])
-    pd.testing.assert_frame_equal(df2, expected_data[["relative_minutes"]])
+    pd.testing.assert_frame_equal(df2, expected_export[["relative_minutes"]])
 
 
 def test_get_or_create_dataset_creates_and_returns_idempotently(client: NominalClient, archive: Callable[..., None]):

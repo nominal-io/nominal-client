@@ -25,7 +25,20 @@ dataset = client.get_dataset("<DATASET_RID>")
 df = datasource_to_dataframe(dataset, channel_exact_match=["temperature"], start="2026-09-10T14:38:00Z")
 ```
 
-Leave out the filters to read every channel. `start` and `end` also take datetimes and epoch nanoseconds.
+Leave out the filters to read all supported channels. The client skips unsupported types with a warning during channel searches. If you pass an unsupported channel in `channels`, the call raises `ValueError`. `start` and `end` also take datetimes and epoch nanoseconds.
+
+Both `datasource_to_dataframe` and {py:func}`~nominal.thirdparty.pandas.channel_to_series` use the [Polars exporter](#how-an-export-runs) in your selected workspace. Small numeric batches can return directly through SQL. Stored channels with one matching tag set retain integer counters and strings such as `"NA"`. Log channels return message text. Other sources use compute.
+
+```{note}
+If you're upgrading from CSV exports, select a workspace and ask your administrator to configure object storage for export jobs. This also applies when you read a single channel. Failed exports now raise an error, so you can retry the whole selection.
+
+Remove the deprecated `enable_gzip` argument from calls to `datasource_to_dataframe` and `channel_to_series`. Passing either `True` or `False` emits a `UserWarning` and has no effect on the export.
+```
+
+If two datasets each have an `rpm` channel, passing both in `channels` returns two `rpm` columns in the order requested. Use `df.iloc[:, 0]` and `df.iloc[:, 1]` to distinguish them. For repeated names and for `channel_to_series`, use `tags` to select one tag set if a channel expands into multiple columns.
+
+If SQL returns several samples for one channel at the same timestamp, `datasource_to_dataframe` raises `ValueError` when you read it alongside other channels. For example, two log messages might share a nanosecond. Read that channel separately with `channel_to_series` to keep both messages.
+
 For charts of long recordings, read fewer points with [Decimate data](/guides/datasets/decimating-data.md).
 
 ## Export in batches
