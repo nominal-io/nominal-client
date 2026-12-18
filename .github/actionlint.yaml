@@ -1,0 +1,4 @@
+self-hosted-runner:
+  labels:
+    - depot-ubuntu-24.04-small
+    - depot-ubuntu-24.04

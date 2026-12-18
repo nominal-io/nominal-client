@@ -1,6 +1,6 @@
 ---
 name: reviewing-nominal-api-bumps
-description: Use when bumping nominal-api, nominal-api-protos, or nominal-compute together. The binding scan covers Conjure and protobuf. Validate the compute extra with its SDK callers. Triggers on questions like "what changed between version X and Y", "is this bump safe", "breaking changes", migration impact.
+description: Use when bumping the Python dependencies nominal-api, nominal-api-protos, or nominal-compute together. The binding scan covers Conjure and protobuf. Validate the compute extra with its SDK callers. Triggers on questions like "what changed between version X and Y", "is this bump safe", "breaking changes", migration impact.
 visibility: public
 category: dependency-migration
 tags:
@@ -12,7 +12,10 @@ tags:
   - dependency-bump
 ---
 
-# Reviewing nominal API version bumps
+# Reviewing Python SDK API version bumps
+
+For a Cargo-only upgrade, follow the [Rust guide](../../../rust/AGENTS.md). The three
+Python package pins move together independently of the Rust crates.
 
 Compare two published versions of the generated Nominal bindings and report what changed
 and what it costs `nominal-client` to migrate. Works for both transports:

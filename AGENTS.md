@@ -1,9 +1,8 @@
 # Repository conventions
 
-Write direct Python that makes its purpose clear. We value readable, well-typed, performant
-code, clear ownership, and tests that explain meaningful behavior. Follow PEP conventions
-and the repository's style configuration and supported Python versions. The
-[Python quality guide](.agents/conventions/python.md) explains the details.
+Write code that makes its purpose clear. We value readable, well-typed, performant
+code, clear ownership, and tests that explain meaningful behavior. Follow the guides
+for the changed language and its affected callers.
 
 Every abstraction should earn its place by making today's behavior easier to understand.
 A few repeated lines are fine when the contracts differ. A well-named helper can be useful
@@ -32,23 +31,41 @@ state the conflict rather than guessing a new team-wide policy. See
 
 ## Read by task
 
-Before implementation or review, read the applicable guides below and any scoped
-instructions for affected paths. These linked guides are required repository conventions,
-not optional background. Read only relevant routes; changes can need more than one.
+Start with the behavior that changes and follow it to its callers. Read the required
+guides below for each affected task and the scoped `AGENTS.md` files along those paths.
+A mixed change can need several guides. For example, a Rust writer change that affects
+Python callers also needs a review of the binding and SDK adapter. A change confined
+to `nomctl` argument parsing can stay in the CLI.
+
+For moves and deletions, check the old location and remaining callers. For files
+without a specific guide, trace how the owning package or tool uses them and apply
+the shared standards above.
 
 | Task | Required guidance |
 | --- | --- |
-| Write or review Python, imports, dependencies, or performance-sensitive code | [Python quality](.agents/conventions/python.md), affected `pyproject.toml` and callers |
-| Expose or deprecate an API, compose operations, or change public behavior, results, conversion, or failure semantics | [SDK contracts](.agents/conventions/sdk.md), relevant callers and neighboring wrappers |
-| Add/change nontrivial behavior, fix a regression, or author/review/prune tests | [Test policy](.agents/conventions/testing.md), existing coverage for the affected contract |
-| Change public docstrings, examples, or documentation rendering | [Documentation policy](.agents/conventions/documentation.md), [site setup](python/docs/AGENTS.md), [renderer configuration](python/docs/conf.py), `nominal-docs` skill |
-| Upgrade `nominal-api`, `nominal-api-protos`, or `nominal-compute` | Pin all three to the same published version in one change. Follow the [API upgrade skill](.agents/skills/reviewing-nominal-api-bumps/SKILL.md) and affected contracts above. |
+| Change a shared dependency, manifest or lockfile | Trace affected consumers from the [Cargo](Cargo.toml) or [uv](pyproject.toml) workspace. Check member requirements, enabled features or extras, and what each affected package publishes. Follow the language guides below. |
+| Change a Rust crate, Cargo dependency or nomctl command | [Rust guidance](rust/AGENTS.md), affected crate manifest and callers |
+| Change streaming or the SDK stream adapter | [Streaming guidance](streaming/AGENTS.md), [binding guide](streaming/py-nominal-streaming/AGENTS.md) for PyO3 and Python consumers, [streaming review skill](.agents/skills/reviewing-streaming-changes/SKILL.md) for writer behavior |
+| Write or review Python code, imports, dependencies, or performance | [Python quality](.agents/conventions/python.md), affected distribution's `pyproject.toml` and callers |
+| Change a Python SDK operation, API, result, conversion, or failure contract | [SDK contracts](.agents/conventions/sdk.md), relevant callers and neighboring wrappers |
+| Change behavior or author, review or prune tests | [Test policy](.agents/conventions/testing.md), existing coverage for the affected contract |
+| Change Python SDK docstrings, examples, or documentation rendering | [Documentation policy](.agents/conventions/documentation.md), [site setup](python/docs/AGENTS.md), [renderer configuration](python/docs/conf.py), `nominal-docs` skill |
+| Upgrade the Python dependency `nominal-api`, `nominal-api-protos`, or `nominal-compute` | Pin all three to the same published version in one change. Follow the [API upgrade skill](.agents/skills/reviewing-nominal-api-bumps/SKILL.md) and affected contracts above. |
 | Review or simplify structure | [Structural review skill](.agents/skills/thermo-nuclear-code-quality-review/SKILL.md), plus affected contracts above |
+| Change workflows, build recipes, job selection, release configuration or publishing | [Workflows and releases](.github/AGENTS.md), affected callers and package manifests |
 | Change AI instructions, review automation, or shared skills | [Guidance ownership](.agents/conventions/README.md) |
 | Prepare or update a PR | [PR template](.github/pull_request_template.md), [contributor guidance](CONTRIBUTING.md#preparing-a-pull-request) |
 
-A production-code change needs the test route even if it changes no test files; a public
-contract change needs the documentation route even if it changes no documentation files.
+Follow the test policy for production changes even if no tests changed. Its guidance
+on observable behavior, failure cases and deterministic tests applies across languages.
+The pytest, mocking library and docstring instructions apply to Python tests.
+
+For public contract changes, follow the documentation route even if no docs changed.
+Use the `nominal-docs` skill for shared writing conventions across sites. See the
+[site build instructions](CONTRIBUTING.md#docs). For Rust or streaming, check
+the affected reference generator and examples in
+[rust/client/docs](rust/client/docs) or [streaming/docs](streaming/docs).
+
 If a required guide is missing or conflicts with source, report the mismatch and resolve
 which behavior is intended; do not silently skip the policy or claim full conformance.
 
@@ -56,8 +73,10 @@ which behavior is intended; do not silently skip the policy or claim full confor
 
 These instructions guide implementation and local review as well as CI review. Start with
 `CONTRIBUTING.md` and `just --list` for setup and commands; do not maintain a second set of
-build commands here. The root package is `nominal`; extension distributions live in
-`python/packages/` and share the uv workspace.
+build commands here. The root uv workspace owns the Python SDK and its extensions.
+Its lockfile also pins binding tools. The local binding builds in a separate environment
+so it can coexist with the SDK's released wheel.
+The Rust SDK, CLI, streaming library and Python binding share the root Cargo workspace.
 
 1. Before editing, inspect the working tree, relevant callers/tests, and a neighboring
    implementation. Identify the existing owner of the behavior and any public contract
@@ -66,11 +85,13 @@ build commands here. The root package is `nominal`; extension distributions live
 2. Implement the smallest cohesive change, updating behavior, meaningful tests, and
    caller-facing documentation together. Follow the applicable conventions while writing code,
    rather than waiting for a review to find violations. Preserve unrelated local changes.
-3. Validate according to the change: focused `uv run pytest <path>` during iteration,
-   `just verify` for Python changes before handoff, and `just build-docs` plus representative
-   rendered-page inspection for documentation rendering changes. Instruction/workflow-only
-   changes need link/configuration checks, not the Python suite. Report commands actually run,
-   failures, and omitted checks; do not claim validation from inspection alone.
+3. Run focused tests while iterating. Before handoff, run `just verify` for Python SDK
+   changes. Select [Rust checks](CONTRIBUTING.md#rust) by affected crate and consumer.
+   When behavior crosses PyO3, follow the [binding checks](streaming/CONTRIBUTING.md#python-bindings)
+   against the local build. Build the affected site and inspect representative pages
+   for rendering changes. For instruction or workflow changes alone, check links and
+   configuration. Report commands run, failures and omitted checks. Never claim
+   validation from inspection alone.
 4. Before handing off substantial changes, review the final diff against the applicable
    conventions and use the thermo-nuclear review skill for structure. Fix supported findings and
    remove unnecessary scaffolding; report unresolved decisions and validation gaps. If asked
@@ -105,7 +126,7 @@ shared instructions.
   through shared paths. Do not add pass-through wrappers or inheritance layers without
   a clear responsibility. Apply the structural review skill in
   `.agents/skills/thermo-nuclear-code-quality-review/SKILL.md` with this evidence bar.
-- Repository development commands use `uv run` (or existing `just` recipes). `uv run python
+- Python development commands use `uv run` (or existing `just` recipes). `uv run python
   -m ...` and subprocesses using `sys.executable` are valid; do not flag them as bare Python.
   Ruff and mypy own mechanical formatting and type errors; review type boundaries rather
   than repeating their diagnostics.

@@ -189,6 +189,7 @@ uv.toml
 .claude/skills/*
 !.claude/skills/thermo-nuclear-code-quality-review
 !.claude/skills/reviewing-nominal-api-bumps
+!.claude/skills/reviewing-streaming-changes
 
 # Agent-neutral skills home (Codex, Cursor, etc. read here; .claude/skills symlinks into it).
 .agents/*
@@ -197,6 +198,7 @@ uv.toml
 .agents/skills/*
 !.agents/skills/thermo-nuclear-code-quality-review
 !.agents/skills/reviewing-nominal-api-bumps
+!.agents/skills/reviewing-streaming-changes
 
 # The quickstart sample is a downloadable archive.
 !python/docs/src/guides/data/racecar_dataset.csv.gz

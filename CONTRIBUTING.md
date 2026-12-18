@@ -56,6 +56,12 @@ Run these commands from the repository root.
 - `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` checks all four crates.
 - `cargo tree --workspace --locked -d` lists duplicate dependencies to review when updating versions.
 
+For a change confined to one crate, start with its package tests, for example
+`cargo test --locked -p nominal-cli` for nomctl. Use
+`cargo tree --locked --workspace --invert nominal-streaming` to find consumers of
+the streaming crate. Follow the changed symbol into those consumers to choose tests.
+For a shared dependency or feature change with unclear scope, run the workspace checks above.
+
 See the [streaming contributor guide](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md) for the Python wheel and streaming-only checks.
 
 ## Video
@@ -116,7 +122,13 @@ the same guidance even when the template is not inserted automatically.
 
 [AGENTS.md](https://github.com/nominal-io/nominal-client/blob/main/AGENTS.md) is the shared implementation and review guide. Codex loads it
 as repository instructions; [CLAUDE.md](https://github.com/nominal-io/nominal-client/blob/main/CLAUDE.md) imports the same file for Claude Code.
-The CI reviewer uses these conventions too. Start a fresh session after instruction changes;
+The [Claude review workflow](https://github.com/nominal-io/nominal-client/blob/main/.github/workflows/claude-review.yml)
+reviews eligible PRs against `main` when opened ready or promoted from draft.
+Claude follows the same task routes in `AGENTS.md` using the PR's base commit.
+Later pushes do not trigger another review. Check the reviewed commit before
+relying on the results.
+
+Start a fresh session after instruction changes;
 ask the assistant which repository instructions it loaded if behavior seems inconsistent.
 For another editor, explicitly include `AGENTS.md` if it does not load that file itself.
 
@@ -134,8 +146,9 @@ Before opening a PR, use a fresh review context when practical:
 > callers and tests. Keep this review read-only and local; report actionable findings
 > with file locations, the reviewed commit and dirty-file scope, and validation gaps.
 
-The shared skills are [structural review](https://github.com/nominal-io/nominal-client/blob/main/.agents/skills/thermo-nuclear-code-quality-review/SKILL.md)
-and [API dependency upgrades](https://github.com/nominal-io/nominal-client/blob/main/.agents/skills/reviewing-nominal-api-bumps/SKILL.md).
+The shared skills are [structural review](https://github.com/nominal-io/nominal-client/blob/main/.agents/skills/thermo-nuclear-code-quality-review/SKILL.md),
+[streaming changes](https://github.com/nominal-io/nominal-client/blob/main/.agents/skills/reviewing-streaming-changes/SKILL.md)
+and [Python API dependency upgrades](https://github.com/nominal-io/nominal-client/blob/main/.agents/skills/reviewing-nominal-api-bumps/SKILL.md).
 They live in `.agents/skills/` with discovery links under `.claude/skills/`; edit the source
 files rather than making tool-specific copies. Local implementation should run the relevant
 checks above; CI's static-review restriction is specific to that job.

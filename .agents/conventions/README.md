@@ -1,11 +1,14 @@
 # Repository conventions
 
-These guides explain how we build and review this SDK. They are for contributors and
-the tools helping them. Start with [AGENTS.md](../../AGENTS.md), then read the guides
-relevant to your change alongside the code.
+These guides explain how we build and review the SDKs, CLI and streaming packages.
+They are for contributors and the tools helping them. Start with [AGENTS.md](../../AGENTS.md),
+then read the guides relevant to your change alongside the code.
 
 | Guide | Owns |
 | --- | --- |
+| [Rust](../../rust/AGENTS.md) | Cargo consumers, async ownership, errors and CLI behavior |
+| [Streaming](../../streaming/AGENTS.md) and [binding](../../streaming/py-nominal-streaming/AGENTS.md) | Writer lifecycle, Python interoperability and packaging |
+| [Workflows and releases](../../.github/AGENTS.md) | Event coverage, trust boundaries, job selection and publishing |
 | [Python quality](python.md) | PEP/style baseline, compatibility, package ownership, and performance/resource contracts |
 | [SDK contracts](sdk.md) | Focused operations and clear results, adding objects/routes, deprecation, public compatibility, conversion/refresh, and failure ownership |
 | [Test policy](testing.md) | Meaningful coverage, authoring, mocking, fixtures, and pruning |
@@ -15,7 +18,7 @@ relevant to your change alongside the code.
 
 | Information | One owning location |
 | --- | --- |
-| Setup and commands | `CONTRIBUTING.md`, backed by `justfile` and `pyproject.toml` |
+| Setup and commands | `CONTRIBUTING.md`, backed by the justfiles, `pyproject.toml` and `Cargo.toml` |
 | PR descriptions and review evidence | `.github/pull_request_template.md`, linked from `CONTRIBUTING.md` for human and AI authors |
 | Shared defaults and task discovery | Root `AGENTS.md`; detailed SDK, test, and doc policy in the guides above |
 | Package-specific contracts | A `CONVENTIONS.md` beside the source, routed from `AGENTS.md` when needed |
