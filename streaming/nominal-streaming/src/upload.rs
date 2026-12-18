@@ -30,6 +30,7 @@ use nominal_api::objects::ingest::api::InitiateMultipartUploadRequest;
 use nominal_api::objects::ingest::api::InitiateMultipartUploadResponse;
 use nominal_api::objects::ingest::api::Part;
 use nominal_api::objects::ingest::api::S3IngestSource;
+use reqwest_013 as reqwest;
 use tokio::sync::Semaphore;
 use tracing::debug;
 use tracing::error;

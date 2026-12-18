@@ -27,7 +27,7 @@ futures = { workspace = true }
 nominal-api = { workspace = true }
 parking_lot = { workspace = true }
 prost = { workspace = true }
-reqwest = { workspace = true }
+reqwest-013 = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["full", "tracing", "io-util"] }
