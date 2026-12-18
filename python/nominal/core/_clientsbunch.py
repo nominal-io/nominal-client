@@ -126,6 +126,42 @@ class ProtoWriteService(Service):
         )
 
 
+class SqlService(Service):
+    """Hand-written REST client for the SQL query endpoint (nominal.sql.v1.SqlService).
+
+    No generated binding exists yet in nominal-api-protos; reachable as plain HTTPS+JSON despite
+    the proto declaring Query as server-streaming (the gateway returns one concatenated body).
+    Replace with generated bindings once nominal-api-protos ships this service.
+    """
+
+    def query(self, auth_header: str, workspace_rid: str, query: str, max_rows: int | None = None) -> bytes:
+        _headers = {
+            "Accept": "application/octet-stream",
+            "Content-Type": "application/json",
+            "Authorization": auth_header,
+        }
+        _json: dict[str, object] = {"query": query, "workspace_rid": workspace_rid}
+        if max_rows is not None:
+            _json["max_rows"] = max_rows
+        _response = self._request("POST", self._uri + "/sql/v1/query", params={}, headers=_headers, json=_json)
+        return _response.content
+
+    def export(self, auth_header: str, workspace_rid: str, query: str) -> dict[str, object]:
+        _headers = {
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Authorization": auth_header,
+        }
+        _json = {"query": query, "workspace_rid": workspace_rid}
+        _response = self._request("POST", self._uri + "/sql/v1/query/export", params={}, headers=_headers, json=_json)
+        return _response.json()  # type: ignore[no-any-return]
+
+    def get_sql_catalog(self, auth_header: str) -> dict[str, object]:
+        _headers = {"Accept": "application/json", "Authorization": auth_header}
+        _response = self._request("GET", self._uri + "/sql/v1/catalog", params={}, headers=_headers)
+        return _response.json()  # type: ignore[no-any-return]
+
+
 @dataclass(frozen=True)
 class ClientsBunch:
     auth_header: str
@@ -157,6 +193,7 @@ class ClientsBunch:
     notebook: scout.NotebookService
     proto_write: ProtoWriteService
     series_metadata: series_metadata_pb2_grpc.SeriesMetadataServiceStub
+    sql_rest: SqlService
     storage_writer: storage_writer_api.NominalChannelWriterService
     template: scout.TemplateService
     video_file: scout_video.VideoFileService
@@ -375,6 +412,7 @@ class ClientsBunch:
             notebook=client_factory(scout.NotebookService),
             proto_write=client_factory(ProtoWriteService),
             series_metadata=grpc_factory(series_metadata_pb2_grpc.SeriesMetadataServiceStub),
+            sql_rest=client_factory(SqlService),
             storage_writer=client_factory(storage_writer_api.NominalChannelWriterService),
             template=client_factory(scout.TemplateService),
             video_file=client_factory(scout_video.VideoFileService),
