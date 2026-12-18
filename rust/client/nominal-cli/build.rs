@@ -107,12 +107,10 @@ fn find_api_crate_root(crate_name: &str, definitions_marker: &str) -> PathBuf {
 
 fn lockfile_path() -> Option<PathBuf> {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    [
-        manifest_dir.join("Cargo.lock"),
-        manifest_dir.join("../Cargo.lock"),
-    ]
-    .into_iter()
-    .find(|path| path.is_file())
+    manifest_dir
+        .ancestors()
+        .map(|dir| dir.join("Cargo.lock"))
+        .find(|path| path.is_file())
 }
 
 fn locked_crate_version(crate_name: &str) -> String {
