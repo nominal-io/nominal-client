@@ -546,9 +546,9 @@ dependencies = [
 
 [[package]]
 name = "conjure-runtime-rustls-platform-verifier"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5501f18098b00f0da57491fe6da5697206b8345147c0a4ec71b36e1e87779330"
+checksum = "b2d2dd65ead84a1919454d7235145387580be06bb77f6e9d16f94bfb1219d930"
 dependencies = [
  "arc-swap",
  "base64 0.22.1",
@@ -1844,6 +1844,7 @@ dependencies = [
  "rand 0.10.1",
  "regex",
  "reqwest 0.12.28",
+ "rustls",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -2207,7 +2208,7 @@ version = "0.14.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "343d3bd7056eda839b03204e68deff7d1b13aba7af2b2fd16890697274262ee7"
 dependencies = [
- "heck 0.4.1",
+ "heck 0.5.0",
  "itertools",
  "log",
  "multimap",
