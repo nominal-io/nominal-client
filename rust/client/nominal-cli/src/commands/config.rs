@@ -130,10 +130,12 @@ fn list_profiles() -> anyhow::Result<()> {
     }
 
     println!("Profiles from `{config_path}`:\n");
-    for (profile_name, profile) in config.profiles() {
+    let mut profiles: Vec<_> = config.profiles().iter().collect();
+    profiles.sort_by_key(|(name, _)| *name);
+    for (profile_name, profile) in profiles {
         let mut tags: Vec<&str> = Vec::new();
-        if profile.workspace_rid().is_some() {
-            tags.push("workspace");
+        if let Some(workspace_rid) = profile.workspace_rid() {
+            tags.push(workspace_rid);
         }
         if profile.token().is_empty() {
             tags.push("missing token");
