@@ -89,9 +89,10 @@ numpy = [
     "numpy>=2.4.6",
     "numpy>=2.5.4; python_version >= '3.12'",
 ]
+bindings = ["maturin>=1.12.2,<2"]
 streaming = [
+    { include-group = "bindings" },
     { include-group = "numpy" },
-    "maturin>=1.12,<2",
     "ipykernel>=7.0.1",
     "fastavro",
     "cramjam",

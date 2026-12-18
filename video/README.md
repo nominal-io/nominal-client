@@ -15,7 +15,7 @@ brew install gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plu
 sudo apt install \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
   gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly \
-  gstreamer1.0-libav gstreamer1.0-nice libssl3
+  gstreamer1.0-libav gstreamer1.0-nice gstreamer1.0-x libssl3
 ```
 
 ## Install

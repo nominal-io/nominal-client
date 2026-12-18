@@ -1857,6 +1857,9 @@ video = [
 ]
 
 [package.dev-dependencies]
+bindings = [
+    { name = "maturin" },
+]
 dev = [
     { name = "coverage", extra = ["toml"] },
     { name = "mypy" },
@@ -1963,6 +1966,7 @@ requires-dist = [
 provides-extras = ["mis", "tdms", "ibis", "compute", "video"]
 
 [package.metadata.requires-dev]
+bindings = [{ name = "maturin", specifier = ">=1.12.2,<2" }]
 dev = [
     { name = "coverage", extras = ["toml"], specifier = ">=7.0.0" },
     { name = "mypy", specifier = ">=2.4.0,<3" },
@@ -2019,7 +2023,7 @@ streaming = [
     { name = "cramjam" },
     { name = "fastavro" },
     { name = "ipykernel", specifier = ">=7.0.1" },
-    { name = "maturin", specifier = ">=1.12,<2" },
+    { name = "maturin", specifier = ">=1.12.2,<2" },
     { name = "numpy", specifier = ">=2.4.6" },
     { name = "numpy", marker = "python_full_version >= '3.12'", specifier = ">=2.5.4" },
 ]

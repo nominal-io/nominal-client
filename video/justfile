@@ -1,0 +1,25 @@
+set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
+
+# Keep the local extension separate from the SDK's published video extra.
+export UV_PROJECT_ENVIRONMENT := source_directory() / ".venv"
+run := "uv run --project .. --no-sync"
+
+# Install the SDK and rebuild the local extension from the root lockfiles.
+dev:
+    uv sync --project .. --locked --group bindings --no-install-package nominal-video
+    {{run}} maturin develop --uv --locked --profile dev
+
+# Build the source archive and release wheel.
+build:
+    uv build --out-dir dist .
+
+# Build the manylinux wheel against system GStreamer on Ubuntu 22.04.
+[linux]
+build-linux-wheel:
+    uv run --project .. --locked --isolated --only-group bindings bash packaging/build-linux-wheel.sh
+
+# Run Rust, Python binding and SDK adapter tests against this checkout.
+test: dev
+    cargo test --locked -p nominal_video
+    {{run}} python -m pytest -c pyproject.toml -rs tests
+    {{run}} python -m pytest --no-cov ../python/tests/experimental/test_video_stream.py

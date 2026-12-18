@@ -29,25 +29,17 @@ python = ["pyo3", "pyo3-log"]
 gst-1-24 = []
 
 [dependencies]
-
-futures = "0.3.31"
-gstreamer = "0.20"
-gstreamer-app = "0.20"
-gstreamer-rtp = { version = "0.20", features = ["v1_20"] }
-gstreamer-sdp = "0.20"
-gstreamer-video = "0.20"
-gstreamer-webrtc = "0.20"
-log = "0.4"
-pyo3 = { version = "0.23.3", optional = true, features = [
-    "extension-module",
-    "abi3-py311",
-] }
-pyo3-log = { version = "0.12", optional = true }
-rand = "0.9"
-reqwest = "0.12.23"
-takecell = "0.1"
-tokio = { version = "1.47.1", features = ["full"] }
-
-[profile.release]
-strip = true
-lto = true
+futures = { workspace = true }
+gstreamer = { workspace = true }
+gstreamer-app = { workspace = true }
+gstreamer-rtp = { workspace = true, features = ["v1_20"] }
+gstreamer-sdp = { workspace = true }
+gstreamer-video = { workspace = true }
+gstreamer-webrtc = { workspace = true }
+log = { workspace = true }
+pyo3 = { workspace = true, optional = true, features = ["abi3-py311", "extension-module"] }
+pyo3-log = { workspace = true, optional = true }
+rand = { workspace = true }
+reqwest = { workspace = true, features = ["charset", "system-proxy"] }
+takecell = { workspace = true }
+tokio = { workspace = true, features = ["full"] }

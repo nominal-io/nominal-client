@@ -10,28 +10,48 @@ sudo apt install pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 
 ## Rust
 
+`nominal_video` inherits dependencies from the root Cargo workspace. Run the
+following checks for video alone. The default `cargo build` skips video.
+
 ```sh
-cargo test --manifest-path video/Cargo.toml
-cargo clippy --manifest-path video/Cargo.toml --all-targets --all-features -- -D warnings
+cargo test --locked -p nominal_video
+cargo clippy --locked -p nominal_video --all-targets --all-features -- -D warnings
 ```
 
 ## Python
 
-Use a separate environment for the SDK and the local video extension. This keeps
-the published wheel in the root environment intact.
+Run `just video::test` to rebuild the extension and run the Rust, Python and SDK
+video tests. The recipe uses the root `uv.lock` and `Cargo.lock` and installs the
+SDK and local binding into `video/.venv`. The root SDK environment keeps its
+published wheel.
+
+To run one test file, rebuild after editing Rust and use the same environment.
+`--no-sync` keeps uv from removing the local binding.
 
 ```sh
-UV_PROJECT_ENVIRONMENT=video/.venv uv sync --locked --python 3.11 --no-install-package nominal-video
-uv pip install --python video/.venv --reinstall-package nominal-video ./video
-uv run --no-project --python video/.venv python -m pytest -c video/pyproject.toml -rs video/tests
-uv run --no-project --python video/.venv python -m pytest --no-cov python/tests/experimental/test_video_stream.py
+just video::dev
+UV_PROJECT_ENVIRONMENT=video/.venv uv run --no-sync python -m pytest -c video/pyproject.toml -rs video/tests/test_options.py
 ```
-
-Repeat the install and test commands after editing the binding. To inspect the
-wheel and source distribution, run `uv build --python 3.11 --out-dir video/dist video`.
 
 The [test fixtures](tests/conftest.py) use a local media server such as MediaMTX
 for WHIP and RTSP tests. They default to `http://127.0.0.1:8889/mystream/whip` and
 `rtsp://127.0.0.1:8554/rtsp-source`. Set `NV_TEST_WHIP_ENDPOINT` and
 `NV_TEST_RTSP_URL` to override them. Check the skip summary for missing servers,
 plugins, or camera hardware.
+
+## Building wheels
+
+Run `just video::build` from the repository root to build a source archive and
+a wheel for the current platform in `video/dist/`. Both wheel commands use
+the `video-release` Cargo profile selected in [pyproject.toml](pyproject.toml)
+for link-time optimization and symbol stripping.
+
+For a Linux release wheel, run `just video::build-linux-wheel` on Ubuntu 22.04
+with the development libraries above. The recipe uses the locked Maturin
+version and writes a `manylinux_2_35` wheel to `video/dist/`. It skips auditwheel
+repair because the host provides GStreamer. Build on the glibc 2.35 baseline
+so the wheel does not require a newer glibc than its tag promises.
+
+With Maturin already on `PATH`, you can also run
+`bash video/packaging/build-linux-wheel.sh` from the repository root or
+`bash packaging/build-linux-wheel.sh` from `video/`.
