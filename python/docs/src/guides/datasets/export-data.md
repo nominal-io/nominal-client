@@ -59,7 +59,7 @@ For data on the run's asset, get the dataset with {py:meth}`~nominal.core.Asset.
 The handler is experimental. Before you rely on an export, check that:
 
 - Your deployment has export storage configured. Each window runs as asynchronous export jobs in the client's selected workspace.
-- Your channels are `DOUBLE`, `INT` or `STRING`. The handler skips other types with a warning.
+- Your channels are `DOUBLE`, `INT`, `STRING` or `LOG`. The handler skips other types with a warning.
 - Your code handles a failure part-way through. Iteration raises if a job doesn't complete or its result can't be downloaded. Batches yielded before the failure are still valid.
 
 ### How an export runs
@@ -70,11 +70,11 @@ Each window runs one or more export jobs. A job covers up to 256 channels of one
 | Path | Used for | Result |
 | --- | --- | --- |
 | Raw SQL | Full-resolution channels of a stored dataset that match one tag set in the window | Each channel's own timestamps and stored value type |
-| Compute | Decimated exports, derived or external datasets, datasets with a default aggregation, and channels with unresolved series or multiple tag sets | Values in the channel's reported type, with one column per series when a channel matches several |
+| Compute | Decimated exports, derived or external datasets, datasets with a default aggregation, and channels with unresolved series or multiple tag sets | Values in the reported type, using the service's grouping |
 
-A channel can span several ingest files and still have one set of tags. The handler reads it with raw SQL, even when a window crosses a file boundary. When tags vary, the handler checks each window and can still use SQL if only one series matches there.
+A channel can span several ingest files and still have one set of tags. When tags vary, the handler checks each window and can still use SQL if only one series matches there. When several match, compute can combine samples at the same timestamp into one value or return extra columns named `<channel>_<tag values>`. A joined export raises `ValueError` if an extra column has the same name as a requested channel, even if that channel has no samples. Pass `tags={"unit": "a"}` to read a specific series.
 
-Nothing is requested until you read the first DataFrame. The client polls each job for up to one hour. If a job is still pending, iteration raises `TimeoutError` with the job ID. The limit applies separately to each job and excludes the file download.
+SQL jobs return Parquet files. Compute jobs return Arrow files. Nothing is requested until you read the first DataFrame. The client polls each job for up to one hour. If a job is still pending, iteration raises `TimeoutError` with the job ID. The limit applies separately to each job and excludes the file download.
 
 Closing the iterator stops the client from waiting. An in-flight request can finish in the background, and jobs already submitted can continue on the server after a timeout or early close.
 
@@ -102,9 +102,10 @@ Joined exports work on two adjacent windows at once. With `join_batches=False`, 
 - The default epoch timestamps are `Float64`. Use `timestamp_type="iso_8601"` for UTC datetimes with nanosecond precision.
 - Batches outer-join channels on timestamp by default, so missing values are nulls.
 - Raw SQL returns the stored value type. A channel reported as `DOUBLE` can hold signed integers, and its frames then keep `Int64` values, including counters above `2**53`.
-- Compute uses the reported channel type. For a `DOUBLE` channel, this can round stored integers above `2**53` before the file reaches Polars. For exact counters, use full resolution and filter to one tag set.
+- If a numeric conversion rounds or truncates a sample, the client returns the converted value and logs a warning naming the channel and both types. For example, a compute result of `0.9` for an `INT` channel becomes `0`. A value outside the `Int64` range still raises `ValueError` because converting it would replace the sample with a null.
+- Compute uses the reported channel type. The service can round integers above `2**53` for a `DOUBLE` channel before the client receives them. The client can't detect that rounding. For exact counters, use full resolution and filter to one tag set.
 - Raw SQL raises `ValueError` before any job starts if the available point tables cannot represent the stored type losslessly. This includes `UINT64` and channels that contain both strings and numbers.
-- If a channel changes between signed integers and floats, a window that contains both uses `Float64` when every integer converts exactly. Otherwise iteration raises `ValueError`. Select a tag or a window that isolates one storage type to export those samples separately.
+- If a channel changes between signed integers and floats, a window that contains both uses `Float64`. The client warns if this rounds any integers. Select a tag or a window that isolates one storage type to export those samples separately.
 - A joined export raises `ValueError` if a raw channel has several samples at the same timestamp. Use `join_batches=False` for that data.
 
 ### Identify the source dataset

@@ -3,11 +3,11 @@
 An export job runs on the server and writes one file to object storage. A job reads from one
 of two sources:
 
-- **Raw SQL** selects stored points from the typed point tables and returns Parquet. It keeps
+- **Raw SQL** selects stored points or log messages and returns Parquet. It keeps
   each channel's own timestamps and physical value type, but it can only read a stored dataset
-  and cannot distinguish several tag sets for one channel.
-- **Compute** evaluates each channel as a compute series and returns gzipped CSV. It handles
-  derived and external datasets, decimation, and channels that match several tag sets.
+  when each channel matches a single tag set in the window.
+- **Compute** evaluates each channel as a compute series and returns an Arrow IPC file. It handles
+  derived and external datasets, default aggregations, decimation and overlapping tag sets.
 """
 
 from __future__ import annotations
@@ -104,7 +104,7 @@ def raw_storage_types(
         yield row["channel"], frozenset(row["kinds"]), row["tag_sets"]
 
 
-RawSource = Literal["points_int", "points_double", "points_string", "mixed_numeric"]
+RawSource = Literal["points_int", "points_double", "points_string", "logs", "mixed_numeric"]
 """Where a channel's raw points live: one typed point table, or both numeric tables for a
 channel whose stored type changed between integers and floats."""
 
@@ -112,6 +112,7 @@ _RAW_SOURCES: dict[frozenset[str], RawSource] = {
     frozenset({"INT64"}): "points_int",
     frozenset({"DOUBLE"}): "points_double",
     frozenset({"STRING"}): "points_string",
+    frozenset({"LOG"}): "logs",
     frozenset({"INT64", "DOUBLE"}): "mixed_numeric",
 }
 
@@ -173,7 +174,9 @@ def raw_export_query(kind: RawSource, channels: Sequence[Channel], bounds: Bound
     where = (
         _channel_filter(channels, tags) + f" AND ts >= TIMESTAMP '{start_literal}' AND ts <= TIMESTAMP '{end_literal}'"
     )
-    if kind != "mixed_numeric":
+    if kind == "logs":
+        source = f'SELECT ts, channel, message AS "value" FROM logs{where}'
+    elif kind != "mixed_numeric":
         source = f'SELECT ts, channel, "value" FROM {kind}' + where
     else:
         # The channel API can report DOUBLE for physically stored Int64. A scalar UNION would round large integers.
@@ -193,7 +196,7 @@ def compute_export_request(
     buckets: int | None,
     resolution: int | None,
 ) -> jobs.CreateExportJobRequest:
-    """Build a compute job that writes gzipped CSV with integer nanosecond timestamps.
+    """Build a compute job that writes an Arrow IPC file with integer nanosecond timestamps.
 
     Args:
         workspace: Workspace that owns the job and its output file.
@@ -220,8 +223,7 @@ def compute_export_request(
         start_time=start_time,
         end_time=end_time,
         resolution=spacing,
-        format=data.ExportFileFormat(csv=data.CsvFormat()),
-        compression=data.EXPORT_COMPRESSION_GZIP,
+        format=data.ExportFileFormat(arrow=data.ArrowFormat()),
         time_domain=data.TimeDomainColumns(
             columns=[
                 data.ExportColumn(

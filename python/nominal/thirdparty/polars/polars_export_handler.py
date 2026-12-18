@@ -128,6 +128,7 @@ class _ExportJob:
         raw_kind: Point table to read with raw SQL, or None to use compute.
         ambiguous_channels: Names of multi-series channels that may have distinct tag sets.
             Raw SQL cannot merge series, so each job checks these again for its own bounds.
+        reserved_names: All requested column names in a joined export, including empty channels.
     """
 
     channels: Sequence[Channel]
@@ -138,6 +139,7 @@ class _ExportJob:
 
     raw_kind: RawSource | None = None
     ambiguous_channels: frozenset[str] = frozenset()
+    reserved_names: frozenset[str] = frozenset()
 
     def resolve_sources(self) -> Iterator[Self]:
         """Yield the jobs to run in place of this one, moving channels to compute where needed.
@@ -235,7 +237,7 @@ def _export_job(
                 batch.resolution,
             )
             with download_export(client, request, stop) as file:
-                frames.extend(read_compute_frames(file, wire_channels, time_col, join_batches))
+                frames.extend(read_compute_frames(file, wire_channels, time_col, join_batches, batch.reserved_names))
     if logger.isEnabledFor(logging.DEBUG):
         logger.debug(
             "Export window [%d, %d], %d channels returned %d frames, %d bytes before joining",
@@ -315,6 +317,7 @@ class PolarsExportHandler:
         """
         started = time.monotonic()
         tags = dict(tags or {})
+        reserved_names = frozenset(ch.name for ch in channels) if join_batches else frozenset()
 
         matches = _channels_with_series_counts(
             channels,
@@ -390,7 +393,14 @@ class PolarsExportHandler:
                 )
                 for bounds in slices:
                     job = _ExportJob(
-                        batch, bounds, tags, buckets, resolution, raw_kind=kind, ambiguous_channels=recheck
+                        batch,
+                        bounds,
+                        tags,
+                        buckets,
+                        resolution,
+                        raw_kind=kind,
+                        ambiguous_channels=recheck,
+                        reserved_names=reserved_names,
                     )
                     yield from job.fit_query_limit()
 
@@ -426,7 +436,7 @@ class PolarsExportHandler:
         if not join_batches and no_size_options and all(_key(ch) in sources for ch in channels):
             if ambiguous_tags or "mixed_numeric" in sources.values():
                 window_ns = _SHORT_WINDOW_NS
-            elif not all_single_series or "points_string" in sources.values():
+            elif not all_single_series or any(kind in ("points_string", "logs") for kind in sources.values()):
                 window_ns = _NATIVE_WINDOW_NS
             else:
                 window_ns = self._numeric_window_size(channels, bounds, tags)
@@ -518,10 +528,14 @@ class PolarsExportHandler:
     ) -> Iterator[pl.DataFrame]:
         """Yield exported data one DataFrame at a time.
 
-        Only DOUBLE, INT, and STRING channels flow through the export pipeline; channels of any
-        other data type are filtered out with a warning. A channel passed more than once is
-        exported once. Each batch requires export jobs and object storage in the client's selected
-        workspace.
+        The handler exports DOUBLE, INT, STRING and LOG channels, skipping other types with
+        a warning. Logs return the message text. A channel passed more than once is exported once.
+
+        SQL jobs return Parquet files and compute jobs return Arrow files.
+        Jobs require object storage in the client's selected workspace.
+
+        If a numeric conversion rounds or truncates a sample, the client returns the converted
+        value and logs a warning naming the channel and both types.
 
         Nothing is requested until the first DataFrame is read. Job and download failures
         propagate during iteration, including after earlier batches have been yielded. Closing
@@ -556,10 +570,11 @@ class PolarsExportHandler:
         Raises:
             ValueError: On first iteration if the arguments are invalid, or if ``join_batches=True``
                 and two exportable input channels have the same name, even across datasets.
-                Iteration also raises for unsupported physical storage types, when a raw window
-                mixes floats and integers that cannot be represented together without losing
-                precision, or when a joined raw window has several samples for one channel at the
-                same timestamp.
+                Iteration also raises for unsupported physical storage types, when a compute value
+                cannot be converted to the reported channel type, or when a joined raw window
+                has several samples for one channel at the same timestamp. A joined export also
+                raises if a tag-expanded column matches a requested channel name.
+            NominalError: If a SQL query fails or the client cannot create a job or read its status.
             TimeoutError: If a job is still pending after an hour of polling. The job can continue
                 on the server. The limit applies to each job separately.
             RuntimeError: During iteration if an export job fails or its result cannot
