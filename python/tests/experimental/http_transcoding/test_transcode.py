@@ -36,7 +36,9 @@ _URL = "https://api.example.test/api"
 
 @pytest.fixture
 def clients() -> ClientsBunch:
-    return with_http_shim(NominalClient.from_token("test", _URL))._clients
+    return with_http_shim(
+        NominalClient.from_token("test", _URL, workspace_rid="ri.workspace.main.workspace.test")
+    )._clients
 
 
 @pytest.fixture
@@ -76,7 +78,9 @@ def test_impersonation_preserves_headers_and_nested_query_opt_in(shim_first: boo
     """Both transform orders preserve dynamic headers and replace a prior identity."""
     provider = MagicMock(spec=HeaderProvider)
     provider.headers.side_effect = [{"X-Route": "a", ON_BEHALF_OF_USER_RID_HEADER.lower(): "old"}, {"X-Route": "b"}]
-    original = NominalClient.from_token("test", _URL, extra_headers=provider)
+    original = NominalClient.from_token(
+        "test", _URL, workspace_rid="ri.workspace.main.workspace.test", extra_headers=provider
+    )
     if shim_first:
         client = as_user(with_http_shim(original, supports_nested_query_params=True), "user")
     else:

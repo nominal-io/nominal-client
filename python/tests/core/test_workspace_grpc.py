@@ -43,6 +43,7 @@ def test_plaintext_workspace_resolution_preserves_metadata(grpc_runtime):
     client = NominalClient.from_token(
         "local-token",
         base_url=base_url,
+        workspace_rid=WORKSPACE_RID,
         extra_headers={"X-Test-Header": "present"},
     )
     assert client.get_workspace(WORKSPACE_RID).rid == WORKSPACE_RID
@@ -53,7 +54,7 @@ def test_plaintext_workspace_resolution_preserves_metadata(grpc_runtime):
 def test_plaintext_workspace_errors_use_existing_nominal_translation(grpc_runtime):
     """Plaintext gRPC failures retain the existing Nominal exception and underlying cause."""
     base_url, _ = grpc_runtime
-    client = NominalClient.from_token("local-token", base_url=base_url)
+    client = NominalClient.from_token("local-token", base_url=base_url, workspace_rid=WORKSPACE_RID)
     with pytest.raises(NominalNotFoundError, match="missing workspace") as exc:
         client.get_workspace("ri.security.desktop.workspace.missing")
     assert isinstance(exc.value.__cause__, grpc.RpcError)
