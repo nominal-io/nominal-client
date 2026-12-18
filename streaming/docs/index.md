@@ -231,7 +231,7 @@ stream = (
 
 Under the hood, the code automatically adds a time suffix to the filename. That is, `fallback.avro` automatically becomes something like `fallback_20260101_120000.avro`.
 
-This file is _only_ created if requests fail. If no file exists, your stream was successful. If you do see this file, you will want to upload it to the same dataset with nomctl or a Nominal client when connectivity is back. See [Upload a file to Nominal](guides/files.md#upload-a-file-to-nominal).
+The file is created on the first failed request or, if you [enable spill on full](guides/fallback.md#spill-on-full), the first batch sent to disk because the upload queue filled up. Once the stream closes, upload the file to the same dataset with nomctl or a Nominal client. See [Upload a file to Nominal](guides/files.md#upload-a-file-to-nominal).
 
 ## Next
 

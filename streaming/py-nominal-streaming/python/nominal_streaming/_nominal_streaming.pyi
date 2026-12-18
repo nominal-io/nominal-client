@@ -405,18 +405,19 @@ class PyNominalDatasetStream:
             The updated instance for fluent chaining.
         """
 
-    def with_file_fallback(self, path: pathlib.Path) -> Self:
+    def with_file_fallback(self, path: pathlib.Path, *, spill_on_full: bool = False) -> Self:
         """If sending to core fails, fall back to writing to `path`.
 
         Configure before `open()`, normally alongside `with_core_consumer`.
         Failed requests are written as Avro records. The file is created when
-        a request first fails. The stream's start time (UTC) is appended to
+        a request first fails or spills. The stream's start time (UTC) is appended to
         the file name, so each run writes to its own file: `fallback.avro`
         becomes `fallback_20260101_120000.avro`. Configuring all three of
         core, file, and fallback destinations fails at `open()`.
 
         Args:
             path: Fallback file path.
+            spill_on_full: Save new batches to disk when the Core queue is full. Requires a Core target.
 
         Returns:
             The updated instance for fluent chaining.

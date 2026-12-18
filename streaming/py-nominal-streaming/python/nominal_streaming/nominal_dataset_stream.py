@@ -186,13 +186,14 @@ class NominalDatasetStream:
         self._impl = self._impl.to_file(path)
         return self
 
-    def with_file_fallback(self, path: pathlib.Path) -> Self:
-        """Setup file fallback for streaming to core
+    def with_file_fallback(self, path: pathlib.Path, *, spill_on_full: bool = False) -> Self:
+        """Save failed Core batches as Zstandard-compressed Avro.
 
-        The stream saves failed batches as Zstandard-compressed Avro.
-        The file is created when a batch first fails, so a stream that delivers
-        everything leaves no file behind. The stream's start time (UTC) is appended to the file name, so each run
-        writes to its own file: `fallback.avro` becomes `fallback_20260101_120000.avro`.
+        Set `spill_on_full=True` to send new batches directly to disk when the upload queue fills.
+        Live delivery resumes as capacity returns. Upload the file later to ingest the saved points.
+
+        The first failure or spill creates the file. The stream appends its start time (UTC)
+        to the name, so `fallback.avro` becomes `fallback_20260101_120000.avro`.
         Install `fastavro[zstandard]` to read the file.
 
             ```python
@@ -206,7 +207,7 @@ class NominalDatasetStream:
                     values = record["values"]
             ```
         """
-        self._impl = self._impl.with_file_fallback(path)
+        self._impl = self._impl.with_file_fallback(path, spill_on_full=spill_on_full)
         return self
 
     def open(self) -> Self:
