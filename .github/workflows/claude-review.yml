@@ -25,11 +25,12 @@ jobs:
 
   review:
     name: PR / Claude review
-    # Skip drafts and release-please PRs; the fork check rejects forks.
+    # Skip drafts and generated release PRs; the fork check rejects forks.
     needs: fork-check
     if: |
       github.event.pull_request.draft == false &&
-      !startsWith(github.event.pull_request.head.ref, 'release-please--')
+      !startsWith(github.event.pull_request.head.ref, 'release-please--') &&
+      !startsWith(github.event.pull_request.head.ref, 'release-plz-')
     runs-on: depot-ubuntu-24.04-small
     permissions:
       contents: read
