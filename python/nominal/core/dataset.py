@@ -63,6 +63,7 @@ from nominal.protos.authentication.users.v1 import users_pb2_grpc
 from nominal.protos.authorization.roles.v1 import roles_pb2_grpc
 from nominal.protos.channelmetadata.v1 import channel_metadata_pb2
 from nominal.protos.datasets.v1 import dataset_files_pb2, datasets_pb2, datasets_pb2_grpc
+from nominal.protos.datasources.v1 import data_sources_pb2
 from nominal.protos.seriesmetadata.v1 import series_metadata_pb2, series_metadata_pb2_grpc
 from nominal.protos.storage.v1 import dataset_retention_pb2, dataset_retention_pb2_grpc
 from nominal.protos.units.v1 import units_pb2_grpc
@@ -1924,9 +1925,15 @@ class Dataset(HasRid, MarkableMixin, RefreshableGrpcMixin[datasets_pb2.Dataset])
 
         Primarily, the result of this operation is to prompt the frontend to represent channels
         in a tree-like manner that allows folding channels by common roots.
+
+        Args:
+            delimiter: Separator between levels, from 1 to 256 characters.
         """
-        request = datasource_api.IndexChannelPrefixTreeRequest(self.rid, delimiter=delimiter)
-        self._clients.datasource.index_channel_prefix_tree(self._clients.auth_header, request)
+        request = data_sources_pb2.CreateChannelPrefixTreeRequest(
+            channel_prefix_tree=data_sources_pb2.ChannelPrefixTree(data_source_rid=self.rid, delimiter=delimiter)
+        )
+        with translate_grpc_errors():
+            self._clients.grpc_datasource.CreateChannelPrefixTree(request)
 
     def add_channel(
         self,

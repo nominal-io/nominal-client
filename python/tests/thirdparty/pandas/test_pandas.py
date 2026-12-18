@@ -13,7 +13,7 @@ from nominal.thirdparty.pandas import channel_to_series
 @pytest.fixture
 def temperature_export(mock_clients, make_series_count_response, make_enriched_dataset):
     """Serve a stored temperature channel through the SQL catalog, count and Arrow queries."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1])
     mock_clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
     mock_clients.resolve_default_workspace_rid.return_value = "workspace"
 
@@ -34,7 +34,7 @@ def temperature_export(mock_clients, make_series_count_response, make_enriched_d
 
 def test_channel_to_series_deprecates_explicit_gzip(make_channel, mock_clients, make_series_count_response) -> None:
     """Passing the old default explicitly warns even when no data needs downloading."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([0])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([0])
     with pytest.warns(UserWarning, match="enable_gzip.*deprecated") as caught:
         result = channel_to_series(make_channel("temperature"), enable_gzip=True)
     assert len(caught) == 1
@@ -57,7 +57,7 @@ def test_channel_to_series_mixed_precision_utc_index(make_channel, temperature_e
 
 def test_channel_to_series_empty_utc_index(make_channel, mock_clients: MagicMock, make_series_count_response) -> None:
     """An empty export keeps the same UTC index as a populated series."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([0])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([0])
 
     result = channel_to_series(make_channel("temperature"))
 

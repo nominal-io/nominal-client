@@ -24,7 +24,7 @@ def serve_compute(mock_clients, make_series_count_response, monkeypatch):
     mock_clients.resolve_default_workspace_rid.return_value = "workspace"
 
     def serve(counts: list[int | None], frame: pl.DataFrame) -> None:
-        mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response(counts)
+        mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response(counts)
 
         @contextmanager
         def download(_, request, _stop):
@@ -38,7 +38,7 @@ def serve_compute(mock_clients, make_series_count_response, monkeypatch):
 
 def test_dataframe_deprecates_positional_gzip(dataset, mock_clients, make_channel, make_series_count_response):
     """The positional gzip flag still works and warns at the caller, while adjacent arguments stay quiet."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([0])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([0])
     channels = [make_channel("rpm")]
     expected = datasource_to_dataframe(dataset, None, None, 0, 10, None, channels=channels)
     with pytest.warns(UserWarning, match="enable_gzip.*deprecated") as caught:
@@ -100,7 +100,7 @@ def test_dataframe_same_name_across_datasets_preserves_selection_order(
         make_channel("speed"),
         make_channel("rpm", ChannelDataType.INT, "pump"),
     ]
-    mock_clients.datasource.batch_get_series_count.side_effect = [
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.side_effect = [
         make_series_count_response([None, 0]),
         make_series_count_response([None]),
     ]
@@ -128,7 +128,7 @@ def test_dataframe_does_not_shift_same_name_columns_after_failure(
 ):
     """A failed first group must not shift another dataset's column into its position."""
     channels = [make_channel("rpm", data_source=rid) for rid in ("engine", "pump")]
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([None])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([None])
     mock_clients.resolve_default_workspace_rid.return_value = "workspace"
     mock_clients.export_jobs.CreateExportJob.side_effect = RuntimeError("engine failed")
     with pytest.raises(RuntimeError, match="engine failed"):
@@ -188,7 +188,7 @@ def test_dataframe_direct_sql_preserves_sparse_counters(
     relative_to, dataset, mock_clients, make_channel, make_series_count_response, make_enriched_dataset
 ):
     """Direct SQL keeps exact counters even with gaps, chunked Arrow bytes and a timestamp name clash."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([1, 1])
     mock_clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset(dataset.rid)]
     mock_clients.resolve_default_workspace_rid.return_value = "workspace"
     catalog = [
@@ -247,7 +247,7 @@ def test_dataframe_no_matching_series(
     dataset, mock_clients, make_channel, make_series_count_response, origin, unit, dtype
 ):
     """An empty selection keeps its columns and requested clock without starting a job."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([0, 0])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([0, 0])
     result = datasource_to_dataframe(
         dataset, channels=[make_channel("timestamp"), make_channel("b")], relative_to=origin, relative_resolution=unit
     )
@@ -272,7 +272,7 @@ def test_dataframe_compute_keeps_string_values_and_column_order(dataset, make_ch
 
 def test_dataframe_propagates_compute_job_failure(dataset, mock_clients, make_channel, make_series_count_response):
     """Unresolved channels need compute, and a failed job cannot masquerade as an empty DataFrame."""
-    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([None, None])
+    mock_clients.grpc_datasource.BatchGetSeriesCounts.return_value = make_series_count_response([None, None])
     mock_clients.resolve_default_workspace_rid.return_value = "workspace"
     service = mock_clients.export_jobs
     service.CreateExportJob.return_value.export_job.export_id = "compute"
