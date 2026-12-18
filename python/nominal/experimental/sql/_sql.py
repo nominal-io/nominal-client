@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, cast
 from nominal.core import NominalClient
 
 if TYPE_CHECKING:
-    import pyarrow as pa  # type: ignore[import-untyped]
+    import pyarrow as pa
 
 
 @dataclass(frozen=True)
