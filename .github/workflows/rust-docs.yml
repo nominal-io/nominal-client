@@ -1,0 +1,48 @@
+name: Build native SDK documentation
+
+on:
+  workflow_call:
+    inputs:
+      project:
+        description: Documentation project (client or streaming)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: depot-ubuntu-24.04-4
+    env:
+      SITE_DIR: ${{ inputs.project == 'client' && 'rust/client' || 'streaming' }}/docs/_build/dirhtml
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # The locked sphinx-rustdoc reads the JSON format from Rust 1.98.
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: "1.98.1"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.4"
+          python-version: "3.13"
+          enable-cache: false
+      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+      - name: Build the site
+        env:
+          PROJECT: ${{ inputs.project }}
+        run: |
+          case "$PROJECT" in
+            client) just build-docs rust ;;
+            streaming) just build-docs streaming ;;
+            *) echo "Unknown documentation project: $PROJECT" >&2; exit 1 ;;
+          esac
+          test -s "$SITE_DIR/index.html"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ inputs.project == 'client' && 'sdk-docs-rust-client' || 'sdk-docs-streaming' }}
+          path: ${{ env.SITE_DIR }}
+          if-no-files-found: error
+          retention-days: 90

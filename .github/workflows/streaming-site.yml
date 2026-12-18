@@ -1,0 +1,34 @@
+name: Streaming docs artifact
+
+# The hub looks up the latest successful run of each site's workflow independently.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/streaming-site.yml'
+      - '.github/workflows/rust-docs.yml'
+      - 'justfile'
+      - 'native-docs.just'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - 'Cargo.lock'
+      - '**/Cargo.toml'
+      - 'streaming/justfile'
+      - 'streaming/docs/**'
+      - 'streaming/nominal-streaming/build.rs'
+      - 'streaming/nominal-streaming/src/**'
+      - 'streaming/py-nominal-streaming/python/**'
+  schedule:
+    - cron: '17 4 2 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  site:
+    uses: ./.github/workflows/rust-docs.yml
+    with:
+      project: streaming
