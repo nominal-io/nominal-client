@@ -12,22 +12,17 @@ name = "_nominal_streaming"
 crate-type = ["cdylib"]
 
 [dependencies]
-pyo3 = { version = "0.30", features = [
+anyhow = { workspace = true }
+crossbeam-channel = { workspace = true }
+nominal-api = { workspace = true }
+nominal-streaming = { workspace = true, features = ["logging"] }
+pyo3 = { workspace = true, features = [
   "abi3-py311",
   "extension-module",
   "time",
 ] }
-
-nominal-api = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
-
-# Logging setup
 tracing = { workspace = true }
-
-nominal-streaming = { workspace = true, features = ["logging"] }
-
-anyhow = { workspace = true }
-crossbeam-channel = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

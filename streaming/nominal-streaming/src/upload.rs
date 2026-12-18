@@ -11,7 +11,7 @@ use conjure_http::private::Stream;
 use conjure_object::BearerToken;
 use conjure_object::ResourceIdentifier;
 use conjure_object::SafeLong;
-use conjure_runtime_rustls_platform_verifier::BodyWriter;
+use conjure_runtime::BodyWriter;
 use futures::StreamExt;
 use nominal_api::clients::ingest::api::AsyncIngestService;
 use nominal_api::clients::ingest::api::AsyncIngestServiceClient;

@@ -15,32 +15,31 @@ logging = ["tracing-subscriber"]
 instrument = []
 
 [dependencies]
-apache-avro = { version = "0.17.0", features = ["snappy"] }
-async-channel = "2.5.0"
+apache-avro = { workspace = true, features = ["snappy"] }
+async-channel = { workspace = true }
 chrono = { workspace = true }
 conjure-error = { workspace = true }
 conjure-http = { workspace = true }
 conjure-object = { workspace = true }
-conjure-runtime-rustls-platform-verifier = "0.2"
+conjure-runtime = { workspace = true }
 crossbeam-channel = { workspace = true }
 futures = { workspace = true }
 nominal-api = { workspace = true }
-parking_lot = "0.13"
-prost = "0.13"
-reqwest = "0.13.4"
+parking_lot = { workspace = true }
+prost = { workspace = true }
+reqwest = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["full", "tracing", "io-util"] }
 tracing = { workspace = true }
-tracing-subscriber = { version = "0.3", features = [
+tracing-subscriber = { workspace = true, features = [
   "fmt",
   "env-filter",
 ], optional = true }
 url = { workspace = true }
-# The request encoder does not need zstd's legacy, arrays, or zdict_builder features.
-zstd = { version = "0.14", default-features = false }
+zstd = { workspace = true }
 
 [dev-dependencies]
-rstest = { version = "0.28.0", default-features = false }
-test-log = { version = "0.2.20", features = ["trace"] }
+rstest = { workspace = true }
 tempfile = { workspace = true }
+test-log = { workspace = true, features = ["trace"] }

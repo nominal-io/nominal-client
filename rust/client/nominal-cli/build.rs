@@ -6,15 +6,6 @@ use std::{
 };
 
 fn main() {
-    let protoc =
-        protoc_bin_vendored::protoc_bin_path().expect("failed to locate the bundled protoc binary");
-    // The descriptor set is generated at build time for `nomctl api grpc`.
-    // Use the bundled compiler so `cargo install nominal-cli` does not require
-    // a system-wide protoc installation.
-    unsafe {
-        env::set_var("PROTOC", protoc);
-    }
-
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
     // The API definitions ship with the split binding crates: conjure IR with
@@ -32,6 +23,7 @@ fn main() {
     }
     println!("cargo:rerun-if-changed={}", conjure_json.display());
     println!("cargo:rerun-if-changed={}", protos_dir.display());
+    println!("cargo:rerun-if-changed={}", includes_dir.display());
 
     generate_conjure_endpoints(conjure_json.as_path(), &out_dir);
     generate_grpc_http_endpoints(protos_dir.as_path(), &out_dir);
@@ -466,14 +458,12 @@ fn generate_proto_descriptor(protos_dir: &Path, includes_dir: &Path, out_dir: &P
         })
         .collect();
 
-    tonic_prost_build::configure()
-        .build_server(false)
-        .build_client(false)
-        .emit_rerun_if_changed(false)
-        .file_descriptor_set_path(&descriptor_path)
-        .compile_protos(
-            &proto_file_paths,
-            &[protos_dir.to_path_buf(), includes_dir.to_path_buf()],
-        )
+    // The CLI reads the descriptor at runtime and needs no generated Rust stubs.
+    let protoc =
+        protoc_bin_vendored::protoc_bin_path().expect("failed to locate the bundled protoc binary");
+    prost_build::Config::new()
+        .protoc_executable(protoc)
+        .file_descriptor_set_path(descriptor_path)
+        .load_fds(&proto_file_paths, &[protos_dir, includes_dir])
         .expect("failed to compile proto descriptors");
 }

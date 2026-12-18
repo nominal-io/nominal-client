@@ -13,25 +13,23 @@ unstable = []
 [dependencies]
 bytes = { workspace = true }
 chrono = { workspace = true, features = ["clock", "std"] }
-futures = { workspace = true }
-http = "1"
-http-body-util = "0.1"
 conjure-error = { workspace = true }
 conjure-http = { workspace = true }
 conjure-object = { workspace = true }
-conjure-runtime = { package = "conjure-runtime-rustls-platform-verifier", version = "0.2" }
+conjure-runtime = { workspace = true }
 dirs = { workspace = true }
+futures = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
 nominal-api = { workspace = true }
 nominal-streaming = { workspace = true }
-regex = "1.12"
+rand = { workspace = true }
+regex = { workspace = true }
 reqwest = { workspace = true, features = ["stream"] }
-rand = "0.10"
-serde = { version = "1.0.219", features = ["derive"] }
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-serde_yaml = "0.9.34"
+serde_yaml = { workspace = true }
 thiserror = { workspace = true }
-tonic = { version = "0.13", features = ["tls-ring", "tls-native-roots"] }
-tower = "0.5"
 tokio = { workspace = true, features = [
   "fs",
   "io-util",
@@ -40,13 +38,15 @@ tokio = { workspace = true, features = [
   "sync",
   "time",
 ] }
-tokio-util = { version = "0.7", features = ["io"] }
+tokio-util = { workspace = true, features = ["io"] }
+tonic = { workspace = true, features = ["tls-ring", "tls-native-roots"] }
+tower = { workspace = true }
 tracing = { workspace = true }
+
 [target.'cfg(any())'.dependencies]
-# Resolver-only version floors for the TLS root bundles pulled in by conjure-runtime,
-# since releases before 1.0.11 bundle the distrusted eMudhra emSign roots.
-webpki-root-certs = "1.0.11"
-webpki-roots = "1.0.11"
+# Apply the TLS root version floors during resolution without linking either crate directly.
+webpki-root-certs = { workspace = true }
+webpki-roots = { workspace = true }
 
 [dev-dependencies]
 wiremock = { workspace = true }
