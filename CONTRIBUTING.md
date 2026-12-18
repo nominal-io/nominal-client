@@ -60,11 +60,27 @@ See the [streaming contributor guide](https://github.com/nominal-io/nominal-clie
 
 ## Docs
 
-The docs site is built from `python/docs/src/` with Sphinx. Guides are MyST Markdown pages under `python/docs/src/guides/`, examples are MyST notebooks under `python/docs/src/examples/`, and the reference under `python/docs/src/ref/` is generated from docstrings, so a reference fix is a docstring fix.
+Build or preview each Sphinx site from the repository root. All three use the root
+`uv.lock` and need Python 3.12 or later. For Rust or streaming, run
+`rustup toolchain install 1.98.1 --profile minimal` once. These builds select that
+toolchain for the JSON format supported by `sphinx-rustdoc`.
 
-`just serve-docs` serves a live preview at http://127.0.0.1:8000 that rebuilds as you edit. `just build-docs` builds the site as CI does, with warnings as errors; run it before opening a PR.
+| Site | Sources | Build | Live preview |
+| --- | --- | --- | --- |
+| Python SDK and extensions | `python/docs/src/` | `just build-docs python` | `just serve-docs python` |
+| Rust SDK and nomctl | `rust/client/docs/` | `just build-docs rust` | `just serve-docs rust` |
+| Streaming library and Python binding | `streaming/docs/` | `just build-docs streaming` | `just serve-docs streaming` |
 
-[python/docs/AGENTS.md](https://github.com/nominal-io/nominal-client/blob/main/python/docs/AGENTS.md) covers the site's layout, navigation and build. The [documentation conventions](https://github.com/nominal-io/nominal-client/blob/main/.agents/conventions/documentation.md) cover how to write docstrings and pages.
+Omit the site for Python. `just build-docs all` builds all three sites and stops on
+the first failure. Builds treat warnings as errors. Previews default to
+http://127.0.0.1:8000. To preview a second site alongside the first, choose another
+port with `just serve-docs rust 8001`.
+
+Edit the source for generated references. Python uses docstrings, Rust uses crate
+documentation, and the CLI reference comes from `nomctl help-all`. The streaming
+site reads the binding's Python source and type stubs without compiling the extension.
+
+[python/docs/AGENTS.md](https://github.com/nominal-io/nominal-client/blob/main/python/docs/AGENTS.md) covers the Python site's layout, navigation and build. The [documentation conventions](https://github.com/nominal-io/nominal-client/blob/main/.agents/conventions/documentation.md) cover how to write docstrings and pages.
 
 ## Shared conventions
 
@@ -122,5 +138,3 @@ Keep the rule in its owning guide so local tools, human reviewers, and CI use th
 
 Instruction-loading references: [Codex](https://developers.openai.com/codex/guides/agents-md/)
 and [Claude Code](https://code.claude.com/docs/en/memory#share-one-file-with-other-coding-tools).
-
-Docs live in `python/docs/`: Markdown pages and an API reference generated from docstrings with Sphinx. `just build-docs` builds strictly (warnings fail, as in CI); `just serve-docs` previews page and docstring changes. Both need Python >=3.12. See the [docs conventions](https://github.com/nominal-io/nominal-client/blob/main/python/docs/AGENTS.md) for the layout and supported markup.
