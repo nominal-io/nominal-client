@@ -24,6 +24,7 @@ pub(super) struct HttpTransport {
     client: NominalApiClients,
     auth: TokenProvider,
     handle: tokio::runtime::Handle,
+    delivery_timeout: std::time::Duration,
 }
 
 impl HttpTransport {
@@ -40,12 +41,17 @@ impl HttpTransport {
         }
         let endpoint = url::Url::parse(&opts.base_api_url)
             .map_err(|_| LogStreamError::Invalid("invalid base_api_url".into()))?;
-        let client = NominalApiClients::try_from_url(endpoint, &opts.user_agent)
-            .map_err(|e| LogStreamError::Invalid(crate::consumer::describe_request_error(&e)))?;
+        let client = NominalApiClients::try_from_url_with_options(
+            endpoint,
+            &opts.user_agent,
+            &opts.transport,
+        )
+        .map_err(|e| LogStreamError::Invalid(client::describe_request_error(&e)))?;
         Ok(Self {
             client,
             auth,
             handle,
+            delivery_timeout: opts.delivery_timeout,
         })
     }
 }
@@ -54,13 +60,18 @@ impl LogTransport for HttpTransport {
     fn send(&self, request: &wire::WriteBatchesRequest) -> Result<(), String> {
         let body = encode(request).map_err(|error| format!("encoding failed: {error}"))?;
         let token = (self.auth)().ok_or("missing auth token")?;
-        self.client
-            .send_blocking(&self.handle, client::columnar_request(body, &token))
+        self.handle
+            .block_on(self.client.send_with_timeout(
+                client::columnar_request(body, &token),
+                self.delivery_timeout,
+            ))
+            .map(|_| ())
+            .map_err(|e| client::describe_request_error(&e))
     }
 }
 
 /// Batching already keeps requests within `max_request_bytes`; the server rejects anything else.
-pub(super) fn encode(request: &wire::WriteBatchesRequest) -> std::io::Result<Vec<u8>> {
+pub(super) fn encode(request: &wire::WriteBatchesRequest) -> std::io::Result<bytes::Bytes> {
     client::compress(&request.encode_to_vec())
 }
 

@@ -38,10 +38,10 @@ use tracing::debug;
 use tracing::error;
 use tracing::info;
 
+use crate::client::describe_request_error;
 use crate::client::NominalApiClients;
 use crate::client::ProductAgent;
 use crate::client::PRODUCTION_API_URL;
-use crate::consumer::describe_request_error;
 use crate::consumer::AvroFileConsumer;
 use crate::consumer::DualWriteRequestConsumer;
 use crate::consumer::ListeningWriteRequestConsumer;
@@ -68,6 +68,10 @@ pub struct NominalStreamOpts {
     /// Number of threads sending requests to the consumer. Must be greater than zero.
     pub request_dispatcher_tasks: usize,
     pub base_api_url: String,
+    /// HTTP attempt and retry settings for the builder-created Core consumer.
+    pub transport: crate::client::TransportOptions,
+    /// Overall deadline for HTTP attempts and retry sleeps, excluding encoding and queueing.
+    pub delivery_timeout: Duration,
     /// Emit request runtime metrics from the builder's Core consumer. Disabled by default.
     ///
     /// Completed request metrics piggyback on later data requests to the same dataset.
@@ -96,6 +100,8 @@ impl Default for NominalStreamOpts {
             max_buffered_requests: 4,
             request_dispatcher_tasks: 8,
             base_api_url: PRODUCTION_API_URL.to_string(),
+            transport: crate::client::TransportOptions::default(),
+            delivery_timeout: crate::client::DEFAULT_DELIVERY_TIMEOUT,
             track_metrics: false,
             additional_metric_channels: Vec::new(),
             user_agent: ProductAgent::default(),
@@ -104,6 +110,23 @@ impl Default for NominalStreamOpts {
 }
 
 impl NominalStreamOpts {
+    /// Bound the builder-created Core consumer's attempts and retry sleeps.
+    /// Panics if the timeout is zero.
+    pub fn with_delivery_timeout(mut self, timeout: Duration) -> Self {
+        assert!(
+            !timeout.is_zero(),
+            "delivery timeout must be greater than zero"
+        );
+        self.delivery_timeout = timeout;
+        self
+    }
+
+    pub fn with_transport_options(mut self, options: crate::client::TransportOptions) -> Self {
+        options.validate().expect("invalid transport options");
+        self.transport = options;
+        self
+    }
+
     pub fn with_max_points_per_record(mut self, max_points_per_record: usize) -> Self {
         self.max_points_per_record = max_points_per_record;
         self
@@ -354,8 +377,12 @@ impl NominalDatasetStreamBuilder {
                 url: url.to_string(),
                 source,
             })?;
-        let clients = NominalApiClients::try_from_url(parsed, &self.opts.user_agent)
-            .map_err(|e| StreamBuildError::Client(describe_request_error(&e)))?;
+        let clients = NominalApiClients::try_from_url_with_options(
+            parsed,
+            &self.opts.user_agent,
+            &self.opts.transport,
+        )
+        .map_err(|e| StreamBuildError::Client(describe_request_error(&e)))?;
         Ok(Some(
             NominalCoreConsumer::new(
                 clients,
@@ -363,6 +390,7 @@ impl NominalDatasetStreamBuilder {
                 auth_provider.clone(),
                 dataset.clone(),
             )
+            .with_delivery_timeout(self.opts.delivery_timeout)
             .with_track_metrics(self.opts.track_metrics)
             .with_additional_metric_channels(self.opts.additional_metric_channels.iter().cloned()),
         ))

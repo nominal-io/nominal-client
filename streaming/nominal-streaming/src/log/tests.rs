@@ -533,7 +533,7 @@ fn encoder_roundtrips_request() {
     let body = consumer::encode(&request).unwrap();
     assert_eq!(
         request,
-        wire::WriteBatchesRequest::decode(zstd::decode_all(body.as_slice()).unwrap().as_slice())
+        wire::WriteBatchesRequest::decode(zstd::decode_all(body.as_ref()).unwrap().as_slice())
             .unwrap()
     );
 }

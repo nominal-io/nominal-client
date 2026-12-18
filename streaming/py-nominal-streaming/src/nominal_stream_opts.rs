@@ -4,6 +4,7 @@ use std::fmt;
 use std::time::Duration;
 
 use nominal_streaming::client::ProductAgent;
+use nominal_streaming::client::TransportOptions;
 use nominal_streaming::stream::NominalStreamOpts;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -42,6 +43,8 @@ impl fmt::Display for PyNominalStreamOpts {
 #[pymethods]
 impl PyNominalStreamOpts {
     #[new]
+    // Preserve the existing keyword-only Python constructor while exposing transport settings.
+    #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (
         *,
         max_points_per_batch=250_000,
@@ -51,6 +54,13 @@ impl PyNominalStreamOpts {
         num_runtime_workers=8,
         base_api_url="https://api.gov.nominal.io/api",
         track_metrics=false,
+        max_retries=5,
+        retry_backoff_slot_secs=0.25,
+        connect_timeout_secs=5.0,
+        read_timeout_secs=15.0,
+        write_timeout_secs=15.0,
+        delivery_timeout_secs=60.0,
+
     ))]
     fn new(
         max_points_per_batch: usize,
@@ -60,8 +70,22 @@ impl PyNominalStreamOpts {
         num_runtime_workers: usize,
         base_api_url: &str,
         track_metrics: bool,
-    ) -> Self {
-        PyNominalStreamOpts {
+        max_retries: u32,
+        retry_backoff_slot_secs: f64,
+        connect_timeout_secs: f64,
+        read_timeout_secs: f64,
+        write_timeout_secs: f64,
+        delivery_timeout_secs: f64,
+    ) -> PyResult<Self> {
+        let transport = transport_options(
+            max_retries,
+            retry_backoff_slot_secs,
+            connect_timeout_secs,
+            read_timeout_secs,
+            write_timeout_secs,
+        )?;
+        let delivery_timeout = positive_duration("delivery_timeout_secs", delivery_timeout_secs)?;
+        Ok(PyNominalStreamOpts {
             inner: NominalStreamOpts::default()
                 .with_max_points_per_record(max_points_per_batch)
                 .with_max_request_delay(Duration::from_secs_f64(max_request_delay_secs))
@@ -69,9 +93,41 @@ impl PyNominalStreamOpts {
                 .with_request_dispatcher_tasks(num_upload_workers)
                 .with_base_api_url(base_api_url)
                 .with_track_metrics(track_metrics)
+                .with_transport_options(transport)
+                .with_delivery_timeout(delivery_timeout)
                 .with_additional_metric_channels(DICT_METRIC_CHANNELS),
             num_runtime_workers,
-        }
+        })
+    }
+
+    #[getter]
+    fn max_retries(&self) -> u32 {
+        self.inner.transport.max_retries
+    }
+
+    #[getter]
+    fn retry_backoff_slot_secs(&self) -> f64 {
+        self.inner.transport.backoff_slot.as_secs_f64()
+    }
+
+    #[getter]
+    fn connect_timeout_secs(&self) -> f64 {
+        self.inner.transport.connect_timeout.as_secs_f64()
+    }
+
+    #[getter]
+    fn read_timeout_secs(&self) -> f64 {
+        self.inner.transport.read_timeout.as_secs_f64()
+    }
+
+    #[getter]
+    fn write_timeout_secs(&self) -> f64 {
+        self.inner.transport.write_timeout.as_secs_f64()
+    }
+
+    #[getter]
+    fn delivery_timeout_secs(&self) -> f64 {
+        self.inner.delivery_timeout.as_secs_f64()
     }
 
     #[getter]
@@ -177,4 +233,30 @@ impl PyNominalStreamOpts {
     fn __str__(&self) -> String {
         self.to_string()
     }
+}
+
+pub(crate) fn positive_duration(name: &str, seconds: f64) -> PyResult<Duration> {
+    Duration::try_from_secs_f64(seconds)
+        .ok()
+        .filter(|duration| !duration.is_zero())
+        .ok_or_else(|| {
+            PyValueError::new_err(format!("{name} must be finite and greater than zero"))
+        })
+}
+
+pub(crate) fn transport_options(
+    max_retries: u32,
+    retry_backoff_slot_secs: f64,
+    connect_timeout_secs: f64,
+    read_timeout_secs: f64,
+    write_timeout_secs: f64,
+) -> PyResult<TransportOptions> {
+    let mut transport = TransportOptions::default();
+    transport.max_retries = max_retries;
+    transport.backoff_slot = positive_duration("retry_backoff_slot_secs", retry_backoff_slot_secs)?;
+    transport.connect_timeout = positive_duration("connect_timeout_secs", connect_timeout_secs)?;
+    transport.read_timeout = positive_duration("read_timeout_secs", read_timeout_secs)?;
+    transport.write_timeout = positive_duration("write_timeout_secs", write_timeout_secs)?;
+    transport.validate().map_err(PyValueError::new_err)?;
+    Ok(transport)
 }

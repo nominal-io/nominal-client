@@ -91,6 +91,10 @@ pub struct NominalLogStreamOpts {
     /// Program name and version at the start of the `User-Agent` header of every request the log
     /// stream sends. See [`ProductAgent`].
     pub user_agent: ProductAgent,
+    /// Shared HTTP attempt timeouts and retry policy.
+    pub transport: crate::client::TransportOptions,
+    /// Deadline for HTTP attempts and retry sleeps, excluding queueing, encoding and fallback.
+    pub delivery_timeout: Duration,
 }
 
 impl Default for NominalLogStreamOpts {
@@ -103,20 +107,26 @@ impl Default for NominalLogStreamOpts {
             num_upload_workers: 4,
             base_api_url: crate::client::PRODUCTION_API_URL.into(),
             user_agent: ProductAgent::default(),
+            transport: crate::client::TransportOptions::default(),
+            delivery_timeout: crate::client::DEFAULT_DELIVERY_TIMEOUT,
         }
     }
 }
 
 impl NominalLogStreamOpts {
     fn validate(&self) -> Result<(), LogStreamError> {
+        self.transport
+            .validate()
+            .map_err(|e| LogStreamError::Invalid(e.into()))?;
         if self.max_request_bytes < 512
             || self.max_buffered_bytes < self.max_request_bytes
             || self.max_records_per_batch == 0
             || self.num_upload_workers == 0
             || self.max_request_delay.is_zero()
+            || self.delivery_timeout.is_zero()
         {
             return Err(LogStreamError::Invalid(
-                "invalid request, buffer, worker or flush delay limits".into(),
+                "invalid request, buffer, worker or timeout limits".into(),
             ));
         }
         Ok(())
