@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 use ::nominal_streaming::prelude::*;
 use nominal_streaming::prelude::BearerToken;
 use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::PyDict;
@@ -107,6 +108,53 @@ impl PyNominalDatasetStream {
         }
     }
 
+    /// Drain and tear down the stream, releasing the GIL throughout.
+    ///
+    /// With `upload` and `with_upload_on_close`, the fallback file is uploaded after the drain;
+    /// otherwise a fallback file holding data is only logged.
+    fn shut_down(&mut self, py: Python<'_>, upload: bool) -> PyResult<()> {
+        self.accepting_writes.store(false, Ordering::SeqCst);
+        let mut upload_result = Ok(());
+        if let Some(StreamRuntime {
+            stream,
+            shutdown_tx,
+            close_upload,
+        }) = self.runtime.take()
+        {
+            // Close the stream first: it waits for every buffered point to be delivered, and those
+            // requests run on the runtime we are about to shut down.
+            info!("Closing stream to drain buffered points");
+            let report = py.detach(|| stream.close());
+            if let (Some(path), Some(dataset_rid)) = (&report.fallback_file, &report.dataset_rid) {
+                match close_upload.as_ref().filter(|_| upload) {
+                    Some(close_upload) => {
+                        info!("Uploading fallback file {}", path.display());
+                        upload_result = py.detach(|| close_upload.run(path, dataset_rid));
+                    }
+                    None => warn!(
+                        "Requests that failed or timed out were written to {}; that data is not in Nominal until the file is uploaded",
+                        path.display()
+                    ),
+                }
+            }
+
+            info!("Signalling runtime thread to shut down");
+            let _ = shutdown_tx.send(());
+        }
+
+        // Join the runtime thread (releases GIL)
+        if let Some(j) = self.runtime_task.take() {
+            info!("Joining runtime thread");
+            py.detach(|| {
+                let _ = j.join();
+            });
+        }
+
+        // Mark closed (idempotent)
+        self.is_open.store(false, Ordering::SeqCst);
+        upload_result.map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
     /// Push one channel's points into the stream, releasing the GIL for the call.
     fn push_one(&self, py: Python<'_>, ch: ChannelDescriptor, points: PointsType) -> PyResult<()> {
         self.check_accepting()?;
@@ -138,6 +186,7 @@ impl PyNominalDatasetStream {
                 log_level: None,
                 opts,
                 targets: StreamTargets::default(),
+                upload_on_close: None,
             },
             runtime_task: None,
             runtime: None,
@@ -196,6 +245,17 @@ impl PyNominalDatasetStream {
         Ok(slf)
     }
 
+    #[pyo3(signature = (timeout_secs = 300.0), text_signature = "(self, timeout_secs=300.0)")]
+    pub fn with_upload_on_close<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        timeout_secs: f64,
+    ) -> PyResult<PyRefMut<'py, Self>> {
+        let timeout = std::time::Duration::try_from_secs_f64(timeout_secs)
+            .map_err(|e| PyValueError::new_err(format!("invalid timeout_secs: {e}")))?;
+        slf.builder.upload_on_close = Some(timeout);
+        Ok(slf)
+    }
+
     #[pyo3(text_signature = "(self)")]
     pub fn open(&mut self) -> PyResult<()> {
         if self.is_open.swap(true, Ordering::SeqCst) {
@@ -228,40 +288,16 @@ impl PyNominalDatasetStream {
         self.accepting_writes.store(false, Ordering::SeqCst);
     }
 
-    /// Graceful drain and teardown (releases GIL while draining and joining)
+    /// Graceful drain and teardown (releases GIL while draining and joining). With
+    /// `with_upload_on_close`, also uploads the fallback file and raises if that fails.
     #[pyo3(text_signature = "(self)")]
     pub fn close(&mut self, py: Python<'_>) -> PyResult<()> {
-        self.accepting_writes.store(false, Ordering::SeqCst);
-        if let Some(StreamRuntime {
-            stream,
-            shutdown_tx,
-        }) = self.runtime.take()
-        {
-            // Drop the stream first: its own `Drop` waits for every buffered point to be uploaded,
-            // and those uploads run on the runtime we are about to shut down.
-            info!("Dropping stream to drain buffered points");
-            py.detach(|| drop(stream));
-
-            info!("Signalling runtime thread to shut down");
-            let _ = shutdown_tx.send(());
-        }
-
-        // Join the runtime thread (releases GIL)
-        if let Some(j) = self.runtime_task.take() {
-            info!("Joining runtime thread");
-            py.detach(|| {
-                let _ = j.join();
-            });
-        }
-
-        // Mark closed (idempotent)
-        self.is_open.store(false, Ordering::SeqCst);
-        Ok(())
+        self.shut_down(py, true)
     }
 
     /// Teardown used by the SIGINT handler.
     ///
-    /// NOTE: this still drains buffered points -- it is currently just `close`. Interrupting a
+    /// NOTE: this still drains buffered points, but skips `with_upload_on_close`. Interrupting a
     /// drain in progress needs cancellation support in the underlying stream.
     #[pyo3(text_signature = "(self)")]
     pub fn cancel(&mut self, py: Python<'_>) -> PyResult<()> {
@@ -269,7 +305,7 @@ impl PyNominalDatasetStream {
             warn!("Cancel requested, but stream not open...");
         }
 
-        self.close(py)
+        self.shut_down(py, false)
     }
 
     #[pyo3(signature = (channel_name, timestamp, value, tags=None), text_signature = "(self, channel_name, timestamp, value, tags=None)")]
@@ -429,7 +465,7 @@ impl Drop for PyNominalDatasetStream {
             return;
         }
         Python::attach(|py| {
-            if let Err(e) = self.close(py) {
+            if let Err(e) = self.shut_down(py, false) {
                 warn!("Error closing stream during drop: {e}");
             }
         });

@@ -23,6 +23,7 @@ pyo3 = { workspace = true, features = [
 ] }
 tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
 tracing = { workspace = true }
+url = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
