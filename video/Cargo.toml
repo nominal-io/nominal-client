@@ -1,0 +1,53 @@
+[package]
+name = "nominal_video"
+version = "0.2.3"
+edition = "2024"
+license = "Apache-2.0"
+# release-plz uses the crate's file list to find changes since the last tag.
+include = [
+    "/src/**",
+    "/python/**/*.py",
+    "/python/**/*.pyi",
+    "/python/**/py.typed",
+    "/packaging/**",
+    "/pyproject.toml",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE",
+    "/NOTICE",
+]
+
+[lib]
+name = "nominal_video"
+crate-type = ["rlib", "cdylib"]
+
+[features]
+python = ["pyo3", "pyo3-log"]
+# Enable when building against GStreamer >= 1.24 (Ubuntu 24.04+, or our bundled build).
+# Adds WHIP stats logging. Without this flag the library builds and runs on
+# GStreamer 1.20 (Ubuntu 22.04 apt packages).
+gst-1-24 = []
+
+[dependencies]
+
+futures = "0.3.31"
+gstreamer = "0.20"
+gstreamer-app = "0.20"
+gstreamer-rtp = { version = "0.20", features = ["v1_20"] }
+gstreamer-sdp = "0.20"
+gstreamer-video = "0.20"
+gstreamer-webrtc = "0.20"
+log = "0.4"
+pyo3 = { version = "0.23.3", optional = true, features = [
+    "extension-module",
+    "abi3-py311",
+] }
+pyo3-log = { version = "0.12", optional = true }
+rand = "0.9"
+reqwest = "0.12.23"
+takecell = "0.1"
+tokio = { version = "1.47.1", features = ["full"] }
+
+[profile.release]
+strip = true
+lto = true

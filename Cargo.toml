@@ -5,6 +5,8 @@ members = [
   "streaming/nominal-streaming",
   "streaming/py-nominal-streaming",
 ]
+# Video builds against system GStreamer and a different PyO3 version.
+exclude = ["video"]
 # Maturin builds the Python extension separately.
 default-members = [
   "rust/client/nominal",

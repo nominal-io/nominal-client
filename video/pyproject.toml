@@ -1,0 +1,38 @@
+[project]
+name = "nominal-video"
+dynamic = ["version"]
+description = "Stream, proxy, and route video from any source to any sink"
+readme = "CHANGELOG.md"
+requires-python = ">=3.11"
+dependencies = ["typing-extensions>=4.5; python_version < '3.13'"]
+authors = [
+    {name = "Drake Eidukas", email = "drake@nominal.io"},
+    {name = "Varun Tupri", email = "varun@nominal.io"},
+]
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+
+[project.urls]
+Homepage = "https://nominal.io"
+Documentation = "https://docs.nominal.io"
+
+[build-system]
+requires = ["maturin>=1.12.2"]
+build-backend = "maturin"
+
+[tool.maturin]
+python-source = "python"
+module-name = "nominal.video._video"
+python-packages = ["nominal", "nominal_video"]
+features = ["python"]
+
+[tool.maturin.target.aarch64-apple-darwin]
+macos-deployment-target = "15.0"
+
+[dependency-groups]
+dev = [
+    "maturin>=1.12.2",
+    "pytest>=8.0",
+    "pytest-xdist>=3.6",
+    "ruff==0.17.3",
+]

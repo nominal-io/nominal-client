@@ -1,0 +1,11 @@
+*.swp
+*.lock
+*.mp4
+*.html
+*.log
+.venv/
+target/
+dist/
+__pycache__/
+*.pyc
+*.so
