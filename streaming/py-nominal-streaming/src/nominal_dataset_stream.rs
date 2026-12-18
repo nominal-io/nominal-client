@@ -187,12 +187,14 @@ impl PyNominalDatasetStream {
         Ok(slf)
     }
 
-    #[pyo3(text_signature = "(self, path)")]
+    #[pyo3(signature = (path, *, spill_on_full=false))]
     pub fn with_file_fallback<'py>(
         mut slf: PyRefMut<'py, Self>,
         path: PathBuf,
+        spill_on_full: bool,
     ) -> PyResult<PyRefMut<'py, Self>> {
         slf.builder.targets.file_fallback = Some(path);
+        slf.builder.targets.spill_on_full = spill_on_full;
         Ok(slf)
     }
 

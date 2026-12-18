@@ -183,6 +183,9 @@ fn try_build_returns_error_for_invalid_targets() {
     let no_target = NominalDatasetStreamBuilder::new().try_build();
     assert!(matches!(no_target, Err(StreamBuildError::Invalid(_))));
 
+    let no_fallback = core_builder(&runtime).with_spill_on_full(true).try_build();
+    assert!(matches!(no_fallback, Err(StreamBuildError::Invalid(_))));
+
     let all_targets = core_builder(&runtime)
         .stream_to_file(&file)
         .with_file_fallback(directory.path().join("fallback.avro"))

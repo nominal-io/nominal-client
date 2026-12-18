@@ -1,8 +1,9 @@
 """Type declarations for the native streaming extension.
 
-Application code should use ``nominal_streaming.NominalDatasetStream``, whose
-Python wrapper also normalizes datetime and string timestamps. Native methods
-accept integer nanoseconds since the Unix epoch, from 0 through 2**64 - 1.
+For streaming, use ``nominal_streaming.NominalDatasetStream``, whose Python
+wrapper also normalizes datetime and string timestamps. Native stream methods
+accept unsigned 64-bit Unix nanoseconds. The standalone ``AvroWriter`` takes
+signed 64-bit Unix nanoseconds.
 NumPy imports here describe optional array inputs; this stub is not executed
 at runtime and does not make NumPy a runtime requirement.
 """
@@ -11,7 +12,7 @@ from __future__ import annotations
 
 import pathlib
 from types import TracebackType
-from typing import Any, Mapping, Self, Sequence, Type
+from typing import Any, Literal, Mapping, Self, Sequence, Type
 
 import numpy as np
 from numpy.typing import NDArray
@@ -24,6 +25,69 @@ class _TimestampTypeError(TypeError):
     Marks timestamp extraction TypeErrors only; value errors and timestamp
     overflows propagate separately. Applications should catch TypeError.
     """
+
+class AvroWriter:
+    """Write batches to a Nominal Avro file without starting a stream."""
+
+    def __init__(
+        self,
+        path: str | pathlib.Path,
+        *,
+        dataset_rid: str | None = None,
+        overwrite: bool = False,
+        codec: Literal["zstandard", "snappy"] = "zstandard",
+    ) -> None:
+        """Create a file and write its header.
+
+        Use a context manager to flush the final block and close the file.
+
+        ```python
+        from nominal_streaming import AvroWriter
+
+        with AvroWriter("bench.avro") as writer:
+            writer.write_batch("temperature", [1_767_268_800_000_000_000], [23.5])
+        ```
+
+        Args:
+            path: File to create in an existing directory.
+            dataset_rid: Optional dataset RID to store in the file metadata.
+            overwrite: Replace an existing file. Defaults to raising FileExistsError.
+            codec: Use `"snappy"` for readers without Zstandard support.
+        """
+        ...
+    def write_batch(
+        self,
+        channel: str,
+        timestamps: Sequence[int] | NDArray[np.integer[Any]],
+        values: Sequence[float | str | Sequence[float] | Sequence[str]] | NDArray[Any],
+        *,
+        kind: Literal["double", "int64", "uint64", "string", "json", "double_array", "string_array"] = "double",
+        tags: Mapping[str, str] | None = None,
+    ) -> None:
+        """Append equal-length columns in input order.
+
+        Args:
+            channel: Channel name.
+            timestamps: Signed 64-bit Unix nanoseconds.
+            values: One value per timestamp. Pass serialized objects for JSON and
+                a sequence per point for arrays. Native NumPy float32, float64,
+                int64, and uint64 columns support bulk conversion.
+            kind: Value type. The default converts numbers to doubles. Select
+                `"int64"` for exact integers. Avro stores `"uint64"` as signed
+                longs with the same bits.
+            tags: Key-value pairs shared by all points in the batch.
+        """
+        ...
+    def flush(self) -> None:
+        """Write pending blocks to the file without syncing the disk."""
+        ...
+    def close(self) -> None:
+        """Flush and close the file, reporting write errors. Safe to repeat."""
+        ...
+    def __enter__(self) -> Self: ...
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
+    ) -> None: ...
 
 class PyNominalStreamOpts:
     """Configuration options for Nominal data streaming.
@@ -341,18 +405,19 @@ class PyNominalDatasetStream:
             The updated instance for fluent chaining.
         """
 
-    def with_file_fallback(self, path: pathlib.Path) -> Self:
+    def with_file_fallback(self, path: pathlib.Path, *, spill_on_full: bool = False) -> Self:
         """If sending to core fails, fall back to writing to `path`.
 
         Configure before `open()`, normally alongside `with_core_consumer`.
         Failed requests are written as Avro records. The file is created when
-        a request first fails. The stream's start time (UTC) is appended to
+        a request first fails or spills. The stream's start time (UTC) is appended to
         the file name, so each run writes to its own file: `fallback.avro`
         becomes `fallback_20260101_120000.avro`. Configuring all three of
         core, file, and fallback destinations fails at `open()`.
 
         Args:
             path: Fallback file path.
+            spill_on_full: Save new batches to disk when the Core queue is full. Requires a Core target.
 
         Returns:
             The updated instance for fluent chaining.

@@ -2,30 +2,21 @@ use std::error::Error;
 use std::fmt::Debug;
 use std::fmt::Formatter;
 use std::fmt::Write as _;
+use std::fs::File;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::LazyLock;
 
-use apache_avro::types::Record;
-use apache_avro::types::Value;
 use conjure_object::BearerToken;
 use conjure_object::ResourceIdentifier;
-use nominal_api::tonic::google::protobuf::Timestamp;
-use nominal_api::tonic::io::nominal::scout::api::proto::array_points::ArrayType;
-use nominal_api::tonic::io::nominal::scout::api::proto::points::PointsType;
-use nominal_api::tonic::io::nominal::scout::api::proto::ArrayPoints;
-use nominal_api::tonic::io::nominal::scout::api::proto::DoublePoints;
-use nominal_api::tonic::io::nominal::scout::api::proto::IntegerPoints;
-use nominal_api::tonic::io::nominal::scout::api::proto::Points;
-use nominal_api::tonic::io::nominal::scout::api::proto::Series;
-use nominal_api::tonic::io::nominal::scout::api::proto::StringPoints;
-use nominal_api::tonic::io::nominal::scout::api::proto::StructPoints;
-use nominal_api::tonic::io::nominal::scout::api::proto::Uint64Points;
 use nominal_api::tonic::io::nominal::scout::api::proto::WriteRequestNominal;
 use parking_lot::Mutex;
 use prost::Message;
 use tracing::warn;
 
+use crate::avro::AvroWriter;
+pub use crate::avro::CORE_AVRO_SCHEMA;
+pub use crate::avro::CORE_SCHEMA_STR;
+pub use crate::avro::DATASET_RID_METADATA_KEY;
 use crate::client::NominalApiClients;
 use crate::client::WriteRequest;
 use crate::client::{self};
@@ -169,56 +160,10 @@ impl<T: AuthProvider + 'static> WriteRequestConsumer for NominalCoreConsumer<T> 
 
 const DEFAULT_FILE_PREFIX: &str = "nominal_stream";
 
-pub const DATASET_RID_METADATA_KEY: &str = "nominal.dataset_rid";
-
-pub static CORE_SCHEMA_STR: &str = r#"{
-  "type": "record",
-  "name": "AvroStream",
-  "namespace": "io.nominal.ingest",
-  "fields": [
-      {
-          "name": "channel",
-          "type": "string",
-          "doc": "Channel/series name (e.g., 'vehicle_id', 'col_1', 'temperature')"
-      },
-      {
-          "name": "timestamps",
-          "type": {"type": "array", "items": "long"},
-          "doc": "Array of Unix timestamps in nanoseconds"
-      },
-      {
-          "name": "values",
-          "type": {"type": "array", "items": [
-              "double",
-              "string",
-              "long",
-              {"type": "record", "name": "DoubleArray", "fields": [{"name": "items", "type": {"type": "array", "items": "double"}}]},
-              {"type": "record", "name": "StringArray", "fields": [{"name": "items", "type": {"type": "array", "items": "string"}}]},
-              {"type": "record", "name": "JsonStruct", "fields": [{"name": "json", "type": "string"}]}
-          ]},
-          "doc": "Array of values. Can be doubles, longs, strings, arrays, or JSON structs"
-      },
-      {
-          "name": "tags",
-          "type": {"type": "map", "values": "string"},
-          "default": {},
-          "doc": "Key-value metadata tags"
-      }
-  ]
-}
-"#;
-
-pub static CORE_AVRO_SCHEMA: LazyLock<apache_avro::Schema> = LazyLock::new(|| {
-    let json = serde_json::from_str(CORE_SCHEMA_STR).expect("Failed to parse JSON schema");
-    apache_avro::Schema::parse(&json).expect("Failed to parse Avro schema")
-});
-
-type AvroWriter = apache_avro::Writer<'static, std::fs::File>;
-
 #[derive(Clone)]
 pub struct AvroFileConsumer {
     /// `None` until the file is opened, which a lazy consumer does on its first request.
-    writer: Arc<Mutex<Option<AvroWriter>>>,
+    writer: Arc<Mutex<Option<AvroWriter<File>>>>,
     path: PathBuf,
     dataset_rid: Option<ResourceIdentifier>,
 }
@@ -310,33 +255,16 @@ impl AvroFileConsumer {
         &self.path
     }
 
-    fn open_deferred(&self) -> std::io::Result<AvroWriter> {
+    fn open_deferred(&self) -> std::io::Result<AvroWriter<File>> {
         let overwrite = !holds_data(&self.path)?;
-        open_writer(&self.path, overwrite, self.dataset_rid.as_ref())
+        let writer = open_writer(&self.path, overwrite, self.dataset_rid.as_ref())?;
+        warn!("writing batches to fallback file {}", self.path.display());
+        Ok(writer)
     }
+}
 
-    fn append_series(&self, series: &[Series]) -> ConsumerResult<()> {
-        let mut records: Vec<Record> = Vec::new();
-        for series in series {
-            let (timestamps, values) = points_to_avro(series.points.as_ref());
-
-            let mut record = Record::new(&CORE_AVRO_SCHEMA).expect("Failed to create Avro record");
-
-            record.put(
-                "channel",
-                series
-                    .channel
-                    .as_ref()
-                    .map(|c| c.name.clone())
-                    .unwrap_or("values".to_string()),
-            );
-            record.put("timestamps", Value::Array(timestamps));
-            record.put("values", Value::Array(values));
-            record.put("tags", series.tags.clone());
-
-            records.push(record);
-        }
-
+impl WriteRequestConsumer for AvroFileConsumer {
+    fn consume(&self, request: &WriteRequestNominal) -> ConsumerResult<()> {
         let mut writer = self.writer.lock();
         let writer = match &mut *writer {
             Some(writer) => writer,
@@ -347,10 +275,11 @@ impl AvroFileConsumer {
                 )
             })?),
         };
-        writer
-            .extend(records)
-            .map_err(|e| ConsumerError::AvroError(Box::new(e)))?;
-
+        for series in &request.series {
+            writer.write_series(series)?;
+        }
+        // A successful fallback must already be readable when listeners run.
+        writer.flush()?;
         Ok(())
     }
 }
@@ -359,7 +288,7 @@ fn open_writer(
     path: &std::path::Path,
     overwrite: bool,
     dataset_rid: Option<&ResourceIdentifier>,
-) -> std::io::Result<AvroWriter> {
+) -> std::io::Result<AvroWriter<File>> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true);
     if overwrite {
@@ -369,19 +298,7 @@ fn open_writer(
     }
     let file = options.open(path)?;
 
-    let mut writer = apache_avro::Writer::builder()
-        .schema(&CORE_AVRO_SCHEMA)
-        .writer(file)
-        .codec(apache_avro::Codec::Snappy)
-        .build();
-
-    if let Some(rid) = dataset_rid {
-        writer
-            .add_user_metadata(DATASET_RID_METADATA_KEY.to_string(), rid.to_string())
-            .map_err(|e| std::io::Error::other(format!("failed to write avro metadata: {e}")))?;
-    }
-
-    Ok(writer)
+    AvroWriter::new(file, dataset_rid)
 }
 
 fn holds_data(path: &std::path::Path) -> std::io::Result<bool> {
@@ -389,134 +306,6 @@ fn holds_data(path: &std::path::Path) -> std::io::Result<bool> {
         Ok(metadata) => Ok(!metadata.is_file() || metadata.len() > 0),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
-    }
-}
-
-fn points_to_avro(points: Option<&Points>) -> (Vec<Value>, Vec<Value>) {
-    let Some(Points {
-        points_type: Some(points),
-    }) = points
-    else {
-        return (Vec::new(), Vec::new());
-    };
-
-    match points {
-        PointsType::DoublePoints(DoublePoints { points }) => points
-            .iter()
-            .map(|point| {
-                (
-                    convert_timestamp_to_nanoseconds(point.timestamp.unwrap()),
-                    Value::Union(0, Box::new(Value::Double(point.value))),
-                )
-            })
-            .collect(),
-        PointsType::StringPoints(StringPoints { points }) => points
-            .iter()
-            .map(|point| {
-                (
-                    convert_timestamp_to_nanoseconds(point.timestamp.unwrap()),
-                    Value::Union(1, Box::new(Value::String(point.value.clone()))),
-                )
-            })
-            .collect(),
-        PointsType::IntegerPoints(IntegerPoints { points }) => points
-            .iter()
-            .map(|point| {
-                (
-                    convert_timestamp_to_nanoseconds(point.timestamp.unwrap()),
-                    Value::Union(2, Box::new(Value::Long(point.value))),
-                )
-            })
-            .collect(),
-        PointsType::ArrayPoints(ArrayPoints { array_type }) => match array_type {
-            Some(ArrayType::DoubleArrayPoints(points)) => points
-                .points
-                .iter()
-                .map(|point| {
-                    let array_values: Vec<Value> =
-                        point.value.iter().map(|v| Value::Double(*v)).collect();
-                    let record =
-                        Value::Record(vec![("items".to_string(), Value::Array(array_values))]);
-                    (
-                        convert_timestamp_to_nanoseconds(point.timestamp.unwrap()),
-                        Value::Union(3, Box::new(record)),
-                    )
-                })
-                .collect(),
-            Some(ArrayType::StringArrayPoints(points)) => points
-                .points
-                .iter()
-                .map(|point| {
-                    let array_values: Vec<Value> = point
-                        .value
-                        .iter()
-                        .map(|v| Value::String(v.clone()))
-                        .collect();
-                    let record =
-                        Value::Record(vec![("items".to_string(), Value::Array(array_values))]);
-                    (
-                        convert_timestamp_to_nanoseconds(point.timestamp.unwrap()),
-                        Value::Union(4, Box::new(record)),
-                    )
-                })
-                .collect(),
-            None => (Vec::new(), Vec::new()),
-        },
-        PointsType::StructPoints(StructPoints { points }) => points
-            .iter()
-            .map(|point| {
-                let record = Value::Record(vec![(
-                    "json".to_string(),
-                    Value::String(point.json_string.clone()),
-                )]);
-                (
-                    convert_timestamp_to_nanoseconds(point.timestamp.unwrap()),
-                    Value::Union(5, Box::new(record)),
-                )
-            })
-            .collect(),
-        PointsType::Uint64Points(Uint64Points { points }) => points
-            .iter()
-            .map(|point| {
-                (
-                    convert_timestamp_to_nanoseconds(point.timestamp.unwrap()),
-                    Value::Union(2, Box::new(Value::Long(point.value as i64))),
-                )
-            })
-            .collect(),
-    }
-}
-
-fn convert_timestamp_to_nanoseconds(timestamp: Timestamp) -> Value {
-    Value::Long(timestamp.seconds * 1_000_000_000 + timestamp.nanos as i64)
-}
-
-impl WriteRequestConsumer for AvroFileConsumer {
-    fn consume(&self, request: &WriteRequestNominal) -> ConsumerResult<()> {
-        self.append_series(&request.series)?;
-        Ok(())
-    }
-}
-
-impl Drop for AvroFileConsumer {
-    /// Defensive flush-on-drop. In normal operation, records reach disk via
-    /// `append_series` → `apache_avro::Writer::extend`, which flushes at the
-    /// end of every call. But `apache_avro::Writer` itself does not flush on
-    /// drop, so any code path that bypasses `extend` (e.g. a direct
-    /// `Writer::append`, or a future writer call that forgets to flush) would
-    /// silently lose buffered records when the consumer goes out of scope.
-    /// This impl makes that failure mode impossible regardless of how the
-    /// inner writer is driven.
-    fn drop(&mut self) {
-        let Some(writer) = &mut *self.writer.lock() else {
-            return;
-        };
-        if let Err(e) = writer.flush() {
-            warn!(
-                "failed to flush avro writer for {:?} on drop: {e:?}",
-                self.path
-            );
-        }
     }
 }
 
@@ -656,12 +445,22 @@ where
 mod tests {
     use std::collections::HashMap;
 
+    use apache_avro::types::Value;
     use apache_avro::Reader;
     use nominal_api::tonic::google::protobuf::Timestamp;
     use nominal_api::tonic::io::nominal::scout::api::proto::array_points::ArrayType;
+    use nominal_api::tonic::io::nominal::scout::api::proto::points::PointsType;
+    use nominal_api::tonic::io::nominal::scout::api::proto::ArrayPoints;
     use nominal_api::tonic::io::nominal::scout::api::proto::Channel;
     use nominal_api::tonic::io::nominal::scout::api::proto::DoubleArrayPoint;
+    use nominal_api::tonic::io::nominal::scout::api::proto::DoublePoints;
+    use nominal_api::tonic::io::nominal::scout::api::proto::IntegerPoints;
+    use nominal_api::tonic::io::nominal::scout::api::proto::Points;
+    use nominal_api::tonic::io::nominal::scout::api::proto::Series;
     use nominal_api::tonic::io::nominal::scout::api::proto::StringArrayPoint;
+    use nominal_api::tonic::io::nominal::scout::api::proto::StringPoints;
+    use nominal_api::tonic::io::nominal::scout::api::proto::StructPoints;
+    use nominal_api::tonic::io::nominal::scout::api::proto::Uint64Points;
     use tempfile::NamedTempFile;
 
     use super::*;
@@ -1078,39 +877,19 @@ mod tests {
 
     #[test]
     fn dropping_consumer_flushes_buffered_records() {
-        // Defensive test against future misuse of avro api (writing without flushing).
-        // Current stream implementation uses .extend(), which flushes internally.
         let tmp_file = NamedTempFile::new().unwrap();
-        let path: PathBuf = tmp_file.path().to_path_buf();
-
+        let path = tmp_file.path();
         {
-            let consumer = AvroFileConsumer::new_with_full_path(&path, true, None).unwrap();
-
-            let mut record = Record::new(&CORE_AVRO_SCHEMA).expect("Failed to create Avro record");
-            record.put("channel", "ch".to_string());
-            record.put("timestamps", Value::Array(vec![Value::Long(0)]));
-            record.put(
-                "values",
-                Value::Array(vec![Value::Union(2, Box::new(Value::Long(42)))]),
-            );
-            record.put("tags", HashMap::<String, String>::new());
-
+            let consumer = AvroFileConsumer::new_with_full_path(path, true, None).unwrap();
             consumer
                 .writer
                 .lock()
                 .as_mut()
                 .unwrap()
-                .append(record)
+                .write_series(&integer_request(1).series[0])
                 .unwrap();
-            // consumer drops here — the only thing that can land the buffered
-            // record on disk is a flush from the Drop impl.
         }
-
-        assert_eq!(
-            read_integer_point_count(&path),
-            1,
-            "expected the buffered point to land on disk after the consumer dropped"
-        );
+        assert_eq!(read_integer_point_count(path), 1);
     }
 
     #[test]
@@ -1183,6 +962,23 @@ mod tests {
     }
 
     #[test]
+    fn missing_timestamp_does_not_leak_a_partial_record_into_the_next_request() {
+        let file = NamedTempFile::new().unwrap();
+        let consumer = AvroFileConsumer::new_with_full_path(file.path(), true, None).unwrap();
+        let mut request = integer_request(2);
+        let Some(PointsType::IntegerPoints(points)) =
+            &mut request.series[0].points.as_mut().unwrap().points_type
+        else {
+            unreachable!()
+        };
+        points.points[1].timestamp = None;
+
+        assert!(consumer.consume(&request).is_err());
+        consumer.consume(&integer_request(3)).unwrap();
+        assert_eq!(read_integer_point_count(file.path()), 3);
+    }
+
+    #[test]
     fn lazy_consumer_creates_file_on_first_request() {
         let tmp_dir = tempfile::tempdir().unwrap();
         let path = tmp_dir.path().join("nested").join("fallback.avro");
@@ -1193,8 +989,6 @@ mod tests {
 
         consumer.consume(&integer_request(2)).unwrap();
         consumer.consume(&integer_request(3)).unwrap();
-        drop(consumer);
-
         assert_eq!(read_integer_point_count(&path), 5);
     }
 
@@ -1303,27 +1097,11 @@ mod tests {
         overwrite: bool,
         dataset_rid: Option<ResourceIdentifier>,
     ) {
-        let points = (0..count)
-            .map(
-                |i| nominal_api::tonic::io::nominal::scout::api::proto::IntegerPoint {
-                    timestamp: make_timestamp(i, 0),
-                    value: i,
-                },
-            )
-            .collect();
         let consumer = AvroFileConsumer::new_with_full_path(path, overwrite, dataset_rid).unwrap();
-        consumer
-            .append_series(&[make_series(
-                "ch",
-                Points {
-                    points_type: Some(PointsType::IntegerPoints(IntegerPoints { points })),
-                },
-            )])
-            .unwrap();
-        // Consumer drops at end of scope, flushing the avro writer to disk.
+        consumer.consume(&integer_request(count)).unwrap();
     }
 
-    fn read_integer_point_count(path: &PathBuf) -> usize {
+    fn read_integer_point_count(path: &std::path::Path) -> usize {
         let reader = Reader::new(std::fs::File::open(path).unwrap()).unwrap();
         let mut total = 0;
         for record in reader {

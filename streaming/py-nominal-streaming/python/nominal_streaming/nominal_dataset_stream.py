@@ -170,7 +170,7 @@ class NominalDatasetStream:
     def to_file(self, path: pathlib.Path) -> Self:
         """Target streaming towards a local `.avro` file
 
-        The written file will contain snappy-compressed avro data. This can be read as follows:
+        The stream writes Zstandard-compressed Avro. Install `fastavro[zstandard]` to read the file.
 
             ```python
             from fastavro import reader
@@ -186,19 +186,20 @@ class NominalDatasetStream:
         self._impl = self._impl.to_file(path)
         return self
 
-    def with_file_fallback(self, path: pathlib.Path) -> Self:
-        """Setup file fallback for streaming to core
+    def with_file_fallback(self, path: pathlib.Path, *, spill_on_full: bool = False) -> Self:
+        """Save failed Core batches as Zstandard-compressed Avro.
 
-        The written file will contain snappy-compressed avro data for any batches of data that were unable to make
-        it to the backend successfully. The file is created when a batch first fails, so a stream that delivers
-        everything leaves no file behind. The stream's start time (UTC) is appended to the file name, so each run
-        writes to its own file: `fallback.avro` becomes `fallback_20260101_120000.avro`.
-        The file can be read as follows:
+        Set `spill_on_full=True` to send new batches directly to disk when the upload queue fills.
+        Live delivery resumes as capacity returns. Upload the file later to ingest the saved points.
+
+        The first failure or spill creates the file. The stream appends its start time (UTC)
+        to the name, so `fallback.avro` becomes `fallback_20260101_120000.avro`.
+        Install `fastavro[zstandard]` to read the file.
 
             ```python
             from fastavro import reader
 
-            with open("test.avro", "rb") as f:
+            with open("fallback_20260101_120000.avro", "rb") as f:
                 for record in reader(f):
                     channel_name = record["channel"]
                     tags = record["tags"]
@@ -206,7 +207,7 @@ class NominalDatasetStream:
                     values = record["values"]
             ```
         """
-        self._impl = self._impl.with_file_fallback(path)
+        self._impl = self._impl.with_file_fallback(path, spill_on_full=spill_on_full)
         return self
 
     def open(self) -> Self:

@@ -14,7 +14,7 @@ sphinx-rustdoc = { git = "https://github.com/nominal-io/sphinx-rustdoc" }
 members = ["py-nominal-streaming/"]
 
 [dependency-groups]
-test = ["numpy>=1.24", "fastavro", "cramjam"]
+test = ["numpy>=1.24", "fastavro[zstandard]", "cramjam"]
 typing = ["mypy>=2.4.0", "types-python-dateutil>=2.9.0.20250822"]
 dev = [
   { include-group = "typing" },

@@ -83,7 +83,7 @@ stream = NominalDatasetStream.create(
 
 The request size (`with_max_points_per_record`, or `max_points_per_batch` in Python) and the delay (`with_max_request_delay`, or `max_request_delay_secs`) set how points are [batched into requests](write.md#batching-and-backpressure).
 
-The option `with_max_buffered_requests` (`max_buffered_requests` in Python) sets how many requests can wait to be sent before backpressure makes your writes wait too.
+The option `with_max_buffered_requests` (`max_buffered_requests` in Python) sets how many requests can wait to be sent before backpressure makes your writes wait too. For live capture, you can [spill overflow to disk](fallback.md#spill-on-full).
 
 ## Metrics
 
