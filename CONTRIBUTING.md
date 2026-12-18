@@ -56,6 +56,16 @@ Run these commands from the repository root.
 - `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` checks all four crates.
 - `cargo tree --workspace --locked -d` lists duplicate dependencies to review when updating versions.
 
+For a change confined to one crate, start with its package tests, for example
+`cargo test --locked -p nominal-cli` for nomctl. Use
+`cargo tree --locked --workspace --invert nominal-streaming` to find consumers of
+the streaming crate. Follow the changed symbol into those consumers to choose tests.
+For a shared dependency or feature change with unclear scope, run the workspace checks above.
+
+From the root, build the Rust SDK and CLI site with
+`just --justfile rust/client/justfile build-docs` and the streaming site with
+`just --justfile streaming/justfile build-docs`.
+
 See the [streaming contributor guide](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md) for the Python wheel and streaming-only checks.
 
 ## Docs
@@ -126,8 +136,9 @@ Before opening a PR, use a fresh review context when practical:
 > callers and tests. Keep this review read-only and local; report actionable findings
 > with file locations, the reviewed commit and dirty-file scope, and validation gaps.
 
-The shared skills are [structural review](https://github.com/nominal-io/nominal-client/blob/main/.agents/skills/thermo-nuclear-code-quality-review/SKILL.md)
-and [API dependency upgrades](https://github.com/nominal-io/nominal-client/blob/main/.agents/skills/reviewing-nominal-api-bumps/SKILL.md).
+The shared skills are [structural review](https://github.com/nominal-io/nominal-client/blob/main/.agents/skills/thermo-nuclear-code-quality-review/SKILL.md),
+[streaming changes](https://github.com/nominal-io/nominal-client/blob/main/.agents/skills/reviewing-streaming-changes/SKILL.md)
+and [Python API dependency upgrades](https://github.com/nominal-io/nominal-client/blob/main/.agents/skills/reviewing-nominal-api-bumps/SKILL.md).
 They live in `.agents/skills/` with discovery links under `.claude/skills/`; edit the source
 files rather than making tool-specific copies. Local implementation should run the relevant
 checks above; CI's static-review restriction is specific to that job.

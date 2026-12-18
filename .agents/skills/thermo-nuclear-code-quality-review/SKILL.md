@@ -26,7 +26,13 @@ implementations, callers, and existing helpers, not just the changed lines. Dist
 merged requirements from proposed policy and author preferences. A review-only request
 does not authorize edits or posting comments; follow the invoking workflow's execution rules.
 
-For public docstrings or documentation generation, follow the
+Trace consumers across workspace boundaries. For a Cargo change, inspect the root
+dependency, feature selections in member manifests and public re-exports. For a
+binding change, compare the Rust signature, Python stub and actual Python callers.
+Use the [streaming review](../reviewing-streaming-changes/SKILL.md) for writer
+changes. Before removing a thin adapter, identify any compatibility behavior it owns.
+
+For Python SDK docstrings or documentation generation, follow the
 [documentation policy](../../conventions/documentation.md), including its linked site setup
 and renderer configuration even for SDK-only diffs. Preserve caveat placement and example
 content when simplifying generation; first consider supported authoring conventions before

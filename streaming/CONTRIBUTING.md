@@ -77,3 +77,32 @@ uv run --no-project --python streaming/.venv python streaming/py-nominal-streami
 Keep exported PyO3 signatures and defaults in sync with
 [the type stub](py-nominal-streaming/python/nominal_streaming/_nominal_streaming.pyi)
 and the Python wrappers.
+
+### Check the SDK with the local binding
+
+After the binding test recipe above, use its environment to run the SDK stream tests
+from the repository root. Check the import path if you are unsure which build is active.
+
+```sh
+uv run --no-project --python streaming/.venv python -c "import nominal_streaming; print(nominal_streaming.__file__)"
+uv run --no-project --python streaming/.venv python -m pytest --no-cov python/tests/test_write_stream.py python/tests/core/test_write_stream_implementation.py
+```
+
+The import should point into `streaming/py-nominal-streaming/python/`.
+Rebuild after Rust changes. Run `just verify` to check SDK compatibility with the
+released wheel on supported platforms.
+
+### Check a release wheel
+
+For packaging changes, use the wheel from the build recipe above. Replace `WHEEL`
+with the exact path under `streaming/dist/` and `VENV` with a fresh environment path.
+Run the check before installing NumPy.
+
+```sh
+uv venv --python 3.11 VENV
+uv pip install --python VENV WHEEL
+uv run --no-project --python VENV python -I streaming/py-nominal-streaming/tests/check_wheel.py
+```
+
+The check verifies the import comes from the installed wheel and writes points
+using both integer and string timestamps.
