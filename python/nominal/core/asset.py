@@ -45,6 +45,8 @@ from nominal.protos.run.v1 import run_service_pb2_grpc
 from nominal.protos.spatial.v2 import spatial_pb2_grpc
 from nominal.ts import IntegralNanosecondsDuration, IntegralNanosecondsUTC
 
+_DATA_SCOPE_BATCH_SIZE = 100
+
 ScopeType: TypeAlias = Dataset | Video
 
 logger = logging.getLogger(__name__)
@@ -300,20 +302,37 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
         """
         scopes = {(scope.rid, frozenset(scope.series_tags.items())) for scope in self._scopes().datasets.values()}
         end_times = []
-        for batch in batched(scopes, 100):
+        for batch in batched(scopes, _DATA_SCOPE_BATCH_SIZE):
             request = data_sources_pb2.GetLatestDataScopeEndTimeRequest(
-                data_scopes=[
-                    data_sources_pb2.DataScope(
-                        data_source_rid=rid, tag_filter=data_sources_pb2.TagFilter(tags=dict(tags))
-                    )
-                    for rid, tags in batch
-                ]
+                data_scopes=[_data_scope(rid, dict(tags)) for rid, tags in batch]
             )
             with translate_grpc_errors():
                 response = self._clients.data_sources.GetLatestDataScopeEndTime(request)
             if response.HasField("end_time"):
                 end_times.append(response.end_time.ToNanoseconds())
         return max(end_times, default=None)
+
+    def get_data_scope_end_times(self) -> Mapping[str, IntegralNanosecondsUTC | None]:
+        """Return the latest data timestamp for each dataset scope on this asset.
+
+        Each scope's series tags filter the data. Timestamps use the original dataset time,
+        without scope offsets.
+
+        Returns:
+            A mapping from dataset scope name to nanoseconds since the Unix epoch.
+            A scope with no known end time maps to `None`. An asset without dataset scopes
+            returns an empty mapping.
+        """
+        end_times = {}
+        for batch in batched(self._scopes().datasets.items(), _DATA_SCOPE_BATCH_SIZE):
+            request = data_sources_pb2.BatchGetDataScopeEndTimesRequest(
+                data_scopes=[_data_scope(scope.rid, scope.series_tags) for _, scope in batch]
+            )
+            with translate_grpc_errors():
+                response = self._clients.data_sources.BatchGetDataScopeEndTimes(request)
+            for (name, _), result in zip(batch, response.data_scope_end_times, strict=True):
+                end_times[name] = result.end_time.ToNanoseconds() if result.HasField("end_time") else None
+        return end_times
 
     def remove_data_scopes(
         self,
@@ -953,6 +972,10 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             created_by_rid=asset.created_by if asset.HasField("created_by") else None,
             type_rids=tuple(asset.types),
         )
+
+
+def _data_scope(rid: str, tags: Mapping[str, str]) -> data_sources_pb2.DataScope:
+    return data_sources_pb2.DataScope(data_source_rid=rid, tag_filter=data_sources_pb2.TagFilter(tags=tags))
 
 
 def _get_assets(clients: Asset._Clients, rids: Sequence[str]) -> Mapping[str, asset_pb2.Asset]:
