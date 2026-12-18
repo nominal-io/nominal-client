@@ -1,6 +1,6 @@
 """Smoke test for struct and array series enqueues against a live dataset.
 
-Run: `uv run python py-nominal-streaming/examples/test_struct_array.py`
+Run: `uv run --no-project --python streaming/.venv python streaming/py-nominal-streaming/examples/test_struct_array.py`
 Requires: NominalClient profile "staging" with a valid token.
 """
 

@@ -17,6 +17,7 @@ def main() -> None:
         output = Path(directory) / "lists.avro"
         with NominalDatasetStream().to_file(output) as stream:
             stream.enqueue_batch("lists", [1, 2], [1.0, 2.0])
+            stream.enqueue("lists", "1970-01-01T00:00:01Z", 3.0)
         assert output.stat().st_size > 0, "No output written"
 
 
