@@ -19,7 +19,7 @@ numpy = ["numpy>=1.24"]
 
 [build-system]
 # Older Maturin leaves SDK and CLI default members in the streaming-only source archive.
-requires = ["maturin>=1.12,<2"]
+requires = ["maturin>=1.12.2,<2"]
 build-backend = "maturin"
 
 [tool.maturin]

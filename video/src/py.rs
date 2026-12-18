@@ -65,7 +65,7 @@ fn py_err(message: impl Into<String>) -> PyErr {
     PyRuntimeError::new_err(message.into())
 }
 
-#[pyclass(name = "Src")]
+#[pyclass(name = "Src", from_py_object)]
 #[derive(Clone)]
 struct PySrc(Src);
 
@@ -194,7 +194,7 @@ fn credential_refresh(hook: Bound<'_, PyAny>) -> PyResult<CredentialRefresh> {
     }
     let hook = hook.unbind();
     Ok(CredentialRefresh::new(move || {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             hook.call0(py)
                 .and_then(|creds| creds.extract::<(String, Option<String>)>(py))
                 .map(|(endpoint, token)| WhipCredentials { endpoint, token })
@@ -203,7 +203,7 @@ fn credential_refresh(hook: Bound<'_, PyAny>) -> PyResult<CredentialRefresh> {
     }))
 }
 
-#[pyclass(name = "Sink")]
+#[pyclass(name = "Sink", from_py_object)]
 #[derive(Clone)]
 struct PySink(Sink);
 
@@ -269,7 +269,7 @@ impl PySink {
     }
 }
 
-#[pyclass(name = "Crop")]
+#[pyclass(name = "Crop", from_py_object)]
 #[derive(Clone)]
 struct PyCrop {
     #[pyo3(get, set)]
@@ -296,7 +296,7 @@ impl PyCrop {
     }
 }
 
-#[pyclass(name = "StreamOptions")]
+#[pyclass(name = "StreamOptions", from_py_object)]
 #[derive(Clone)]
 struct PyStreamOptions {
     #[pyo3(get, set)]
@@ -379,7 +379,7 @@ impl Default for PyStreamOptions {
     }
 }
 
-#[pyclass(name = "ReconnectOptions")]
+#[pyclass(name = "ReconnectOptions", from_py_object)]
 #[derive(Clone)]
 struct PyReconnectOptions {
     #[pyo3(get, set)]
@@ -446,7 +446,7 @@ impl PyStream {
     fn join_thread(&self, py: Python<'_>) -> PyResult<()> {
         let handle = self.thread.lock().unwrap().take();
         if let Some(h) = handle {
-            py.allow_threads(|| h.join())
+            py.detach(|| h.join())
                 .map_err(|_| py_err("stream thread panicked"))?
                 .map_err(|e| py_err(e.to_string()))?;
         }
@@ -461,14 +461,11 @@ impl PyStream {
     #[pyo3(signature = (src, sink, options=None))]
     fn new(
         src: PySrc,
-        sink: pyo3::Bound<'_, pyo3::PyAny>,
+        sink: &Bound<'_, PyAny>,
         options: Option<PyStreamOptions>,
     ) -> PyResult<Self> {
-        let sinks = if let Ok(list) = sink.downcast::<pyo3::types::PyList>() {
-            let mut sinks: Vec<PySink> = list
-                .iter()
-                .map(|item| item.extract::<PySink>())
-                .collect::<PyResult<_>>()?;
+        let sinks = if let Ok(list) = sink.cast::<pyo3::types::PyList>() {
+            let mut sinks = list.extract::<Vec<PySink>>()?;
             if sinks.len() == 1 {
                 PySinkSpec::Single(sinks.remove(0))
             } else {
@@ -494,13 +491,13 @@ impl PyStream {
         let opts = build_stream_options(self.opts.clone())?;
         let stream = match &self.sinks {
             PySinkSpec::Single(sink) => py
-                .allow_threads(|| {
+                .detach(|| {
                     Stream::start(&self.src.0, &sink.0, opts, crate::pipeline::DefaultPipeline)
                 })
                 .map_err(|e| py_err(e.to_string()))?,
             PySinkSpec::Multi(sinks) => {
                 let sink_vec: Vec<Sink> = sinks.iter().map(|s| s.0.clone()).collect();
-                py.allow_threads(|| {
+                py.detach(|| {
                     Stream::start_multi(
                         &self.src.0,
                         &sink_vec,
@@ -555,7 +552,7 @@ impl PyStream {
                 interrupted = true;
             }
 
-            py.allow_threads(|| std::thread::sleep(std::time::Duration::from_millis(100)));
+            py.detach(|| std::thread::sleep(std::time::Duration::from_millis(100)));
         }
 
         let result = self.close(py);
@@ -574,9 +571,7 @@ impl PyStream {
         if let Some(i) = inner {
             i.stopped.store(true, Ordering::Relaxed);
             let run_result = self.join_thread(py);
-            let stop_result = py
-                .allow_threads(|| i.stop())
-                .map_err(|e| py_err(e.to_string()));
+            let stop_result = py.detach(|| i.stop()).map_err(|e| py_err(e.to_string()));
             run_result.and(stop_result)?;
         }
         Ok(())
@@ -596,9 +591,9 @@ impl PyStream {
     fn __exit__(
         &self,
         py: Python<'_>,
-        _exc_type: PyObject,
-        _exc_val: PyObject,
-        _exc_tb: PyObject,
+        _exc_type: &Bound<'_, PyAny>,
+        _exc_val: &Bound<'_, PyAny>,
+        _exc_tb: &Bound<'_, PyAny>,
     ) -> PyResult<bool> {
         self.close(py)?;
         Ok(false)
@@ -632,7 +627,7 @@ impl PyStream {
             return Ok(None);
         }
 
-        match py.allow_threads(|| inner.recv_encoded(timeout_ms)) {
+        match py.detach(|| inner.recv_encoded(timeout_ms)) {
             Some(frame) => Ok(Some(PyEncodedFrame {
                 timestamp_ns: frame.timestamp_ns(),
                 data: PyBytes::new(py, frame.data()).into(),
@@ -648,7 +643,7 @@ impl PyStream {
         };
         let data = data.to_vec();
         // A failed pipeline is rebuilt inside, and the refresh hook needs the GIL.
-        py.allow_threads(|| inner.send_frame(data, timestamp_ns))
+        py.detach(|| inner.send_frame(data, timestamp_ns))
     }
 
     #[pyo3(signature = (data, timestamp_ns=None))]
@@ -657,7 +652,7 @@ impl PyStream {
             return false;
         };
         let data = data.to_vec();
-        py.allow_threads(|| inner.send_encoded(data, timestamp_ns))
+        py.detach(|| inner.send_encoded(data, timestamp_ns))
     }
 
     #[pyo3(signature = (timeout_ms=None))]
@@ -676,7 +671,7 @@ impl PyStream {
             return Ok(None);
         }
 
-        match py.allow_threads(|| inner.recv_frame(timeout_ms)) {
+        match py.detach(|| inner.recv_frame(timeout_ms)) {
             Some(frame) => Ok(Some(PyFrame {
                 width: frame.width(),
                 height: frame.height(),
@@ -702,7 +697,7 @@ fn h264_encoder() -> &'static str {
     h264_encoder_choice()
 }
 
-#[pymodule]
+#[pymodule(gil_used = true)]
 fn _video(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     pyo3_log::init();
     m.add_class::<PyEncodedFrame>()?;

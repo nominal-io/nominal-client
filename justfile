@@ -1,3 +1,6 @@
+# Video library and Python binding. List with `just --list video`.
+mod video 'video/justfile'
+
 set positional-arguments := true
 
 # Default command is no subcommand given to list available commands

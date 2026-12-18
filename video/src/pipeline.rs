@@ -4,7 +4,6 @@ use gstreamer_app as gst_app;
 use gstreamer_rtp as gst_rtp;
 use log::info;
 use log::warn;
-use rand::Rng;
 
 use crate::args::Codec;
 use crate::args::Crop;
@@ -737,7 +736,7 @@ fn build_src_bin(src: &Src, codec: &Codec) -> Result<gst::Bin, gst::glib::BoolEr
                 .property_from_str("is-live", "true")
                 .property_from_str("do-timestamp", "true")
                 .build()?;
-            let stream_id: u32 = rand::rng().random_range(1000..9999);
+            let stream_id: u32 = rand::random_range(1000..9999);
             let timeoverlay = gst::ElementFactory::make("timeoverlay")
                 .property("text", format!("Stream #{}", stream_id))
                 .property_from_str("time-mode", "3")

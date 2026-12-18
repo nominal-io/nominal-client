@@ -156,7 +156,7 @@ impl Sink {
 // Codec
 // ---------------------------------------------------------------------------
 
-#[cfg_attr(feature = "python", pyo3::pyclass(eq, eq_int))]
+#[cfg_attr(feature = "python", pyo3::pyclass(eq, eq_int, from_py_object))]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Codec {
     H264,
@@ -226,7 +226,7 @@ impl Codec {
 // ImageFormat
 // ---------------------------------------------------------------------------
 
-#[cfg_attr(feature = "python", pyo3::pyclass(eq, eq_int))]
+#[cfg_attr(feature = "python", pyo3::pyclass(eq, eq_int, from_py_object))]
 #[derive(Clone, Debug, PartialEq)]
 pub enum ImageFormat {
     Jpeg,
@@ -263,7 +263,7 @@ pub struct Resolution {
 // EncoderProfile
 // ---------------------------------------------------------------------------
 
-#[cfg_attr(feature = "python", pyo3::pyclass(eq, eq_int))]
+#[cfg_attr(feature = "python", pyo3::pyclass(eq, eq_int, from_py_object))]
 #[derive(Clone, Debug, PartialEq)]
 pub enum EncoderProfile {
     LowLatency,
@@ -275,7 +275,7 @@ pub enum EncoderProfile {
 // FlipMode
 // ---------------------------------------------------------------------------
 
-#[cfg_attr(feature = "python", pyo3::pyclass(eq, eq_int))]
+#[cfg_attr(feature = "python", pyo3::pyclass(eq, eq_int, from_py_object))]
 #[derive(Clone, Debug, PartialEq)]
 pub enum FlipMode {
     Horizontal,

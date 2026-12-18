@@ -4,11 +4,13 @@ Developer workflows are run with [`just`](https://github.com/casey/just). You ca
 
 We use `uv` for packaging and developing. This repository is a uv workspace: the root package is `nominal`, and extension distributions live in `python/packages/`. Add a dependency with `uv add dep`, `uv add --dev dep` for a dev dependency, or `uv add --package PACKAGE dep` when the dependency belongs to a workspace package.
 
-The root `uv.lock` also pins the streaming development tools and the Rust documentation
-tools. Use `uv add --group streaming PACKAGE` for a binding test dependency. The
-[binding development environment](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md#python-bindings)
-installs the local extension separately so `uv sync` and `just verify` can use the
-SDK's released wheel without compiling Rust.
+The root `uv.lock` also pins the native binding and Rust documentation tools.
+Use `uv add --group streaming PACKAGE` or `uv add --group video PACKAGE` for a binding
+test dependency. Both bindings share Maturin through the `bindings` group.
+The [streaming](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md#python-bindings)
+and [video](https://github.com/nominal-io/nominal-client/blob/main/video/CONTRIBUTING.md#python)
+environments install local extensions separately so `uv sync` and `just verify`
+can use released wheels without compiling Rust.
 
 uv prefers one version of each dependency across the workspace. For tools used by
 multiple groups, declare the requirement once and reuse it with `include-group`.
@@ -44,27 +46,27 @@ or with `just test-e2e-token <token>`.
 
 ## Rust
 
-The SDK, CLI, streaming library, and Python binding share the root `Cargo.toml`
+The SDK, CLI, streaming crates, and video crate share the root `Cargo.toml`
 and `Cargo.lock`. Declare dependency versions in `[workspace.dependencies]`, even for a
 single crate. In each consuming crate, use `workspace = true` and select the features
 that crate needs. For example, the SDK enables `stream` on `reqwest`.
 
-Run these commands from the repository root.
+Run these commands from the repository root. Workspace tests and Clippy require
+the [GStreamer development libraries](https://github.com/nominal-io/nominal-client/blob/main/video/CONTRIBUTING.md).
+Without GStreamer, add `--exclude nominal_video` after `--workspace` to check the other four crates.
 
 - `cargo build --locked` builds the SDK, CLI, and streaming library.
-- `cargo test --workspace --locked` runs tests for all four crates.
-- `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` checks all four crates.
+- `cargo test --workspace --locked` runs tests for all five crates.
+- `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` checks all five crates.
 - `cargo tree --workspace --locked -d` lists duplicate dependencies to review when updating versions.
 
 See the [streaming contributor guide](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md) for the Python wheel and streaming-only checks.
 
 ## Video
 
-[Video](https://github.com/nominal-io/nominal-client/tree/main/video) builds separately
-from the Cargo and uv workspaces. It uses system GStreamer and a different PyO3 version
-from the streaming binding. The SDK's `video` extra still installs the published wheel.
+Run `just video::test` to test the Rust crate, Python binding and SDK adapter together.
 See the [video contributor guide](https://github.com/nominal-io/nominal-client/blob/main/video/CONTRIBUTING.md)
-to test the SDK with the local binding.
+for prerequisites and local builds. The SDK's `video` extra installs the published wheel.
 
 ## Docs
 

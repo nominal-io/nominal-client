@@ -1,8 +1,8 @@
 # Working on nominal-video
 
 Use the [video build and test commands](CONTRIBUTING.md) from the repository root.
-The workspace checks skip this crate. Rebuild the extension before testing Rust
-changes through Python.
+Cargo workspace checks include video. The default build skips it. Rebuild the
+extension before testing Rust changes through Python.
 
 - For a source, sink, or option, trace [arguments](src/args.rs) through the
   [pipeline](src/pipeline.rs). Follow a buffer across format changes and check
