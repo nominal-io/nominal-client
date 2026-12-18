@@ -12,7 +12,7 @@ unstable = []
 
 [dependencies]
 bytes = "1"
-chrono = { version = "0.4", features = ["clock", "std"] }
+chrono = { version = "0.4", features = ["clock", "std", "serde"] }
 futures = "0.3"
 http = "1"
 http-body-util = "0.1"
@@ -42,6 +42,8 @@ tokio = { version = "1", features = [
 ] }
 tokio-util = { version = "0.7", features = ["io"] }
 tracing = "0.1"
+tempfile = "3"
+
 [target.'cfg(any())'.dependencies]
 # Resolver-only version floors for the TLS root bundles pulled in by conjure-runtime,
 # since releases before 1.0.11 bundle the distrusted eMudhra emSign roots.
@@ -49,6 +51,7 @@ webpki-root-certs = "1.0.11"
 webpki-roots = "1.0.11"
 
 [dev-dependencies]
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 wiremock = "=0.6.5"
 
 [package.metadata.docs.rs]
