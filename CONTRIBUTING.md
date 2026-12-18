@@ -32,19 +32,19 @@ or with `just test-e2e-token <token>`.
 
 ## Rust
 
-The SDK, CLI, streaming library and Python binding share the root [Cargo.toml](Cargo.toml)
+The SDK, CLI, streaming library, and Python binding share the root `Cargo.toml`
 and `Cargo.lock`. Declare dependency versions in `[workspace.dependencies]`, even for a
 single crate. In each consuming crate, use `workspace = true` and select the features
 that crate needs. For example, the SDK enables `stream` on `reqwest`.
 
 Run these commands from the repository root.
 
-- `cargo build --locked` builds the SDK, CLI and streaming library.
+- `cargo build --locked` builds the SDK, CLI, and streaming library.
 - `cargo test --workspace --locked` runs tests for all four crates.
 - `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` checks all four crates.
 - `cargo tree --workspace --locked -d` lists duplicate dependencies to review when updating versions.
 
-See the [streaming contributor guide](streaming/CONTRIBUTING.md) for the Python wheel and streaming-only checks.
+See the [streaming contributor guide](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md) for the Python wheel and streaming-only checks.
 
 ## Docs
 
