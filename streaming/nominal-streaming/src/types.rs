@@ -226,13 +226,6 @@ impl IntoTimestamp for Duration {
             nanos: self.subsec_nanos() as i32,
         }
     }
-
-    fn try_into_timestamp(self) -> Result<Timestamp, std::num::TryFromIntError> {
-        Ok(Timestamp {
-            seconds: i64::try_from(self.as_secs())?,
-            nanos: self.subsec_nanos() as i32,
-        })
-    }
 }
 
 impl<T: chrono::TimeZone> IntoTimestamp for chrono::DateTime<T> {
