@@ -99,18 +99,41 @@ build:
 clean:
     uv cache clean
 
+# Build one documentation site (python, rust, streaming) or all three.
+[arg("site", pattern="python|rust|streaming|all")]
+build-docs site="python":
+    @just _build-{{site}}-docs
+
+# Preview one site at http://127.0.0.1:8000 or choose a different port.
+[arg("site", pattern="python|rust|streaming")]
+[arg("port", pattern="[0-9]+")]
+serve-docs site="python" port="8000":
+    @just _serve-{{site}}-docs {{port}}
+
+_build-all-docs: _build-python-docs _build-rust-docs _build-streaming-docs
+
+_build-rust-docs:
+    just --justfile rust/client/justfile build-docs
+
+_build-streaming-docs:
+    just --justfile streaming/justfile build-docs
+
+_serve-rust-docs port:
+    just --justfile rust/client/justfile serve-docs {{quote(port)}}
+
+_serve-streaming-docs port:
+    just --justfile streaming/justfile serve-docs {{quote(port)}}
+
 # Generated documentation pages and HTML are disposable.
 _clean-docs:
     rm -rf python/docs/src/ref/_summaries python/docs/src/ref/generated python/docs/src/ref/exceptions.rst python/docs/_build/dirhtml
 
-# Build the docs into folder-style URLs; warnings fail the build.
-build-docs: _clean-docs
+_build-python-docs: _clean-docs
     uv run --all-packages --all-extras --group docs sphinx-build -E -W --keep-going -j auto -b dirhtml -c python/docs python/docs/src python/docs/_build/dirhtml
 
-# Live preview on http://127.0.0.1:8000; rebuilds only pages affected by a change.
-serve-docs: _clean-docs
+_serve-python-docs port: _clean-docs
     uv run --all-packages --all-extras --group docs \
-        sphinx-autobuild -j auto -b dirhtml -c python/docs python/docs/src python/docs/_build/dirhtml \
+        sphinx-autobuild --port {{quote(port)}} -j auto -b dirhtml -c python/docs python/docs/src python/docs/_build/dirhtml \
         --watch python/docs --watch python/nominal --watch python/packages --watch CHANGELOG.md --watch CONTRIBUTING.md --watch LICENSE \
         --ignore python/docs/_build --ignore python/docs/_tests --ignore "**/__pycache__/**" \
         --ignore python/docs/src/_nominal_snippets --ignore python/docs/src/ref/_summaries --ignore python/docs/src/ref/generated \
