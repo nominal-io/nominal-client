@@ -137,6 +137,7 @@ class ClientsBunch:
     _token: str = field(repr=False)
     _service_config: ServiceConfiguration = field(repr=False)
     _grpc_channel_factory: GrpcChannelFactory = field(repr=False)
+    _allow_insecure_http: bool = field(repr=False)
 
     _default_workspace: LazyField[workspaces_pb2.Workspace] = field(
         default_factory=LazyField,
@@ -307,6 +308,7 @@ class ClientsBunch:
             self.workspace_rid,
             header_provider=self.header_provider if header_provider is None else header_provider,
             grpc_channel_factory=grpc_channel_factory or self._grpc_channel_factory,
+            allow_insecure_http=self._allow_insecure_http,
         )
 
     @classmethod
@@ -320,8 +322,9 @@ class ClientsBunch:
         *,
         header_provider: HeaderProvider | None = None,
         grpc_channel_factory: GrpcChannelFactory | None = None,
+        allow_insecure_http: bool = False,
     ) -> Self:
-        validate_api_base_url(base_url)
+        validate_api_base_url(base_url, allow_insecure_http=allow_insecure_http)
         grpc_channel_factory = grpc_channel_factory or create_grpc_channel
         app_base_url = api_base_url_to_app_base_url(base_url)
 
@@ -348,6 +351,7 @@ class ClientsBunch:
                 ("nominal.skills.v1.SkillsService", "CreateSkill"),
                 ("nominal.skills.v1.SkillsService", "UpdateSkill"),
             ),
+            allow_insecure_http=allow_insecure_http,
         )
 
         def grpc_factory(stub_class: GRPCStub[TStub]) -> TStub:
@@ -363,6 +367,7 @@ class ClientsBunch:
             _token=token,
             _service_config=cfg,
             _grpc_channel_factory=grpc_channel_factory,
+            _allow_insecure_http=allow_insecure_http,
             # Conjure Service Stubs
             catalog=client_factory(scout_catalog.CatalogService),
             checklist_execution=client_factory(scout_checklistexecution_api.ChecklistExecutionService),
