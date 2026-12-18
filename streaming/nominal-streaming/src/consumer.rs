@@ -244,9 +244,17 @@ fn avro_error(error: apache_avro::Error) -> io::Error {
     }
 }
 
+type AvroWriter = apache_avro::Writer<'static, CompleteWrite<std::fs::File>>;
+
+enum FileWriter {
+    Deferred,
+    Open(Box<AvroWriter>),
+    Closed,
+}
+
 #[derive(Clone)]
 pub struct AvroFileConsumer {
-    writer: Arc<Mutex<Option<apache_avro::Writer<'static, CompleteWrite<std::fs::File>>>>>,
+    writer: Arc<Mutex<FileWriter>>,
     path: PathBuf,
     dataset_rid: Option<ResourceIdentifier>,
 }
@@ -298,31 +306,10 @@ impl AvroFileConsumer {
     ) -> std::io::Result<Self> {
         let path = file_path.into();
         std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true);
-        if overwrite {
-            options.create(true).truncate(true);
-        } else {
-            options.create_new(true);
-        }
-        let file = options.open(&path)?;
-
-        let mut writer = apache_avro::Writer::builder()
-            .schema(&CORE_AVRO_SCHEMA)
-            .writer(CompleteWrite(file))
-            .codec(apache_avro::Codec::Snappy)
-            .build();
-
-        if let Some(rid) = dataset_rid {
-            writer
-                .add_user_metadata(DATASET_RID_METADATA_KEY.to_string(), rid.to_string())
-                .map_err(|e| {
-                    std::io::Error::other(format!("failed to write avro metadata: {e}"))
-                })?;
-        }
+        let writer = open_writer(&path, overwrite, dataset_rid.as_ref())?;
 
         Ok(Self {
-            writer: Arc::new(Mutex::new(Some(writer))),
+            writer: Arc::new(Mutex::new(FileWriter::Open(Box::new(writer)))),
             path,
             dataset_rid,
         })
@@ -348,7 +335,7 @@ impl AvroFileConsumer {
         std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
 
         Ok(Self {
-            writer: Arc::new(Mutex::new(None)),
+            writer: Arc::new(Mutex::new(FileWriter::Deferred)),
             path,
             dataset_rid,
         })
@@ -386,21 +373,26 @@ impl AvroFileConsumer {
             records.push(record);
         }
 
-        let mut writer = self.writer.lock();
+        let mut state = self.writer.lock();
+        if matches!(*state, FileWriter::Deferred) {
+            let writer = self
+                .open_deferred()
+                .map_err(|e| self.file_error("open", e))?;
+            *state = FileWriter::Open(Box::new(writer));
+        }
+        let FileWriter::Open(writer) = &mut *state else {
+            return Err(self.file_error(
+                "append",
+                io::Error::other("Avro writer is no longer available"),
+            ));
+        };
         let result = writer
-            .as_mut()
-            .ok_or_else(|| {
-                self.file_error(
-                    "append",
-                    io::Error::other("Avro writer is no longer available"),
-                )
-            })?
             .extend(records)
             .map(|_| ())
             .map_err(|error| self.file_error("append", avro_error(error)));
         if let Err(error) = &result {
             // A partial write leaves a compressed block that cannot safely be retried.
-            *writer = None;
+            *state = FileWriter::Closed;
             tracing::error!("{error}; disabling further writes to this Avro file");
         }
         result
@@ -431,7 +423,7 @@ fn open_writer(
 
     let mut writer = apache_avro::Writer::builder()
         .schema(&CORE_AVRO_SCHEMA)
-        .writer(file)
+        .writer(CompleteWrite(file))
         .codec(apache_avro::Codec::Snappy)
         .build();
 
@@ -742,10 +734,13 @@ mod tests {
     fn failed_file_does_not_prevent_later_live_delivery() {
         let file = NamedTempFile::new().unwrap();
         let fallback = AvroFileConsumer {
-            writer: Arc::new(Mutex::new(Some(apache_avro::Writer::new(
-                &CORE_AVRO_SCHEMA,
-                CompleteWrite(std::fs::File::open(file.path()).unwrap()),
+            writer: Arc::new(Mutex::new(FileWriter::Open(Box::new(
+                apache_avro::Writer::new(
+                    &CORE_AVRO_SCHEMA,
+                    CompleteWrite(std::fs::File::open(file.path()).unwrap()),
+                ),
             )))),
+            dataset_rid: None,
             path: file.path().to_path_buf(),
         };
         #[derive(Debug)]
@@ -772,7 +767,7 @@ mod tests {
         assert!(error
             .to_string()
             .contains(&file.path().display().to_string()));
-        assert!(fallback.writer.lock().is_none());
+        assert!(matches!(*fallback.writer.lock(), FileWriter::Closed));
         assert!(fallback.consume(&request).is_err());
         consumer.consume(&request).unwrap();
     }
