@@ -689,7 +689,11 @@ mod transport_tests {
         let bodies = runtime.block_on(server).unwrap();
         assert_eq!(bodies.len(), expected_attempts);
         assert!(bodies.windows(2).all(|pair| pair[0] == pair[1]));
-        let records = apache_avro::Reader::new(std::fs::File::open(path).unwrap())
+        // The lazy fallback appends the start time to the configured file name.
+        let mut files = std::fs::read_dir(directory.path()).unwrap();
+        let fallback = files.next().unwrap().unwrap().path();
+        assert!(files.next().is_none());
+        let records = apache_avro::Reader::new(std::fs::File::open(fallback).unwrap())
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
