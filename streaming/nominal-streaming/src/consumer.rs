@@ -375,9 +375,12 @@ impl AvroFileConsumer {
 
         let mut state = self.writer.lock();
         if matches!(*state, FileWriter::Deferred) {
-            let writer = self
-                .open_deferred()
-                .map_err(|e| self.file_error("open", e))?;
+            let writer = self.open_deferred().map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("failed to open {}: {e}", self.path.display()),
+                )
+            })?;
             *state = FileWriter::Open(Box::new(writer));
         }
         let FileWriter::Open(writer) = &mut *state else {
@@ -764,9 +767,7 @@ mod tests {
         };
         let error = consumer.consume(&request).unwrap_err();
         assert!(matches!(error, ConsumerError::FileError { .. }));
-        assert!(error
-            .to_string()
-            .contains(&file.path().display().to_string()));
+        assert!(error.to_string().contains(&format!("{:?}", file.path())));
         assert!(matches!(*fallback.writer.lock(), FileWriter::Closed));
         assert!(fallback.consume(&request).is_err());
         consumer.consume(&request).unwrap();
