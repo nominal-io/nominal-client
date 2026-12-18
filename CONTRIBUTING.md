@@ -5,8 +5,8 @@ Developer workflows are run with [`just`](https://github.com/casey/just). You ca
 We use `uv` for packaging and developing. This repository is a uv workspace: the root package is `nominal`, and extension distributions live in `python/packages/`. Add a dependency with `uv add dep`, `uv add --dev dep` for a dev dependency, or `uv add --package PACKAGE dep` when the dependency belongs to a workspace package.
 
 The root `uv.lock` also pins the native binding and Rust documentation tools.
-Use `uv add --group streaming PACKAGE` or `uv add --group video PACKAGE` for a binding
-test dependency. Both bindings share Maturin through the `bindings` group.
+Both bindings share Maturin through the `bindings` group. Use
+`uv add --group streaming PACKAGE` for a streaming-only test dependency.
 The [streaming](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md#python-bindings)
 and [video](https://github.com/nominal-io/nominal-client/blob/main/video/CONTRIBUTING.md#python)
 environments install local extensions separately so `uv sync` and `just verify`

@@ -90,10 +90,6 @@ numpy = [
     "numpy>=2.5.4; python_version >= '3.12'",
 ]
 bindings = ["maturin>=1.12.2,<2"]
-video = [
-    { include-group = "bindings" },
-    "pytest-xdist>=3.6",
-]
 streaming = [
     { include-group = "bindings" },
     { include-group = "numpy" },

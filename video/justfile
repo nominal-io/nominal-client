@@ -1,10 +1,12 @@
+set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
+
 # Keep the local extension separate from the SDK's published video extra.
 export UV_PROJECT_ENVIRONMENT := source_directory() / ".venv"
 run := "uv run --project .. --no-sync"
 
 # Install the SDK and rebuild the local extension from the root lockfiles.
 dev:
-    uv sync --project .. --locked --group video --no-install-package nominal-video
+    uv sync --project .. --locked --group bindings --no-install-package nominal-video
     {{run}} maturin develop --uv --locked --profile dev
 
 # Build the source archive and release wheel.
