@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.193.0](https://github.com/nominal-io/nominal-client/compare/v1.192.1...v1.193.0) (2026-12-18)
+
+
+### Features
+
+* **migration:** migrate videos that are not attached to any asset ([#1398](https://github.com/nominal-io/nominal-client/issues/1398)) ([3c0aa3e](https://github.com/nominal-io/nominal-client/commit/3c0aa3ead2e822c1ecea3e1451008738b00cd3de))
+
+
+### Bug Fixes
+
+* **migration:** avoid fetching the destination workspace for logging ([#1419](https://github.com/nominal-io/nominal-client/issues/1419)) ([b6ea56c](https://github.com/nominal-io/nominal-client/commit/b6ea56c61d7a5b38d9eefe9a9bc1ebb38951a24d))
+
 ## [1.192.1](https://github.com/nominal-io/nominal-client/compare/v1.192.0...v1.192.1) (2026-12-15)
 
 
