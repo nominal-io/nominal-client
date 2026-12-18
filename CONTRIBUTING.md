@@ -58,6 +58,14 @@ Run these commands from the repository root.
 
 See the [streaming contributor guide](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md) for the Python wheel and streaming-only checks.
 
+## Video
+
+[Video](https://github.com/nominal-io/nominal-client/tree/main/video) builds separately
+from the Cargo and uv workspaces. It uses system GStreamer and a different PyO3 version
+from the streaming binding. The SDK's `video` extra still installs the published wheel.
+See the [video contributor guide](https://github.com/nominal-io/nominal-client/blob/main/video/CONTRIBUTING.md)
+to test the SDK with the local binding.
+
 ## Docs
 
 Build or preview each Sphinx site from the repository root. All three use the root
