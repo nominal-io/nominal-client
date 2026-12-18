@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
 from types import TracebackType
-from typing import Any, Callable, Generic, Mapping, Self, Sequence, Type, TypeAlias
+from typing import Any, Callable, Generic, Mapping, Protocol, Self, Sequence, Type, TypeAlias
 
-from nominal.core._stream.write_stream_base import StreamType, WriteStreamBase
+from nominal.core._stream.write_stream_base import ScalarWriteStream, StreamType, WriteStreamBase
 from nominal.ts import IntegralNanosecondsUTC, _SecondsNanos
 
 logger = logging.getLogger(__name__)
@@ -170,8 +170,14 @@ DataStream: TypeAlias = WriteStreamBase[ScalarType]
 DataItem: TypeAlias = BatchItem[StreamValueType]
 """Individual item of timeseries data to stream to Nominal (scalars or arrays)."""
 
-LogStream: TypeAlias = WriteStreamBase[str]
-"""Stream type for asynchronously sending log data to the Nominal backend."""
+
+class LogStream(ScalarWriteStream[str], Protocol):
+    """Stream timestamped log messages and their per-entry arguments to a dataset."""
+
+    def flush(self, wait: bool = False, timeout: float | None = None) -> None:
+        """Flush buffered entries. Rust waits for delivery and warns on a nonblocking or timed flush."""
+        ...
+
 
 LogItem: TypeAlias = BatchItem[str]
 """Individual item of log data to stream to Nominal."""
