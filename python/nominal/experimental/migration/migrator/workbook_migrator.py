@@ -5,7 +5,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Callable, Iterator, Mapping, Sequence, cast
+from typing import Callable, Iterable, Iterator, Mapping, Sequence, cast
 
 from conjure_python_client._serde.decoder import ConjureDecoder
 from conjure_python_client._serde.encoder import ConjureEncoder
@@ -26,6 +26,9 @@ from nominal.experimental.migration.utils.retry_utils import retry_transient
 logger = logging.getLogger(__name__)
 
 ATTACHMENT_RID_PATTERN = re.compile(rf"ri\.attachments\.[^.]+\.attachment\.{UUID_RE}")
+
+
+WorkbookBatchRunner = Callable[[Iterable[Callable[[], None]]], None]
 
 
 class _RunsNotMigratedError(ValueError):
@@ -235,17 +238,30 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
 
         logger.info("Migrated preview image for workbook %s", dest.title)
 
-    def migrate_deferred_workbooks(self, source_clients_by_asset_rid: dict[str, ClientsBunch]) -> None:
-        """Copy pending workbooks after the asset and run mappings are complete."""
-        for copy in self.deferred_asset_workbooks(source_clients_by_asset_rid):
-            copy()
-        for copy in self.deferred_run_workbooks(source_clients_by_asset_rid):
-            copy()
+    def migrate_deferred_workbooks(
+        self,
+        source_clients_by_asset_rid: Mapping[str, ClientsBunch],
+        *,
+        run_batch: WorkbookBatchRunner | None = None,
+    ) -> None:
+        """Copy deferred workbooks after the asset and run mappings are complete.
 
-    def deferred_asset_workbooks(
+        A resumed workbook may be in both queues. Each batch must finish before the next starts.
+        By default, copies run serially.
+        """
+        for copies in (
+            self._deferred_asset_workbooks(source_clients_by_asset_rid),
+            self._deferred_run_workbooks(source_clients_by_asset_rid),
+        ):
+            if run_batch is None:
+                for copy in copies:
+                    copy()
+            else:
+                run_batch(copies)
+
+    def _deferred_asset_workbooks(
         self, source_clients_by_asset_rid: Mapping[str, ClientsBunch]
     ) -> Iterator[Callable[[], None]]:
-        """Yield each pending multi-asset workbook copy operation."""
         state = self.ctx.migration_state
         pending = state.pending_multi_asset_workbooks.copy()
         if not pending:
@@ -265,10 +281,9 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
             if clients is not None:
                 yield partial(copy, rid, clients)
 
-    def deferred_run_workbooks(
+    def _deferred_run_workbooks(
         self, source_clients_by_asset_rid: Mapping[str, ClientsBunch]
     ) -> Iterator[Callable[[], None]]:
-        """Yield multi-run copies after the asset queue finishes. A resumed workbook may be in both."""
         state = self.ctx.migration_state
         pending = state.pending_multi_run_workbooks.copy()
         if not pending:

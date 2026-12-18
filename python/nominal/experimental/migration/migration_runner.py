@@ -23,7 +23,7 @@ from nominal.experimental.migration.migrator.context import DestinationClientRes
 from nominal.experimental.migration.migrator.dataset_migrator import DatasetCopyOptions, DatasetMigrator
 from nominal.experimental.migration.migrator.retention_migrator import RetentionMigrator
 from nominal.experimental.migration.migrator.video_migrator import VideoMigrator
-from nominal.experimental.migration.migrator.workbook_migrator import WorkbookMigrator
+from nominal.experimental.migration.migrator.workbook_migrator import WorkbookBatchRunner, WorkbookMigrator
 from nominal.experimental.migration.migrator.workbook_template_migrator import WorkbookTemplateMigrator
 from nominal.experimental.migration.resource_type import format_resource_label
 from nominal.experimental.migration.utils.video_file_utils import DEFAULT_INGEST_POLL_TIMEOUT
@@ -203,10 +203,13 @@ class MigrationRunner:
             log_skipped_resources(self.migration_state)
         logger.info("Completed migration")
 
-    def migrate_deferred_workbooks(self, migration_context: MigrationContext) -> None:
+    def migrate_deferred_workbooks(
+        self, migration_context: MigrationContext, *, run_batch: WorkbookBatchRunner | None = None
+    ) -> None:
         """Copy the multi-asset and multi-run workbooks queued while assets migrated.
 
         Call only after every asset has migrated, so the asset and run RID mappings are complete.
+        If supplied, run_batch must wait for all copies in a queue before returning.
         """
         if not self.asset_inclusion_config.include_workbooks:
             return
@@ -214,7 +217,7 @@ class MigrationRunner:
             asset_rid: cast(ClientsBunch, asset_resources.asset._clients)
             for asset_rid, asset_resources in self.migration_resources.source_assets.items()
         }
-        WorkbookMigrator(migration_context).migrate_deferred_workbooks(source_clients_by_asset_rid)
+        WorkbookMigrator(migration_context).migrate_deferred_workbooks(source_clients_by_asset_rid, run_batch=run_batch)
 
     def migrate_retention(self, migration_context: MigrationContext) -> None:
         """Copy retention policies, exemptions, and run locks for everything migrated, if configured.
