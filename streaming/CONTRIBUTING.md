@@ -3,7 +3,9 @@
 
 ## Justfile Setup
 
-Developer workflows are run with [`just`](https://github.com/casey/just).
+See the [root contributor guide](../CONTRIBUTING.md#rust) for shared Rust dependencies and commands that check all four crates.
+The [`just`](https://github.com/casey/just) recipes below cover the streaming library and its Python binding.
+Run them from `streaming/` or use `just --justfile streaming/justfile <recipe>` from the repository root.
 You can use `just -l` to list commands, or view the `justfile` for the specific commands.
 
 Some common commands are as follows:
@@ -15,8 +17,8 @@ Some common commands are as follows:
   - `just dev`: Builds rust crate and builds / installs python bindings in developer mode instead.
 - `just check`: Check Rust formatting and Python linting and formatting.
   - `just rust::check` or `just python::check` for language specific versions.
-- `just rust::check-dependencies`: Check the workspace for unused Rust dependencies with cargo-machete 0.9.1. `just install` installs it; the Nix dev shell includes it; CI runs it in the `rust-unused-deps` job.
-- `just rust::lint`: Run Clippy on the workspace with all features enabled; warnings fail the check.
+- `just rust::check-dependencies` checks the two streaming crates for unused dependencies with cargo-machete 0.9.1.
+- `just rust::lint` runs Clippy on both streaming crates with all targets and features enabled. Warnings fail the check.
 - `just fix`: Automatically format across rust and python bindings.
   - `just rust::fix` or `just python::fix` for language specific versions.
 
@@ -25,8 +27,6 @@ Some common commands are as follows:
 Rust formatting uses the nightly version pinned by `fmt-toolchain` in `rust.just`.
 `just install` installs it automatically; use `just rust::install` for Rust-only setup.
 Then run `just rust::check` or `just rust::fix`.
-
-CI reads the same pin. Rust CI builds and tests continue to use stable.
 
 ## Nix Setup
 
@@ -51,8 +51,8 @@ This will spin up a minimal dev environment with some Rust utilities.
 
 The py-nominal-streaming crate contains pyo3 and maturin bindings to allow users to stream data performantly from python.
 
-To build, you may run `uv build --package nominal-streaming` from the repository root.
-Alternatively, you may run `uv run maturin develop -m py-nominal-streaming/Cargo.toml` to build in developer (hot reload) mode, or `uv run maturin build -m py-nominal-streaming/Cargo.toml` to build a wheel with maturin directly.
+From the repository root, run `uv build --directory streaming --package nominal-streaming` to build the source archive and wheel.
+From `streaming/`, run `uv run maturin develop -m py-nominal-streaming/Cargo.toml` to install a development build, or `uv run maturin build -m py-nominal-streaming/Cargo.toml` to build a wheel with maturin directly.
 
 Working with the rust => python bindings is done using `uv` and `maturin` and exposed to developers using `justfile`s.
 

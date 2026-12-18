@@ -18,25 +18,25 @@ install: install-machete
 install-machete:
     cargo install cargo-machete --version {{machete-version}} --locked
 
-# Lint all targets with all workspace features enabled.
+# Lint the streaming library and Python binding with all targets and features enabled.
 lint:
     cargo clippy -p nominal-streaming -p py-nominal-streaming --all-targets --all-features --locked -- -D warnings
 
-# Reject unused Rust dependencies.
+# Check the streaming crates for unused dependencies.
 check-dependencies:
     cargo machete
 
-# Build all rust code
+# Build the streaming library.
 build:
     @echo "Running 'build' for Rust code"
     cargo build -p nominal-streaming --locked
 
-# Validate style and formatting of all rust code
+# Check formatting for both streaming crates.
 check:
     @echo "Running 'check' for Rust code"
     cargo +{{fmt-toolchain}} fmt -p nominal-streaming -p py-nominal-streaming --check
 
-# Fix formatting of all rust code
+# Format both streaming crates.
 fix:
     @echo "Running 'fix' for Rust code"
     cargo +{{fmt-toolchain}} fmt -p nominal-streaming -p py-nominal-streaming
