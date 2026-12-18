@@ -1617,7 +1617,7 @@ requires-dist = [
 [[package]]
 name = "nominal-sphinx-theme"
 version = "0.1.0"
-source = { git = "https://github.com/nominal-io/nominal-sphinx-theme#badecfddf44cbbb7f658d6e4961a0f066137f389" }
+source = { git = "https://github.com/nominal-io/nominal-sphinx-theme#e9033f4d555176504a731d817fece7377f74ea32" }
 dependencies = [
     { name = "myst-parser" },
     { name = "shibuya" },
