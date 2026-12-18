@@ -38,10 +38,10 @@ use tracing::debug;
 use tracing::error;
 use tracing::info;
 
+use crate::client::describe_request_error;
 use crate::client::NominalApiClients;
 use crate::client::ProductAgent;
 use crate::client::PRODUCTION_API_URL;
-use crate::consumer::describe_request_error;
 use crate::consumer::AvroFileConsumer;
 use crate::consumer::DualWriteRequestConsumer;
 use crate::consumer::ListeningWriteRequestConsumer;
@@ -366,25 +366,34 @@ impl NominalDatasetStreamBuilder {
         })
     }
 
-    fn core_consumer(&self) -> Option<NominalCoreConsumer<BearerToken>> {
-        self.stream_to_core
-            .as_ref()
-            .map(|(auth_provider, dataset, handle)| {
-                NominalCoreConsumer::new(
-                    NominalApiClients::from_uri_with_options(
-                        self.opts.base_api_url.as_str(),
-                        &self.opts.transport,
-                    ),
-                    handle.clone(),
-                    auth_provider.clone(),
-                    dataset.clone(),
-                )
-                .with_delivery_timeout(self.opts.delivery_timeout)
-                .with_track_metrics(self.opts.track_metrics)
-                .with_additional_metric_channels(
-                    self.opts.additional_metric_channels.iter().cloned(),
-                )
-            })
+    fn core_consumer(&self) -> Result<Option<NominalCoreConsumer<BearerToken>>, StreamBuildError> {
+        let Some((auth_provider, dataset, handle)) = &self.stream_to_core else {
+            return Ok(None);
+        };
+        let url = self.opts.base_api_url.as_str();
+        let parsed = url
+            .parse::<url::Url>()
+            .map_err(|source| StreamBuildError::InvalidUrl {
+                url: url.to_string(),
+                source,
+            })?;
+        let clients = NominalApiClients::try_from_url_with_options(
+            parsed,
+            &self.opts.user_agent,
+            &self.opts.transport,
+        )
+        .map_err(|e| StreamBuildError::Client(describe_request_error(&e)))?;
+        Ok(Some(
+            NominalCoreConsumer::new(
+                clients,
+                handle.clone(),
+                auth_provider.clone(),
+                dataset.clone(),
+            )
+            .with_delivery_timeout(self.opts.delivery_timeout)
+            .with_track_metrics(self.opts.track_metrics)
+            .with_additional_metric_channels(self.opts.additional_metric_channels.iter().cloned()),
+        ))
     }
 
     fn dataset_rid(&self) -> Option<ResourceIdentifier> {
