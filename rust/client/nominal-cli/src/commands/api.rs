@@ -1,6 +1,7 @@
 use anyhow::{Context, bail};
 use clap::Args;
 use prost_reflect::DynamicMessage;
+use url::Url;
 
 #[allow(clippy::type_complexity)]
 pub(crate) mod generated {
@@ -57,24 +58,28 @@ pub async fn handle(args: ApiArgs, base_url: &str, token: &str) -> anyhow::Resul
         .await;
     }
 
-    let normalized = normalize_path(&args.target, base_url);
-    let path = strip_query(&normalized);
+    let base = Url::parse(base_url).context("invalid profile URL")?;
+    let url = resolve_url(&args.target, &base)?;
+    let path = url
+        .path()
+        .strip_prefix(base.path().trim_end_matches('/'))
+        .unwrap_or(url.path());
 
     if args.conjure {
         let ep = find_conjure(path, &method)?;
-        return call_conjure(ep, &args.target, base_url, body, args.dry_run, token).await;
+        return call_conjure(ep, url, body, args.dry_run, token).await;
     }
 
     if args.grpc_http {
         let ep = find_grpc_http(path, &method)?;
-        return call_grpc_http(ep, &args.target, base_url, body, args.dry_run, token).await;
+        return call_grpc_http(ep, url, body, args.dry_run, token).await;
     }
 
     // Auto: gRPC-HTTP first, conjure fallback
     match find_grpc_http(path, &method) {
-        Ok(ep) => call_grpc_http(ep, &args.target, base_url, body, args.dry_run, token).await,
+        Ok(ep) => call_grpc_http(ep, url, body, args.dry_run, token).await,
         Err(grpc_http_err) => match find_conjure(path, &method) {
-            Ok(ep) => call_conjure(ep, &args.target, base_url, body, args.dry_run, token).await,
+            Ok(ep) => call_conjure(ep, url, body, args.dry_run, token).await,
             Err(conjure_err) => bail!(
                 "no matching endpoint for `{method} {path}`\n\
                  gRPC-HTTP: {grpc_http_err}\n\
@@ -95,35 +100,29 @@ fn pick_method(override_: Option<&str>, has_body: bool) -> String {
     }
 }
 
-/// Returns true if the input looks like a gRPC method path: `pkg.Service/Method`
-/// (contains a dot, then a slash, and does not start with `/`).
-pub(crate) fn is_grpc_method(input: &str) -> bool {
-    !input.starts_with('/') && input.contains('.') && input.contains('/')
+// Only the service before the first slash identifies a gRPC method (pkg.Service/Method).
+// A dot in an HTTP hostname or resource ID does not.
+fn is_grpc_method(input: &str) -> bool {
+    input
+        .split_once('/')
+        .is_some_and(|(service, _)| service.contains('.'))
 }
 
-/// Extract just the path (no scheme/host/query) and strip the base URL's path prefix.
-pub(crate) fn normalize_path(input: &str, base_url: &str) -> String {
-    let path: String = if input.contains("://") {
-        url::Url::parse(input)
-            .map(|u| u.path().to_owned())
-            .unwrap_or_else(|_| input.to_owned())
-    } else {
-        input.to_owned()
-    };
-
-    if let Ok(base) = url::Url::parse(base_url) {
-        let base_path = base.path().trim_end_matches('/');
-        if !base_path.is_empty() {
-            if let Some(stripped) = path.strip_prefix(base_path) {
-                return stripped.to_owned();
-            }
+// The profile owns the destination of authenticated requests, even for an absolute target.
+fn resolve_url(input: &str, base: &Url) -> anyhow::Result<Url> {
+    let url = match Url::parse(input) {
+        Ok(url) => url,
+        Err(url::ParseError::RelativeUrlWithoutBase) => {
+            let base = base.as_str().trim_end_matches('/');
+            let path = input.trim_start_matches('/');
+            Url::parse(&format!("{base}/{path}"))?
         }
+        Err(err) => return Err(err.into()),
+    };
+    if url.origin() != base.origin() || !url.username().is_empty() || url.password().is_some() {
+        bail!("API target must use the configured profile origin without embedded credentials");
     }
-    path
-}
-
-fn strip_query(path: &str) -> &str {
-    path.split('?').next().unwrap_or(path)
+    Ok(url)
 }
 
 /// Match a concrete path against a `{param}`-style template.
@@ -205,14 +204,11 @@ fn find_endpoint<'a, E: EndpointSignature>(
 
 async fn call_conjure(
     ep: &ConjureEndpoint,
-    original_input: &str,
-    base_url: &str,
+    url: Url,
     body: Option<&str>,
     dry_run: bool,
     token: &str,
 ) -> anyhow::Result<()> {
-    let url = resolve_url(original_input, base_url);
-
     if let (Some(validate), Some(json)) = (ep.validate_body, body) {
         validate(json).map_err(|e| anyhow::anyhow!("request body validation failed: {e}"))?;
     }
@@ -229,7 +225,7 @@ async fn call_conjure(
         return Ok(());
     }
 
-    send_request(ep.method, &url, body, token).await
+    send_request(ep.method, url, body, token).await
 }
 
 fn validate_grpc_http_body(ep: &GrpcHttpEndpoint, json: &str) -> anyhow::Result<()> {
@@ -257,14 +253,11 @@ fn validate_grpc_http_body(ep: &GrpcHttpEndpoint, json: &str) -> anyhow::Result<
 
 async fn call_grpc_http(
     ep: &GrpcHttpEndpoint,
-    original_input: &str,
-    base_url: &str,
+    url: Url,
     body: Option<&str>,
     dry_run: bool,
     token: &str,
 ) -> anyhow::Result<()> {
-    let url = resolve_url(original_input, base_url);
-
     if let Some(json) = body {
         validate_grpc_http_body(ep, json)?;
     }
@@ -287,22 +280,12 @@ async fn call_grpc_http(
         return Ok(());
     }
 
-    send_request(ep.method, &url, body, token).await
-}
-
-pub(crate) fn resolve_url(input: &str, base_url: &str) -> String {
-    if input.contains("://") {
-        input.to_owned()
-    } else {
-        let base = base_url.trim_end_matches('/');
-        let path = input.trim_start_matches('/');
-        format!("{base}/{path}")
-    }
+    send_request(ep.method, url, body, token).await
 }
 
 pub(crate) async fn send_request(
     method: &str,
-    url: &str,
+    url: Url,
     body: Option<&str>,
     token: &str,
 ) -> anyhow::Result<()> {
@@ -346,4 +329,40 @@ pub(crate) async fn send_request(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_dotted_service_name_selects_grpc() {
+        assert!(is_grpc_method("pkg.Service/Method"));
+        assert!(!is_grpc_method("https://example.org/api/items"));
+        assert!(!is_grpc_method("items/ri.example.item"));
+    }
+
+    #[test]
+    fn api_targets_keep_the_profile_origin_and_query() {
+        let base = Url::parse("https://example.org/api/").unwrap();
+        let expected = "https://example.org/api/items?limit=5";
+        assert_eq!(
+            resolve_url("/items?limit=5", &base).unwrap().as_str(),
+            expected
+        );
+        assert_eq!(resolve_url(expected, &base).unwrap().as_str(), expected);
+    }
+
+    #[test]
+    fn reject_foreign_origins_and_embedded_credentials() {
+        let base = Url::parse("https://example.org/api").unwrap();
+        for target in [
+            "https://other.example/api/items",
+            "http://example.org/api/items",
+            "https://example.org:8443/api/items",
+            "https://user@example.org/api/items",
+        ] {
+            assert!(resolve_url(target, &base).is_err(), "{target}");
+        }
+    }
 }

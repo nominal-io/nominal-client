@@ -83,7 +83,8 @@ mod tests {
             .mount(&server)
             .await;
 
-        super::api::send_request("GET", &format!("{}/api/x", server.uri()), None, "token")
+        let url = format!("{}/api/x", server.uri()).parse().unwrap();
+        super::api::send_request("GET", url, None, "token")
             .await
             .unwrap();
 
