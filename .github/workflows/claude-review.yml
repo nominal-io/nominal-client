@@ -20,9 +20,11 @@ concurrency:
 
 jobs:
   fork-check:
+    name: Claude review
     uses: ./.github/workflows/fork-check.yml
 
   review:
+    name: PR / Claude review
     # Skip drafts and release-please PRs; the fork check rejects forks.
     needs: fork-check
     if: |

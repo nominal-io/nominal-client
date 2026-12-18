@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   build:
+    name: Build
     runs-on: depot-ubuntu-24.04-4
     env:
       SITE_DIR: ${{ inputs.project == 'client' && 'rust/client' || 'streaming' }}/docs/_build/dirhtml

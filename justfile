@@ -64,7 +64,7 @@ check-imports:
 
 # Lint affected packages. Use --all for every package or --explain to inspect the plan.
 lint *args:
-    uv run --no-project --python '>=3.11' python ci/affected.py "$@"
+    uv run --no-project --python '>=3.11' python ci/affected.py --lint "$@"
 
 _lint-python:
     uv lock --check
@@ -134,8 +134,17 @@ notebook *args:
     JUPYTER_CONFIG_PATH="{{ justfile_directory() }}/.venv/etc/jupyter" \
         uv run --all-packages --all-extras --group docs --with jupyterlab jupyter lab python/docs/src/examples "$@"
 
-# run all tests and checks, except e2e tests
-verify: install test check
+# Verify the Python SDK and extension packages.
+verify-python: install test check
+
+# Verify all workspace crates. Video requires the GStreamer development libraries.
+verify-rust:
+    cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+    cargo test --locked --workspace --all-targets
+    cargo test --locked --workspace --doc
+
+# Verify both SDKs and the Python consumer against a locally built streaming wheel.
+verify: verify-python verify-rust test-streaming-integration
 
 # run all tests and checks, including e2e tests
 verify-e2e profile: install check test (test-e2e profile)
@@ -188,3 +197,7 @@ _serve-python-docs port: _clean-docs
         --ignore python/docs/src/_nominal_snippets --ignore python/docs/src/ref/_summaries --ignore python/docs/src/ref/generated \
         --ignore python/docs/src/ref/exceptions.rst \
         --re-ignore '(~|/\.?#[^/]*)$'
+
+# Run affected checks locally. Pass --explain to see path decisions or --base REF for a stacked PR.
+verify-changed *args:
+    uv run --no-project --python '>=3.11' python ci/affected.py --run "$@"
