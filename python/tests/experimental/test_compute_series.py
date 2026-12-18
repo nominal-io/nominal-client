@@ -1,158 +1,170 @@
 from __future__ import annotations
 
 import io
+from collections.abc import Sequence
 from unittest.mock import MagicMock
 
 import pandas as pd
+import polars as pl
 import pytest
-from nominal_api import scout_compute_api
+import requests
+from conjure_python_client import ConjureHTTPError
+from nominal_api import api
 
-from nominal.core.channel import Channel, ChannelDataType
-from nominal.experimental.compute_as_code import compute_series
-from nominal.experimental.compute_as_code._series import _to_conjure_series
+from nominal.core import NominalClient
+from nominal.core.channel import ChannelDataType
+
+nc = pytest.importorskip("nominal.compute")
+
+from nominal.experimental.compute_as_code import compute_series  # noqa: E402
 
 
 @pytest.fixture
-def client(mock_clients: MagicMock) -> MagicMock:
-    """A mock NominalClient whose ``_clients`` is the shared mock_clients fixture."""
-    client = MagicMock()
-    client._clients = mock_clients
-    return client
+def client(mock_clients: MagicMock) -> NominalClient:
+    """Use the real client with a mocked export service."""
+    return NominalClient(mock_clients)
 
 
-def _channel(mock_clients: MagicMock, name: str, data_source: str = "ds-1") -> Channel:
-    return Channel(
-        name=name,
-        data_source=data_source,
-        data_type=ChannelDataType.DOUBLE,
-        unit=None,
-        description=None,
-        _clients=mock_clients,
-    )
+@pytest.fixture
+def export(mock_clients: MagicMock) -> MagicMock:
+    """The only service call used by compute_series."""
+    return mock_clients.dataexport.export_channel_data
 
 
-def _csv_response(text: str) -> io.BytesIO:
-    return io.BytesIO(text.encode())
+def _arrow_response(timestamps: list[int], values: Sequence[float] | Sequence[str]) -> io.BytesIO:
+    """Use the direct compute stream's fixed timestamp and value fields."""
+    stream = pl.DataFrame({"timestamp": timestamps, "value": values}).write_ipc_stream(None)
+    stream.seek(0)
+    return stream
 
 
-# --- bridge: nominal.compute series -> scout_compute_api.Series ---
+def _invalid_argument(message: str | None) -> ConjureHTTPError:
+    """The service uses the same error name for unsupported Arrow and unrelated bad requests."""
+    response = MagicMock(status_code=400)
+    if message is None:
+        response.json.side_effect = ValueError("Not JSON")
+        response.text = "Bad Request"
+    else:
+        response.json.return_value = {"errorName": "Default:InvalidArgument", "parameters": {"message": message}}
+    return ConjureHTTPError(requests.HTTPError(response=response))
 
 
-def test_bridge_numeric_series() -> None:
-    """A nominal.compute NumericSeries bridges into the numeric arm of the Series union."""
-    nc = pytest.importorskip("nominal.compute")
-    series = _to_conjure_series(nc.NumericSeries.Reference("a") - nc.NumericSeries.Reference("m"))
-    assert isinstance(series, scout_compute_api.Series)
-    assert series.numeric is not None
-    assert series.enum is None
-    assert series.numeric.type == "subtract"
-
-
-def test_bridge_categorical_series() -> None:
-    """A nominal.compute CategoricalSeries bridges into the enum arm of the Series union."""
-    nc = pytest.importorskip("nominal.compute")
-    series = _to_conjure_series(nc.CategoricalSeries.Reference("c"))
-    assert isinstance(series, scout_compute_api.Series)
-    assert series.enum is not None
-    assert series.numeric is None
-
-
-# --- compute_series ---
-
-
-def test_compute_series_builds_request_and_parses(client: MagicMock, mock_clients: MagicMock) -> None:
-    """compute_series binds references to channels, sends the bridged node, and parses the CSV into a Series."""
-    nc = pytest.importorskip("nominal.compute")
-    expr = nc.NumericSeries.Reference("a") - nc.NumericSeries.Reference("m")
-    inputs = {"a": _channel(mock_clients, "chan_a"), "m": _channel(mock_clients, "chan_m", data_source="ds-2")}
-    mock_clients.dataexport.export_channel_data.return_value = _csv_response(
-        "timestamp,rmse\n2026-01-01T00:00:00Z,1.5\n2026-01-01T00:00:01Z,2.5\n"
-    )
-
-    result = compute_series(client, expr, inputs, name="rmse", enable_gzip=False)
-
-    # parsed data
-    assert list(result) == [1.5, 2.5]
-    assert result.name == "rmse"
-    assert result.index.name == "timestamp"
-
-    # request wiring
-    auth, request = mock_clients.dataexport.export_channel_data.call_args[0]
-    assert auth == "Bearer test-token"
-    td = request.channels.time_domain
-    assert [c.column_name for c in td.channels] == ["rmse"]
-    node = td.channels[0].compute_node
-    assert isinstance(node, scout_compute_api.Series)
-    assert node.numeric is not None and node.numeric.type == "subtract"
-
-    # references bound to the right channels
-    variables = request.context.variables
-    assert set(variables) == {"a", "m"}
-    assert variables["a"].channel.data_source.channel.literal == "chan_a"
-    assert variables["a"].channel.data_source.data_source_rid.literal == "ds-1"
-    assert variables["m"].channel.data_source.channel.literal == "chan_m"
-    assert variables["m"].channel.data_source.data_source_rid.literal == "ds-2"
-
-
-def test_compute_series_binds_tags(client: MagicMock, mock_clients: MagicMock) -> None:
-    """Tags narrow a reference to a tagged series; references omitted from tags bind with no tag filter."""
-    nc = pytest.importorskip("nominal.compute")
-    expr = nc.NumericSeries.Reference("a") - nc.NumericSeries.Reference("m")
-    inputs = {"a": _channel(mock_clients, "chan_a"), "m": _channel(mock_clients, "chan_m")}
-    mock_clients.dataexport.export_channel_data.return_value = _csv_response(
-        "timestamp,value\n2026-01-01T00:00:00Z,1.0\n"
-    )
-
-    compute_series(client, expr, inputs, tags_by_reference={"a": {"vehicle": "1", "run": "7"}}, enable_gzip=False)
-
-    variables = mock_clients.dataexport.export_channel_data.call_args[0][1].context.variables
-    tagged = variables["a"].channel.data_source.tags
-    assert {k: v.literal for k, v in tagged.items()} == {"vehicle": "1", "run": "7"}
-    assert variables["m"].channel.data_source.tags == {}
-
-
-def test_compute_series_defaults_full_range(client: MagicMock, mock_clients: MagicMock) -> None:
-    """With no start/end, compute_series requests the full supported time range."""
-    nc = pytest.importorskip("nominal.compute")
-    mock_clients.dataexport.export_channel_data.return_value = _csv_response(
-        "timestamp,value\n2026-01-01T00:00:00Z,1.0\n"
-    )
-
-    compute_series(client, nc.NumericSeries.Reference("a"), {"a": _channel(mock_clients, "chan_a")}, enable_gzip=False)
-
-    _, request = mock_clients.dataexport.export_channel_data.call_args[0]
-    assert request.start_time.seconds == 0
-    assert request.end_time.seconds == 9223372036
-
-
-def test_compute_series_parses_mixed_precision_iso_index(client: MagicMock, mock_clients: MagicMock) -> None:
-    """ISO timestamps with varying fractional-second precision all parse into a UTC datetime index."""
-    nc = pytest.importorskip("nominal.compute")
-    mock_clients.dataexport.export_channel_data.return_value = _csv_response(
-        "timestamp,value\n2026-01-01T00:00:00.000Z,1.0\n2026-01-01T00:00:00.1Z,2.0\n2026-01-01T00:00:01Z,3.0\n"
-    )
-
-    result = compute_series(
-        client, nc.NumericSeries.Reference("a"), {"a": _channel(mock_clients, "chan_a")}, enable_gzip=False
-    )
-
-    assert isinstance(result.index, pd.DatetimeIndex)
-    assert str(result.index.tz) == "UTC"
-    assert list(result.index[1:] - result.index[:-1]) == [
-        pd.Timedelta(milliseconds=100),
-        pd.Timedelta(milliseconds=900),
+def test_compute_series_retries_unsupported_expression_as_csv(client, export, make_channel) -> None:
+    """A stability filter uses general compute with the original bindings and nanosecond clock."""
+    a = nc.NumericSeries.Reference("a")
+    expr = a.filter_within(a.stability_ranges_absolute(5.0, nc.Duration.Milliseconds(10)))
+    export.side_effect = [
+        _invalid_argument("Exporting Arrow is not supported for this query"),
+        io.BytesIO(b"timestamp,value\n1700000000000000001,1.25\n"),
     ]
 
-
-def test_compute_series_empty_utc_index(client: MagicMock, mock_clients: MagicMock) -> None:
-    """A computed series with no samples still has a UTC index."""
-    nc = pytest.importorskip("nominal.compute")
-    mock_clients.dataexport.export_channel_data.return_value = _csv_response("timestamp,value\n")
-
     result = compute_series(
-        client, nc.NumericSeries.Reference("a"), {"a": _channel(mock_clients, "chan_a")}, enable_gzip=False
+        client, expr, {"a": make_channel("speed")}, start=0, tags_by_reference={"a": {"unit": "A"}}, name="stable"
     )
 
+    arrow, csv = [call.args[1] for call in export.call_args_list]
+    assert arrow.format.arrow is not None and csv.format.csv is not None
+    assert (csv.start_time, csv.end_time) == (arrow.start_time, arrow.end_time)
+    assert csv.context == arrow.context
+    assert csv.channels == arrow.channels
+    assert csv.channels.time_domain.output_timestamp_format.relative.time_unit == api.TimeUnit.NANOSECONDS
+    assert result.name == "stable"
+    assert result.index.asi8.tolist() == [1700000000000000001]
+    assert result.tolist() == [1.25]
+
+
+@pytest.mark.parametrize("message", ["Invalid time range", None], ids=["unrelated", "non-json"])
+def test_compute_series_does_not_retry_other_invalid_requests(client, export, make_channel, message) -> None:
+    """An invalid request must surface its original error without a second export."""
+    error = _invalid_argument(message)
+    export.side_effect = error
+
+    with pytest.raises(ConjureHTTPError) as caught:
+        compute_series(client, nc.NumericSeries.Reference("a"), {"a": make_channel("speed")})
+    assert caught.value is error
+    export.assert_called_once()
+
+
+def test_compute_series_deprecates_explicit_gzip(client, export, make_channel) -> None:
+    """The ignored gzip flag warns at the caller and still requests an Arrow stream."""
+    export.return_value = io.BytesIO()
+    inputs = {"a": make_channel("chan_a")}
+    with pytest.warns(UserWarning, match="enable_gzip.*deprecated") as caught:
+        result = compute_series(client, nc.NumericSeries.Reference("a"), inputs, enable_gzip=False)
+    assert len(caught) == 1
+    assert caught[0].filename == __file__
     assert result.empty
-    assert isinstance(result.index, pd.DatetimeIndex)
-    assert str(result.index.tz) == "UTC"
+    assert export.call_args.args[1].format.arrow is not None
+
+
+def test_numeric_series(client, export, make_channel) -> None:
+    """Subtraction binds both references, preserves nanoseconds and returns a writable Series."""
+    expr = nc.NumericSeries.Reference("a") - nc.NumericSeries.Reference("m")
+    inputs = {"a": make_channel("chan_a"), "m": make_channel("chan_m", data_source="ds-2")}
+    export.return_value = _arrow_response([1, 1_000_000_002], [1.5, 2.5])
+
+    result = compute_series(client, expr, inputs, name="error", tags_by_reference={"a": {"vehicle": "1", "run": "7"}})
+
+    expected = pd.Series(
+        [1.5, 2.5],
+        name="error",
+        index=pd.DatetimeIndex([1, 1_000_000_002], dtype="datetime64[ns, UTC]", name="timestamp"),
+    )
+    pd.testing.assert_series_equal(result, expected)
+    # A Series backed by a read-only Arrow buffer rejects edits on pandas 2.
+    result.iloc[0] = 0.0
+    assert result.iloc[0] == 0.0
+
+    export.assert_called_once()
+    auth, request = export.call_args.args
+    assert auth == "Bearer test-token"
+    assert request.format.arrow is not None
+    (column,) = request.channels.time_domain.channels
+    assert column.column_name == "value"
+    assert column.compute_node.numeric.type == "subtract"
+    a = request.context.variables["a"].channel.data_source
+    m = request.context.variables["m"].channel.data_source
+    assert (a.channel.literal, a.data_source_rid.literal) == ("chan_a", "ds-1")
+    assert (m.channel.literal, m.data_source_rid.literal) == ("chan_m", "ds-2")
+    assert {key: value.literal for key, value in a.tags.items()} == {"vehicle": "1", "run": "7"}
+    assert m.tags == {}
+
+
+def test_integer_series_preserves_adjacent_counters(client, export, make_channel) -> None:
+    """Two adjacent integers above the exact range of float64 remain distinct."""
+    values = [2**53, 2**53 + 1]
+    export.return_value = _arrow_response([0, 1], values)
+    result = compute_series(client, nc.NumericSeries.Reference("a"), {"a": make_channel("counter")})
+    assert result.dtype == "int64"
+    assert result.tolist() == values
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["arrow", "csv"])
+def test_categorical_series_preserves_labels(client, export, make_channel, fallback) -> None:
+    """Both formats preserve labels that look numeric, missing or empty."""
+    labels = ["001", "NA", ""]
+    if fallback:
+        export.side_effect = [
+            _invalid_argument("Only Nominal series can be exported in Arrow format"),
+            io.BytesIO(b'timestamp,value\n0,001\n100000000,NA\n1000000000,""\n'),
+        ]
+    else:
+        export.return_value = _arrow_response([0, 100_000_000, 1_000_000_000], labels)
+
+    channel = make_channel("mode", ChannelDataType.STRING)
+    result = compute_series(client, nc.CategoricalSeries.Reference("a"), {"a": channel})
+
+    assert export.call_args.args[1].channels.time_domain.channels[0].compute_node.enum is not None
+    assert result.tolist() == labels
+    assert result.index.asi8.tolist() == [0, 100_000_000, 1_000_000_000]
+
+
+def test_empty_series_full_range(client, export, make_channel) -> None:
+    """The default range spans all supported times and an empty response keeps the named UTC index."""
+    export.return_value = io.BytesIO()
+    result = compute_series(client, nc.NumericSeries.Reference("a"), {"a": make_channel("speed")})
+    request = export.call_args.args[1]
+    assert request.start_time.seconds == 0
+    assert request.end_time.seconds == 9223372036
+    assert result.name == "value"
+    pd.testing.assert_index_equal(result.index, pd.DatetimeIndex([], dtype="datetime64[ns, UTC]", name="timestamp"))

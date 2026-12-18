@@ -7,15 +7,21 @@ execution time via the compute ``Context``.
 from __future__ import annotations
 
 import json
+import shutil
+import tempfile
+from contextlib import closing
 from datetime import datetime
-from typing import Any, BinaryIO, Mapping, cast
+from functools import partial
+from typing import Any, BinaryIO, Mapping
 
 import pandas as pd
-from conjure_python_client import ConjureDecoder
+import polars as pl
+from conjure_python_client import ConjureDecoder, ConjureHTTPError
 from nominal_api import scout_compute_api, scout_dataexport_api
 
 import nominal.compute
 from nominal import ts
+from nominal._utils.deprecation_tools import warn_on_deprecated_argument
 from nominal.core import NominalClient
 from nominal.core.channel import Channel
 
@@ -26,16 +32,17 @@ def _to_conjure_series(
     series: nominal.compute.NumericSeries | nominal.compute.CategoricalSeries,
 ) -> scout_compute_api.Series:
     """Convert a ``nominal.compute`` series expression into the ``scout_compute_api.Series`` the compute API expects."""
-    wire_json = series.to_json()  # type: ignore[union-attr]
+    wire_json = json.loads(series.to_json())  # type: ignore[union-attr]
     if isinstance(series, nominal.compute.NumericSeries):
-        numeric: scout_compute_api.NumericSeries = ConjureDecoder.do_decode(
-            json.loads(wire_json), scout_compute_api.NumericSeries
-        )
+        numeric: scout_compute_api.NumericSeries = ConjureDecoder.do_decode(wire_json, scout_compute_api.NumericSeries)
         return scout_compute_api.Series(numeric=numeric)
-    enum: scout_compute_api.EnumSeries = ConjureDecoder.do_decode(json.loads(wire_json), scout_compute_api.EnumSeries)
+    enum: scout_compute_api.EnumSeries = ConjureDecoder.do_decode(wire_json, scout_compute_api.EnumSeries)
     return scout_compute_api.Series(enum=enum)
 
 
+@warn_on_deprecated_argument(
+    "enable_gzip", "The `enable_gzip` argument to `compute_series` is deprecated and has no effect. Omit it."
+)
 def compute_series(
     client: NominalClient,
     expr: nominal.compute.NumericSeries | nominal.compute.CategoricalSeries,
@@ -48,6 +55,10 @@ def compute_series(
     enable_gzip: bool = True,
 ) -> pd.Series[Any]:
     """Compute a derived series by applying a ``nominal.compute`` expression to a set of channels.
+
+    The client requests Arrow first. If the service cannot export the expression or its data sources
+    as Arrow, the client retries once with CSV. Numeric CSV values use double precision, which can
+    round large integers.
 
     Args:
         client: The NominalClient to compute with.
@@ -62,59 +73,66 @@ def compute_series(
             For example, ``tags_by_reference={"velocity": {"vehicle": "car_1"}}`` narrows the channel bound to
             reference ``"velocity"`` down to the series tagged ``vehicle=car_1``. References omitted from
             ``tags_by_reference`` are bound without a tag filter.
-        name: Name for the returned series (also the CSV column name requested from the export service).
-        enable_gzip: If true, gzip the export from Nominal.
+        name: Name for the returned series.
+        enable_gzip: Deprecated. Omit this argument. It has no effect and passing it emits a ``UserWarning``.
 
     Returns:
         A ``pandas.Series`` of computed values named ``name``. The ``timestamp`` index uses UTC
         even when the series is empty.
     """
-    request = _build_export_request(
-        compute_node=_to_conjure_series(expr),
-        column_name=name,
-        inputs=inputs,
-        start=start,
-        end=end,
-        enable_gzip=enable_gzip,
-        tags_by_reference=tags_by_reference,
+    node = _to_conjure_series(expr)
+    time_domain = scout_dataexport_api.ExportTimeDomainChannels(
+        channels=[scout_dataexport_api.TimeDomainChannel(column_name="value", compute_node=node)],
+        merge_timestamp_strategy=scout_dataexport_api.MergeTimestampStrategy(none=scout_dataexport_api.NoneStrategy()),
+        output_timestamp_format=ts._to_export_timestamp_format(ts.EPOCH_NANOSECONDS),
     )
-    response = client._clients.dataexport.export_channel_data(client._clients.auth_header, request)
-    df = pd.read_csv(cast(BinaryIO, response), index_col="timestamp", compression="gzip" if enable_gzip else "infer")
-    # Exported ISO timestamps vary in fractional-second precision, so a single inferred format can't parse them.
-    df.index = pd.to_datetime(df.index, format="ISO8601", utc=True)
-    return df[name]
-
-
-def _build_export_request(
-    compute_node: scout_compute_api.Series,
-    column_name: str,
-    inputs: Mapping[str, Channel],
-    start: _FlexibleTimestamp | None,
-    end: _FlexibleTimestamp | None,
-    enable_gzip: bool,
-    tags_by_reference: Mapping[str, Mapping[str, str]] | None,
-) -> scout_dataexport_api.ExportDataRequest:
-    start_ts = ts._MIN_TIMESTAMP.to_api() if start is None else ts._SecondsNanos.from_flexible(start).to_api()
-    end_ts = ts._MAX_TIMESTAMP.to_api() if end is None else ts._SecondsNanos.from_flexible(end).to_api()
-    return scout_dataexport_api.ExportDataRequest(
-        channels=scout_dataexport_api.ExportChannels(
-            time_domain=scout_dataexport_api.ExportTimeDomainChannels(
-                channels=[scout_dataexport_api.TimeDomainChannel(column_name=column_name, compute_node=compute_node)],
-                merge_timestamp_strategy=scout_dataexport_api.MergeTimestampStrategy(
-                    # only one series is exported, so there is nothing to merge
-                    none=scout_dataexport_api.NoneStrategy(),
-                ),
-                output_timestamp_format=ts._to_export_timestamp_format("iso_8601"),
-            )
-        ),
-        start_time=start_ts,
-        end_time=end_ts,
+    make_request = partial(
+        scout_dataexport_api.ExportDataRequest,
+        channels=scout_dataexport_api.ExportChannels(time_domain=time_domain),
         context=_build_context(inputs, tags_by_reference),
-        format=scout_dataexport_api.ExportFormat(csv=scout_dataexport_api.Csv()),
-        resolution=scout_dataexport_api.ResolutionOption(
-            undecimated=scout_dataexport_api.UndecimatedResolution(),
-        ),
-        compression=scout_dataexport_api.CompressionFormat.GZIP if enable_gzip else None,
+        start_time=(ts._MIN_TIMESTAMP if start is None else ts._SecondsNanos.from_flexible(start)).to_api(),
+        end_time=(ts._MAX_TIMESTAMP if end is None else ts._SecondsNanos.from_flexible(end)).to_api(),
+        resolution=scout_dataexport_api.ResolutionOption(undecimated=scout_dataexport_api.UndecimatedResolution()),
+    )
+
+    export = client._clients.dataexport.export_channel_data
+    auth = client._clients.auth_header
+    request = make_request(format=scout_dataexport_api.ExportFormat(arrow=scout_dataexport_api.Arrow()))
+    try:
+        response: BinaryIO = export(auth, request)
+    except ConjureHTTPError as error:
+        if not _arrow_unsupported(error):
+            raise
+        request = make_request(format=scout_dataexport_api.ExportFormat(csv=scout_dataexport_api.Csv()))
+        response = export(auth, request)
+
+    # Polars buffers non-seekable streams in memory. An empty Arrow response has no header.
+    with closing(response), tempfile.TemporaryFile() as file:
+        shutil.copyfileobj(response, file)
+        if not file.tell():
+            return pd.Series(name=name, index=pd.DatetimeIndex([], dtype="datetime64[ns, UTC]", name="timestamp"))
+        file.seek(0)
+        if request.format.arrow is not None:
+            frame = pl.read_ipc_stream(file)
+        else:
+            frame = pl.read_csv(
+                file,
+                schema_overrides={"timestamp": pl.Int64, "value": pl.String if node.enum is not None else pl.Float64},
+                missing_utf8_is_empty_string=True,
+            )
+    clock = pd.to_datetime(frame["timestamp"].to_numpy(), unit="ns", utc=True).rename("timestamp")
+    return pd.Series(frame["value"].to_numpy(), index=clock, name=name, copy=True)
+
+
+def _arrow_unsupported(error: ConjureHTTPError) -> bool:
+    """Only retry explicit Arrow rejections."""
+    # Conjure 3.1.0's error_name property raises AttributeError on non-JSON responses.
+    if error.response.status_code != 400 or getattr(error, "error_name", None) != "Default:InvalidArgument":
+        return False
+    return error.parameters.get("message") in (
+        "Exporting Arrow is not supported for this query",
+        "Arrow export is not supported for series sources",
+        "Only Nominal series can be exported in Arrow format",
     )
 
 

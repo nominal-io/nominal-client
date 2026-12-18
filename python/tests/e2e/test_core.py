@@ -236,6 +236,22 @@ def exportable_dataset(ingested_dataset: Dataset) -> Dataset:
     return ingested_dataset
 
 
+def test_compute_series_stability_filter(client: NominalClient, exportable_dataset: Dataset, csv_data: bytes):
+    """A filter that requires general compute preserves every reading in a stable interval."""
+    nc = pytest.importorskip("nominal.compute")
+    from nominal.experimental.compute_as_code import compute_series
+
+    temperature = nc.NumericSeries.Reference("temperature")
+    stable = temperature.stability_ranges_absolute(5.0, nc.Duration.Seconds(120))
+    result = compute_series(
+        client, temperature.filter_within(stable), {"temperature": exportable_dataset.get_channel("temperature")}
+    )
+
+    expected = pd.read_csv(BytesIO(csv_data), index_col="timestamp", parse_dates=["timestamp"])["temperature"]
+    assert result.index.equals(expected.index)
+    assert result.tolist() == expected.tolist()
+
+
 def test_get_channel_pandas(exportable_dataset: Dataset, csv_data):
     """Converting a channel to a pandas Series produces values identical to the original CSV."""
     c = exportable_dataset.get_channel("temperature")
