@@ -1043,7 +1043,7 @@ impl SeriesBuffer {
     }
 
     /// Takes the buffered points and their count, leaving an empty map in the buffer.
-    fn take(&self) -> (usize, HashMap<ChannelDescriptor, PointsType>) {
+    fn take(&self) -> (usize, AHashMap<ChannelDescriptor, PointsType>) {
         let mut points = self.lock();
         self.flush_time.store(
             UNIX_EPOCH.elapsed().unwrap().as_nanos() as u64,
@@ -1083,7 +1083,7 @@ impl SeriesBuffer {
 }
 
 /// Converts taken points into protobuf series.
-fn into_series(points: HashMap<ChannelDescriptor, PointsType>) -> Vec<Series> {
+fn into_series(points: AHashMap<ChannelDescriptor, PointsType>) -> Vec<Series> {
     points
         .into_iter()
         .map(|(ChannelDescriptor { name, tags }, points)| {
