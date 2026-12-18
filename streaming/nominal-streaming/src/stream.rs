@@ -42,6 +42,7 @@ use crate::client::NominalApiClients;
 use crate::client::ProductAgent;
 use crate::client::PRODUCTION_API_URL;
 use crate::consumer::checked_consumer_call;
+use crate::consumer::describe_request_error;
 use crate::consumer::AvroFileConsumer;
 use crate::consumer::DualWriteRequestConsumer;
 use crate::consumer::ListeningWriteRequestConsumer;

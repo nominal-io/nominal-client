@@ -569,12 +569,16 @@ fn convert_timestamp_to_nanoseconds(timestamp: Timestamp) -> Value {
 
 impl WriteRequestConsumer for AvroFileConsumer {
     fn finish(&self) -> ConsumerResult<()> {
-        let writer = self.writer.lock().take().ok_or_else(|| {
-            self.file_error(
-                "finalize",
-                std::io::Error::other("Avro writer is no longer available"),
-            )
-        })?;
+        let writer = match std::mem::replace(&mut *self.writer.lock(), FileWriter::Closed) {
+            FileWriter::Deferred => return Ok(()),
+            FileWriter::Open(writer) => writer,
+            FileWriter::Closed => {
+                return Err(self.file_error(
+                    "finalize",
+                    io::Error::other("Avro writer is no longer available"),
+                ))
+            }
+        };
         writer
             .into_inner()
             .map_err(avro_error)
@@ -759,11 +763,14 @@ mod tests {
     fn finalization_reports_file_errors() {
         let file = NamedTempFile::new().unwrap();
         let consumer = AvroFileConsumer {
-            writer: Arc::new(Mutex::new(Some(apache_avro::Writer::with_codec(
-                &CORE_AVRO_SCHEMA,
-                CompleteWrite(std::fs::File::open(file.path()).unwrap()),
-                apache_avro::Codec::Snappy,
+            writer: Arc::new(Mutex::new(FileWriter::Open(Box::new(
+                apache_avro::Writer::with_codec(
+                    &CORE_AVRO_SCHEMA,
+                    CompleteWrite(std::fs::File::open(file.path()).unwrap()),
+                    apache_avro::Codec::Snappy,
+                ),
             )))),
+            dataset_rid: None,
             path: file.path().to_path_buf(),
         };
         // Finishing an empty container must write its header, which a read-only file rejects.

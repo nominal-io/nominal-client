@@ -29,3 +29,7 @@ failed authentication. Close continues draining after a failed request and
 attempts every destination's finalizer. It reports the first failure rather than
 point counts. Drop alone can only log failures. This covers graceful shutdown,
 not abrupt process loss, and a custom consumer that never returns can block it.
+
+## Log streaming
+
+For timestamped messages with per-record arguments, use the dedicated Rust/Python `NominalLogStream`. It provides bounded buffering, protobuf + zstd uploads through the same retrying client as time-series streams, and journal JSON backup of failed deliveries. See [Python log stream usage](py-nominal-streaming/README.md#log-streams).
