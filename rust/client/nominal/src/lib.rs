@@ -3,6 +3,7 @@
 /// AI coding agent detection, shared with nominal-streaming so every Nominal client reports the
 /// same values.
 pub use nominal_streaming::ai_agent;
+pub mod channel_writer;
 pub mod config;
 pub mod core;
 pub mod error;
