@@ -1,50 +1,27 @@
+# Streaming development
 
-# Contributing
+Run the commands below at the repository root. Use `just --list streaming` for the
+library and binding, `just --list streaming rust` for Cargo tasks, and
+`just --list streaming python` for Python tasks.
 
-## Justfile Setup
+Run `just streaming::install` to install Taplo, cargo-machete, the pinned nightly
+rustfmt and the local Python binding. For Rust-only work, `just streaming::rust::install`
+skips the binding and Taplo.
 
-See the [root contributor guide](../CONTRIBUTING.md#rust) for shared Rust dependencies and commands that check all four crates.
-The [`just`](https://github.com/casey/just) recipes below cover the streaming library and its Python binding.
-Run them from `streaming/` or use `just --justfile streaming/justfile <recipe>` from the repository root.
-You can use `just -l` to list commands, or view the `justfile` for the specific commands.
+- `just streaming::test` tests both crates, the local extension and its Python SDK adapter.
+- `just streaming::verify` also runs rustfmt, Clippy, Taplo, Ruff and mypy.
+- `just streaming::fix` applies Rust, Python and TOML formatting fixes.
+- `just streaming::rust::check-dependencies` checks for unused dependencies with cargo-machete.
 
-Some common commands are as follows:
+The [root contributor guide](../CONTRIBUTING.md#rust) covers shared dependencies and
+commands that exercise the Rust SDK and CLI as well.
 
-- `just install`: Installs relevant dependencies for rust and python bindings.
-  - `just rust::install` or `just python::install` for language specific versions.
-- `just build`: Builds rust crate and python bindings wheel.
-  - `just rust::build` or `just python::build` for language specific versions
-  - `just dev`: Builds rust crate and builds / installs python bindings in developer mode instead.
-- `just check`: Check Rust formatting and Python linting and formatting.
-  - `just rust::check` or `just python::check` for language specific versions.
-- `just rust::check-dependencies` checks the two streaming crates for unused dependencies with cargo-machete 0.9.1.
-- `just rust::lint` runs Clippy on both streaming crates with all targets and features enabled. Warnings fail the check.
-- `just fix`: Automatically format across rust and python bindings.
-  - `just rust::fix` or `just python::fix` for language specific versions.
+## Nix shell
 
-## Rust formatting
+The optional Nix shell lives in `streaming/`. Run the following commands there.
 
-Rust formatting uses the nightly version pinned by `fmt-toolchain` in `rust.just`.
-`just install` installs it automatically; use `just rust::install` for Rust-only setup.
-Then run `just rust::check` or `just rust::fix`.
-
-## Nix Setup
-
-A dev shell for the Rust crate is also available via nix. 
-
-If it is your first time developing against this repo, make sure you have direnv installed and run:
-
-```shell
-direnv allow
-```
-
-Then, to get a Rust dev shell:
-
-```shell
-nix develop
-```
-
-This will spin up a minimal dev environment with some Rust utilities.
+Use `nix develop` to open the shell. If you use direnv, review `.envrc` before
+running `direnv allow`.
 
 ## Python bindings
 
@@ -55,22 +32,22 @@ binding test dependency from the repository root with `uv add --group streaming 
 Run these commands from the repository root.
 
 ```sh
-just --justfile streaming/justfile python::test
-just --justfile streaming/justfile python::check
-just --justfile streaming/justfile python::build
+just streaming::python::test
+just streaming::python::check
+just streaming::python::build
 ```
 
-The test recipe builds the local extension with Maturin and runs the binding tests
-in `streaming/.venv`. That environment uses the SDK from this checkout. The SDK in
-the root `.venv` still uses its pinned, published wheel on supported platforms.
+The test recipe builds the extension with Maturin and runs the binding tests in
+`streaming/.venv`. This environment uses the SDK from the checkout. The root
+`.venv` keeps the SDK's published wheel on supported platforms.
 The build recipe writes the source archive and release wheel to `streaming/dist/`.
 
-For an interactive session, use `just --justfile streaming/justfile python::repl`.
+For an interactive session, use `just streaming::python::repl`.
 To run a file against the local extension, build it first. Repeat the first command
 after editing Rust.
 
 ```sh
-just --justfile streaming/justfile python::dev
+just streaming::python::dev
 uv run --no-project --python streaming/.venv python streaming/py-nominal-streaming/examples/test_file_only.py
 ```
 
@@ -80,17 +57,15 @@ and the Python wrappers.
 
 ### Check the SDK with the local binding
 
-After the binding test recipe above, use its environment to run the SDK stream tests
-from the repository root. Check the import path if you are unsure which build is active.
+Run `just streaming::python::test-sdk` to rebuild the extension and run the SDK stream
+tests against it. This is also part of `just streaming::test`. To confirm which build
+is active, check that the import points into `streaming/py-nominal-streaming/python/`.
 
 ```sh
 uv run --no-project --python streaming/.venv python -c "import nominal_streaming; print(nominal_streaming.__file__)"
-uv run --no-project --python streaming/.venv python -m pytest --no-cov python/tests/test_write_stream.py python/tests/core/test_write_stream_implementation.py
 ```
 
-The import should point into `streaming/py-nominal-streaming/python/`.
-Rebuild after Rust changes. Run `just verify` to check SDK compatibility with the
-released wheel on supported platforms.
+Run `just verify` to compare with the published wheel on supported platforms.
 
 ### Check a release wheel
 

@@ -4,7 +4,7 @@ set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 fmt-toolchain := "nightly-2026-01-05"
 machete-version := "0.9.1"
 
-# List available commands by default
+[private]
 default:
     @just --list rust
 
@@ -49,4 +49,4 @@ clean:
 # Run rust tests
 test:
     @echo "Running 'test' for Rust code"
-    cargo test -p nominal-streaming -p py-nominal-streaming --locked
+    cargo test -p nominal-streaming -p py-nominal-streaming --locked --all-features

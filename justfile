@@ -1,48 +1,63 @@
+set positional-arguments := true
+
+# Rust SDK and nomctl. List with `just --list rust`.
+mod rust 'rust/client/justfile'
+
+# Streaming and Python binding. List with `just --list streaming`.
+mod streaming 'streaming/justfile'
+
 # Video library and Python binding. List with `just --list video`.
 mod video 'video/justfile'
 
-set positional-arguments := true
-
-# Default command is no subcommand given to list available commands
+[private]
 default:
     @just --list
 
-# development install with dependencies
+# Install the Python SDK and extensions.
 install:
     uv sync --all-packages --all-extras
 
-# Execute the python CLI
+# Run the Python CLI (nom).
 cli *args='--help':
     uv run nom "$@"
 
-# Enter into the python interpreter with all dependencies loaded
+# Run the Rust CLI.
+nomctl *args='--help':
+    cargo run --locked -p nominal-cli -- "$@"
+
+# Run Python in the SDK environment.
 python *args:
     uv run python "$@"
 
-# run unit tests
+# Run Python SDK unit tests.
 test:
     uv run pytest
 
-# run e2e tests using a named Nominal profile (preferred)
+# Test with a named profile.
+[group('End-to-end tests')]
 test-e2e profile:
     uv run pytest python/tests/e2e --profile {{ profile }} --no-cov -v
 
-# run e2e tests using a raw auth token
+# Test with a raw auth token.
+[group('End-to-end tests')]
 test-e2e-token token:
     uv run pytest python/tests/e2e --auth-token {{ token }} --no-cov -v
 
-# run migration e2e tests using named Nominal profiles (source is prod, dest is staging)
+# Test a migration from production to staging.
+[group('End-to-end tests')]
 test-e2e-migration source-profile dest-profile:
     uv run pytest python/tests/e2e/migration \
         --source-profile {{ source-profile }} \
         --dest-profile {{ dest-profile }} \
         --no-cov -v
 
-# check static typing
+# Check SDK types.
+[group('Python checks')]
 check-types:
     uv run mypy
 
-# check static typing across all supported python versions
+# Check all supported Python versions.
+[group('Python checks')]
 check-types-all:
     uv run mypy --python-version 3.15
     uv run mypy --python-version 3.14
@@ -50,15 +65,17 @@ check-types-all:
     uv run mypy --python-version 3.12
     uv run mypy --python-version 3.11
 
-# check code formatting | fix with `just fix-format`
+# Check formatting.
+[group('Python checks')]
 check-format:
     uv run ruff format --check
 
-# check import ordering | fix with `just fix-imports`
+# Run Ruff lint checks.
+[group('Python checks')]
 check-imports:
     uv run ruff check
 
-# Lint affected packages. Use --all for every package or --explain to inspect the plan.
+# Lint affected packages. Preview with `just lint --explain`.
 lint *args:
     uv run --no-project --python '>=3.11' python ci/affected.py "$@"
 
@@ -66,20 +83,17 @@ _lint-python:
     uv lock --check
     just check-format check-imports
 
-_lint-binding:
-    just --justfile streaming/justfile python::check-format python::check-imports
+_lint-binding: streaming::python::check-format streaming::python::check-imports
 
-_lint-toml:
-    just --justfile streaming/justfile check-toml
+_lint-toml: streaming::check-toml
 
-_lint-dependencies:
-    just --justfile streaming/justfile rust::check-dependencies
+_lint-dependencies: streaming::rust::check-dependencies
 
 _actionlint:
     go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
 _install-rust-lint:
-    rustup toolchain install "$(just --justfile streaming/rust.just --evaluate fmt-toolchain)" --profile minimal --component rustfmt
+    rustup toolchain install "$(just --evaluate streaming::rust::fmt-toolchain)" --profile minimal --component rustfmt
     rustup component add clippy
 
 _lint-rust +crates:
@@ -87,7 +101,7 @@ _lint-rust +crates:
     set -euo pipefail
     packages=()
     for crate in "$@"; do packages+=(-p "$crate"); done
-    fmt=$(just --justfile streaming/rust.just --evaluate fmt-toolchain)
+    fmt=$(just --evaluate streaming::rust::fmt-toolchain)
     cargo "+$fmt" fmt "${packages[@]}" --check
     duplicates=$(cargo tree --locked --workspace --duplicates)
     if grep -q '^nominal-api v' <<< "$duplicates"; then
@@ -97,56 +111,64 @@ _lint-rust +crates:
     fi
     cargo clippy --locked "${packages[@]}" --all-targets --all-features -- -D warnings
 
-# run all static analysis checks
+# Check Python formatting, types and lint rules.
 check: check-format check-types check-imports
 
-# fixes out-of-order imports (note: mutates the code)
+# Apply Ruff fixes.
+[group('Python checks')]
 fix-imports:
     uv run ruff check --fix
 
-# fixes code formatting (note: mutates the code)
+# Format Python files.
+[group('Python checks')]
 fix-format:
     uv run ruff format
 
-# fix imports and formatting
+# Format Python files and apply Ruff fixes.
 fix: fix-format fix-imports
 
-# check the code in docs notebooks with ruff format | fix with `just fix-format-notebooks`
+# Check notebook formatting.
+[group('Documentation')]
 check-format-notebooks:
     uv run --group docs jupytext --from myst --pipe-fmt ipynb --check "ruff format --line-length 85 --check --stdin-filename python/docs/src/examples/notebook.ipynb -" $(grep -l '^kernelspec:' python/docs/src/examples/*.md)
 
-# format the code in docs notebooks with ruff format (note: mutates the notebooks)
+# Format notebook code.
+[group('Documentation')]
 fix-format-notebooks:
     uv run --group docs jupytext --from myst --pipe-fmt ipynb --pipe "ruff format --line-length 85 --stdin-filename python/docs/src/examples/notebook.ipynb -" $(grep -l '^kernelspec:' python/docs/src/examples/*.md)
 
-# open the docs notebooks in JupyterLab; open one with Open With → Jupytext Notebook
 # `--with jupyterlab` runs Jupyter from a separate environment, which doesn't see the Jupytext extensions installed in
 # .venv, so the Jupyter paths point there too.
+# Open SDK examples in JupyterLab.
+[group('Documentation')]
 notebook *args:
     JUPYTER_PATH="{{ justfile_directory() }}/.venv/share/jupyter" \
     JUPYTER_CONFIG_PATH="{{ justfile_directory() }}/.venv/etc/jupyter" \
         uv run --all-packages --all-extras --group docs --with jupyterlab jupyter lab python/docs/src/examples "$@"
 
-# run all tests and checks, except e2e tests
+# Install, test and check the Python SDK and extensions.
 verify: install test check
 
-# run all tests and checks, including e2e tests
+# Include live tests in Python verification.
+[group('End-to-end tests')]
 verify-e2e profile: install check test (test-e2e profile)
 
-# build all workspace packages
+# Build Python SDK and extension distributions.
 build:
     uv build --all-packages
 
-# clean up uv environments
+# Clear cached builds of the Python SDK packages.
 clean:
-    uv cache clean
+    uv cache clean nominal nominal-tdms nominal-ibis
 
-# Build one documentation site (python, rust, streaming) or all three.
+# Build one site (python, rust, streaming) or all.
+[group('Documentation')]
 [arg("site", pattern="python|rust|streaming|all")]
 build-docs site="python":
     @just _build-{{site}}-docs
 
-# Preview one site at http://127.0.0.1:8000 or choose a different port.
+# Preview one site (python, rust, streaming).
+[group('Documentation')]
 [arg("site", pattern="python|rust|streaming")]
 [arg("port", pattern="[0-9]+")]
 serve-docs site="python" port="8000":
@@ -154,17 +176,13 @@ serve-docs site="python" port="8000":
 
 _build-all-docs: _build-python-docs _build-rust-docs _build-streaming-docs
 
-_build-rust-docs:
-    just --justfile rust/client/justfile build-docs
+_build-rust-docs: rust::build-docs
 
-_build-streaming-docs:
-    just --justfile streaming/justfile build-docs
+_build-streaming-docs: streaming::build-docs
 
-_serve-rust-docs port:
-    just --justfile rust/client/justfile serve-docs {{quote(port)}}
+_serve-rust-docs port: (rust::serve-docs port)
 
-_serve-streaming-docs port:
-    just --justfile streaming/justfile serve-docs {{quote(port)}}
+_serve-streaming-docs port: (streaming::serve-docs port)
 
 # Generated documentation pages and HTML are disposable.
 _clean-docs:

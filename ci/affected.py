@@ -21,6 +21,7 @@ class Checks:
     binding: bool = False
     toml: bool = False
     workflows: bool = False
+    video: bool = False
 
     @property
     def machete(self) -> bool:
@@ -71,12 +72,12 @@ def affected_crates(paths: set[Path] | None) -> set[str]:
 
 
 def select(paths: set[str] | None) -> Checks:
-    """Ruff uses separate configurations for the SDK and binding with one shared uv lock."""
+    """Select each native binding separately and include its Python SDK consumers."""
     if paths is None:
-        return Checks(sorted(affected_crates(None)), python=True, binding=True, toml=True, workflows=True)
+        return Checks(sorted(affected_crates(None)), python=True, binding=True, toml=True, workflows=True, video=True)
 
     rust = set()
-    python = binding = toml = workflows = False
+    python = binding = video = toml = workflows = False
     for path in paths:
         file = Path(path)
         if path.startswith("streaming/") and file.suffix == ".toml":
@@ -84,7 +85,9 @@ def select(paths: set[str] | None) -> Checks:
         if path.startswith(("streaming/docs/", "rust/client/docs/")) or file.suffix in {".md", ".rst"}:
             continue
         if path in {"pyproject.toml", "uv.lock", ".python-version"}:
-            binding = True
+            binding = video = True
+        elif path.startswith("video/") and (file.suffix in {".py", ".pyi"} or file.name == "py.typed"):
+            video = True
         elif path.startswith("python/"):
             python = True
         elif path.startswith("streaming/") and (
@@ -94,7 +97,7 @@ def select(paths: set[str] | None) -> Checks:
             binding = True
         elif path == "streaming/taplo.toml":
             continue
-        elif path.startswith(("rust/", "streaming/", ".cargo/", "rust-toolchain")) or path in {
+        elif path.startswith(("rust/", "streaming/", "video/", ".cargo/", "rust-toolchain")) or path in {
             "Cargo.toml",
             "Cargo.lock",
         }:
@@ -105,9 +108,17 @@ def select(paths: set[str] | None) -> Checks:
             return select(None)
 
     crates = affected_crates(rust)
-    # The SDK consumes the binding as a published wheel.
+    # The SDK consumes both bindings as published wheels.
     binding = binding or "py-nominal-streaming" in crates
-    return Checks(sorted(crates), python=python or binding, binding=binding, toml=toml, workflows=workflows)
+    video = video or "nominal_video" in crates
+    return Checks(
+        sorted(crates),
+        python=python or binding or video,
+        binding=binding,
+        video=video,
+        toml=toml,
+        workflows=workflows,
+    )
 
 
 def gate_errors(selected: set[str], needs: Mapping[str, Mapping[str, object]]) -> list[str]:
@@ -139,13 +150,15 @@ def lint(checks: Checks, *, install_tools: bool) -> None:
         run("just", "_lint-python")
     if checks.binding:
         run("just", "_lint-binding")
+    if checks.video:
+        run("just", "video::check-python")
     if checks.toml:
         if install_tools:
-            run("just", "--justfile", "streaming/justfile", "install-toml")
+            run("just", "streaming::install-toml")
         run("just", "_lint-toml")
     if checks.machete:
         if install_tools:
-            run("just", "--justfile", "streaming/justfile", "rust::install-machete")
+            run("just", "streaming::rust::install-machete")
         run("just", "_lint-dependencies")
     if checks.crates:
         if install_tools:
