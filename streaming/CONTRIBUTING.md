@@ -3,7 +3,7 @@
 
 ## Justfile Setup
 
-See the [root contributor guide](../CONTRIBUTING.md#rust) for shared Rust dependencies and commands that check all four crates.
+See the [root contributor guide](../CONTRIBUTING.md#rust) for shared Rust dependencies and workspace checks.
 The [`just`](https://github.com/casey/just) recipes below cover the streaming library and its Python binding.
 Run them from `streaming/` or use `just --justfile streaming/justfile <recipe>` from the repository root.
 You can use `just -l` to list commands, or view the `justfile` for the specific commands.
@@ -89,8 +89,9 @@ uv run --no-project --python streaming/.venv python -m pytest --no-cov python/te
 ```
 
 The import should point into `streaming/py-nominal-streaming/python/`.
-Rebuild after Rust changes. Run `just verify` to check SDK compatibility with the
-released wheel on supported platforms.
+Rebuild after Rust changes. Run `just verify-python` to check the SDK with the released wheel.
+Run `just test-streaming-integration` from the root to build a candidate wheel and test
+the SDK against it, or pass a wheel path to reuse an existing build.
 
 ### Check a release wheel
 

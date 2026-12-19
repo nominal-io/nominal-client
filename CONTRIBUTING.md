@@ -1,4 +1,31 @@
-Developer workflows are run with [`just`](https://github.com/casey/just). You can use `just -l` to list commands, and view the `justfile` for the commands.
+## Working from the repository root
+
+Use [just](https://github.com/casey/just) for development commands. Run `just --list` to
+see the recipes. The root uv workspace owns `nominal` in `python/nominal/` and the
+extensions in `python/packages/`. The root Cargo workspace owns the Rust SDK, CLI,
+streaming library, streaming binding and video crate. Each native binding builds in
+a separate environment so the SDK can keep testing the published wheels.
+
+| To | Run |
+| --- | --- |
+| Lint affected packages | `just lint` |
+| See what your branch and local edits affect | `just verify-changed --explain` |
+| Run the selected local checks | `just verify-changed` (pass `--base <ref>` for a stacked branch) |
+| Check the Python SDK and extensions | `just verify-python` |
+| Check the entire Cargo workspace, including video | `just verify-rust` (requires [GStreamer](#rust)) |
+| Check the video crate, Python binding and SDK adapter | `just video::test` |
+| Run a single crate's tests | `cargo test --locked -p nominal-streaming` |
+| Check the installed Python SDK against a candidate streaming wheel | `just test-streaming-integration` (optionally pass a wheel path) |
+| Run the Python SDK suite, Cargo checks and streaming integration test | `just verify` |
+| Build the Python, Rust SDK, or streaming docs | `just build-docs python`, `just build-docs rust`, or `just build-docs streaming` |
+
+Use rustup for native development. The native reference generators use Rust 1.98.1. Install it with
+`rustup toolchain install 1.98.1`. Both native docs recipes select it automatically. The Linux CI job builds the ABI3
+wheel once and passes that file to the binding tests and the SDK consumer. A local run checks
+the current platform. Staging E2E suites require a named Nominal profile (`just verify-e2e <profile>`).
+
+See [streaming development](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md)
+for binding setup and Rust formatting.
 
 ## Linting
 
@@ -19,16 +46,18 @@ workflow checks, install actionlint or keep passing `--install-tools`. Python to
 GitHub Actions runs the selected Python, Rust and configuration checks in parallel.
 `SDK CI` verifies the results. A skipped check is valid only when the selector left it out.
 
-## Python
+## Python SDK
 
-We use `uv` for packaging and developing. This repository is a uv workspace: the root package is `nominal`, and extension distributions live in `python/packages/`. Add a dependency with `uv add dep`, `uv add --dev dep` for a dev dependency, or `uv add --package PACKAGE dep` when the dependency belongs to a workspace package.
+Run `just install` to install all extras. Use `uv add` for the root package or
+`uv add --package PACKAGE` for an extension. Use `just build` to build all three
+Python distributions. Ruff and mypy read the root `pyproject.toml`.
 
 The root `uv.lock` also pins the native binding and Rust documentation tools.
 Both bindings share Maturin through the `bindings` group. Use
 `uv add --group streaming PACKAGE` for a streaming-only test dependency.
 The [streaming](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md#python-bindings)
 and [video](https://github.com/nominal-io/nominal-client/blob/main/video/CONTRIBUTING.md#python)
-environments install local extensions separately so `uv sync` and `just verify`
+environments install local extensions separately so `uv sync` and `just verify-python`
 can use released wheels without compiling Rust.
 
 uv prefers one version of each dependency across the workspace. For tools used by
@@ -36,14 +65,6 @@ multiple groups, declare the requirement once and reuse it with `include-group`.
 Keep runtime requirements in each published package. Match bounds when the supported
 versions agree, and check wheel availability across Python versions before combining
 pins. Use `uv tree --locked --all-groups --invert --package numpy` to trace a shared dependency.
-
-We use `ruff` for formatting and imports, `mypy` for static typing, and `pytest` for testing.
-
-To run all tests and checks: `just verify`. To include e2e tests (for Nominal developers): `just verify-e2e`.
-
-Use `just build` to build all workspace distributions.
-
-As a rule, all tools should be configured via pyproject.toml, and should prefer configuration over parameters for project information. For example, `uv run mypy` should work without having to run `uv run mypy nominal`.
 
 Tests are written with `pytest`. By default, `pytest` runs all the tests in `python/tests/` except the end-to-end (e2e) tests in `python/tests/e2e`. To run e2e tests, `pytest` needs to be passed the e2e test directory with command-line arguments for connecting to the Nominal platform to test against.
 
@@ -180,3 +201,39 @@ Keep the rule in its owning guide so local tools, human reviewers, and CI use th
 
 Instruction-loading references: [Codex](https://developers.openai.com/codex/guides/agents-md/)
 and [Claude Code](https://code.claude.com/docs/en/memory#share-one-file-with-other-coding-tools).
+
+## Rehearsing a release
+
+Add the `ci:release-rehearsal` label to a same-repository PR to stage all three release
+workflows against its head commit. Use `ci:rehearse-cli` or `ci:rehearse-wheels` to stage
+just the relevant platform matrix. Later pushes repeat the rehearsal while the label remains.
+After the workflows reach the default branch, each also accepts a read-only manual dispatch.
+Run **Rust releases** to inspect
+the version groups and packaged crates, **Streaming wheels** to build the eight platforms,
+and **Release CLI artifacts** to stage the five archives. On a ref whose streaming version already
+exists on PyPI, enable `preview_adoption` to exercise the SDK pin and lock update.
+
+Video keeps its existing publisher and is excluded from these rehearsals.
+
+Transfer one group at a time. Keep both variables unset until a rehearsal succeeds.
+Before enabling a group, stop its old publisher, finish any pending uploads and
+register the new trusted publishers. Keep the original release tags in their source
+repositories. The release bot needs permission to open release PRs, create tags
+and publish GitHub releases.
+
+| Group | Trusted publishers | Enable after transfer |
+| --- | --- | --- |
+| Streaming crate and wheels | crates.io via `release-plz.yml` in `crates`, PyPI via `wheels.yml` in `pypi-streaming` | `SDK_STREAMING_RELEASES_ENABLED=true` |
+| Rust SDK and CLI | crates.io via `release-plz.yml` in `crates` | `SDK_CLIENT_RELEASES_ENABLED=true` |
+
+Unset the corresponding variable to pause new releases. Check in-flight runs before
+restoring a legacy publisher. Python SDK releases continue through release-please.
+
+For an interrupted upload, rerun the failed jobs of the original release run so the
+artifacts have the same bytes. A digest mismatch requires investigation before retrying.
+If a crate reached the registry but its GitHub release is missing, verify the package and
+tag commit against the reviewed release before completing the release. The Python
+adoption PR waits for the crate and all eight wheels.
+
+The [CI rollout guide](https://github.com/nominal-io/nominal-client/blob/main/ci/verification.md)
+describes how to switch the required checks and verify selective CI on open PRs.

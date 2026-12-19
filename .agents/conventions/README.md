@@ -1,6 +1,6 @@
 # Repository conventions
 
-These guides explain how we build and review the SDKs, CLI and streaming packages.
+These guides explain how we build and review the SDKs, CLI, streaming and video packages.
 They are for contributors and the tools helping them. Start with [AGENTS.md](../../AGENTS.md),
 then read the guides relevant to your change alongside the code.
 
@@ -8,6 +8,7 @@ then read the guides relevant to your change alongside the code.
 | --- | --- |
 | [Rust](../../rust/AGENTS.md) | Cargo consumers, async ownership, errors and CLI behavior |
 | [Streaming](../../streaming/AGENTS.md) and [binding](../../streaming/py-nominal-streaming/AGENTS.md) | Writer lifecycle, Python interoperability and packaging |
+| [Video](../../video/AGENTS.md) | GStreamer pipelines, stream lifecycle and Python callbacks |
 | [Workflows and releases](../../.github/AGENTS.md) | Event coverage, trust boundaries, job selection and publishing |
 | [Python quality](python.md) | PEP/style baseline, compatibility, package ownership, and performance/resource contracts |
 | [SDK contracts](sdk.md) | Focused operations and clear results, adding objects/routes, deprecation, public compatibility, conversion/refresh, and failure ownership |
