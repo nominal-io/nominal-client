@@ -5,7 +5,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Callable, Iterable, Iterator, Mapping, Sequence, cast
+from typing import Any, Callable, Iterable, Mapping, Sequence, cast
 
 from conjure_python_client._serde.decoder import ConjureDecoder
 from conjure_python_client._serde.encoder import ConjureEncoder
@@ -29,6 +29,11 @@ ATTACHMENT_RID_PATTERN = re.compile(rf"ri\.attachments\.[^.]+\.attachment\.{UUID
 
 
 WorkbookBatchRunner = Callable[[Iterable[Callable[[], None]]], None]
+
+
+def _run_serially(copies: Iterable[Callable[[], None]]) -> None:
+    for copy in copies:
+        copy()
 
 
 class _RunsNotMigratedError(ValueError):
@@ -63,18 +68,20 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
     def _get_existing_destination_resource(self, destination_client: NominalClient, mapped_rid: str) -> Workbook:
         return destination_client.get_workbook(mapped_rid)
 
-    def _copy_from_impl(
-        self, source: Workbook, options: WorkbookCopyOptions, raw_notebook: scout_notebook_api.Notebook | None = None
-    ) -> Workbook:
+    def _copy_from_impl(self, source: Workbook, options: WorkbookCopyOptions) -> Workbook:
         existing_workbook = self.get_existing_destination_resource(source)
         if existing_workbook is not None:
             return existing_workbook
 
-        if raw_notebook is None:
-            raw_notebook = source._clients.notebook.get(source._clients.auth_header, source.rid)
+        source_clients = cast(ClientsBunch, source._clients)
+        raw_notebook = source_clients.notebook.get(source_clients.auth_header, source.rid)
 
         source_run_rids = raw_notebook.metadata.data_scope.run_rids or []
         source_asset_rids = raw_notebook.metadata.data_scope.asset_rids or []
+        rid_overrides: dict[str, str] = {
+            **options.source_to_destination_asset_rid_mapping,
+            **options.source_to_destination_run_rid_mapping,
+        }
 
         archived_scope_run_rids = sorted(r for r in source_run_rids if r in options.archived_run_rids)
         if archived_scope_run_rids:
@@ -105,14 +112,23 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
                 asset_rids=[options.source_to_destination_asset_rid_mapping[r] for r in source_asset_rids],
             )
 
-        return self._copy_workbook(source, raw_notebook, data_scope, options)
+        return self._copy_workbook(
+            source,
+            raw_notebook,
+            rid_overrides,
+            data_scope,
+            labels=options.new_labels,
+            properties=options.new_properties,
+        )
 
     def _copy_workbook(
         self,
         source: Workbook,
-        raw_notebook: scout_notebook_api.Notebook,
+        raw_notebook: Any,
+        rid_overrides: dict[str, str],
         data_scope: scout_notebook_api.NotebookDataScope,
-        options: WorkbookCopyOptions,
+        labels: Sequence[str] | None = None,
+        properties: Mapping[str, str] | None = None,
     ) -> Workbook:
         """Create a new workbook in the destination by find/replacing RIDs in the source content.
 
@@ -130,11 +146,7 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
             return source
 
         new_layout, new_content = clone_conjure_objects_with_rid_overrides(
-            (raw_notebook.layout, content),
-            rid_overrides={
-                **options.source_to_destination_asset_rid_mapping,
-                **options.source_to_destination_run_rid_mapping,
-            },
+            (raw_notebook.layout, content), rid_overrides=rid_overrides
         )
         new_content = self._migrate_content_attachments(source, new_content)
 
@@ -143,16 +155,14 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
         request = scout_notebook_api.CreateNotebookRequest(
             title=raw_notebook.metadata.title,
             description=raw_notebook.metadata.description,
-            is_draft=raw_notebook.metadata.is_draft,
+            is_draft=source.is_draft(),
             state_as_json="{}",
             data_scope=data_scope,
             layout=new_layout,
             content_v2=scout_workbookcommon_api.UnifiedWorkbookContent(workbook=new_content),
             event_refs=[],
-            labels=self.ctx.destination_labels(raw_notebook.metadata.labels, override=options.new_labels),
-            properties=dict(
-                options.new_properties if options.new_properties is not None else raw_notebook.metadata.properties
-            ),
+            labels=self.ctx.destination_labels(raw_notebook.metadata.labels, override=labels),
+            properties=dict(properties if properties is not None else raw_notebook.metadata.properties),
             workspace=dest_clients.resolve_default_workspace_rid(),
         )
         raw_new_notebook = dest_clients.notebook.create(dest_clients.auth_header, request)
@@ -160,7 +170,7 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
 
         self.ctx.migration_state.record_mapping(ResourceType.WORKBOOK, source.rid, new_workbook.rid)
 
-        self._migrate_preview_image(source, new_workbook, raw_notebook.metadata.preview_image)
+        self._migrate_preview_image(source, new_workbook)
         return new_workbook
 
     def _migrate_content_attachments(
@@ -195,10 +205,16 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
         )
         return result
 
-    def _migrate_preview_image(
-        self, source: Workbook, dest: Workbook, preview_image: nominal_api.ThemeAwareImage | None
-    ) -> None:
-        """Migrate preview attachments and update the destination workbook with their new RIDs."""
+    def _migrate_preview_image(self, source: Workbook, dest: Workbook) -> None:
+        """Migrate preview image attachment RIDs from source to destination workbook.
+
+        Reads the source workbook's preview image metadata, migrates any referenced
+        attachments, and updates the destination workbook with the remapped RIDs.
+        """
+        source_clients = cast(ClientsBunch, source._clients)
+        source_raw = source_clients.notebook.get(source_clients.auth_header, source.rid)
+
+        preview_image = source_raw.metadata.preview_image
         if preview_image is None:
             return
 
@@ -210,7 +226,6 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
         if not preview_rids:
             return
 
-        source_clients = cast(ClientsBunch, source._clients)
         attachment_migrator = AttachmentMigrator(self.ctx)
         rid_map: dict[str, str] = {}
         for old_rid in preview_rids:
@@ -240,76 +255,70 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
 
     def migrate_deferred_workbooks(
         self,
-        source_clients_by_asset_rid: Mapping[str, ClientsBunch],
+        source_clients_by_asset_rid: dict[str, ClientsBunch],
         *,
         run_batch: WorkbookBatchRunner | None = None,
     ) -> None:
-        """Copy deferred workbooks after the asset and run mappings are complete.
+        """Migrate all pending multi-asset and multi-run workbooks recorded in the migration state.
 
-        A resumed workbook may be in both queues. Each batch must finish before the next starts.
-        By default, copies run serially.
+        Should be called after all assets (and their runs) have been migrated so that the full
+        RID mapping is available for find/replace. A resumed workbook can be in both queues,
+        so each batch must finish before the next one starts.
         """
-        for copies in (
-            self._deferred_asset_workbooks(source_clients_by_asset_rid),
-            self._deferred_run_workbooks(source_clients_by_asset_rid),
-        ):
-            if run_batch is None:
-                for copy in copies:
-                    copy()
-            else:
-                run_batch(copies)
+        execute = run_batch if run_batch is not None else _run_serially
+        pending_multi_asset = dict(self.ctx.migration_state.pending_multi_asset_workbooks)
+        pending_multi_run = dict(self.ctx.migration_state.pending_multi_run_workbooks)
 
-    def _deferred_asset_workbooks(
-        self, source_clients_by_asset_rid: Mapping[str, ClientsBunch]
-    ) -> Iterator[Callable[[], None]]:
-        state = self.ctx.migration_state
-        pending = state.pending_multi_asset_workbooks.copy()
-        if not pending:
-            return
-        logger.info("Migrating %d deferred multi-asset workbook(s)", len(pending))
-        options = WorkbookCopyOptions(
-            source_to_destination_asset_rid_mapping=state.rid_mapping.get(ResourceType.ASSET.value, {})
-        )
+        asset_rid_map = dict(self.ctx.migration_state.rid_mapping.get(ResourceType.ASSET.value, {}))
+        run_rid_map = dict(self.ctx.migration_state.rid_mapping.get(ResourceType.RUN.value, {}))
 
-        def copy(rid: str, clients: ClientsBunch) -> None:
-            if self._copy_deferred_workbook(rid, clients, options):
-                state.clear_pending_multi_asset_workbook(rid)
-                logger.info("Migrated multi-asset workbook %s", rid)
+        if pending_multi_asset:
+            logger.info("Migrating %d deferred multi-asset workbook(s)", len(pending_multi_asset))
 
-        for rid, assets in pending.items():
-            clients = self._resolve_source_clients(rid, assets, source_clients_by_asset_rid)
-            if clients is not None:
-                yield partial(copy, rid, clients)
+            def copy_asset_workbook(workbook_rid: str, source_asset_rids: list[str]) -> None:
+                source_clients = self._resolve_source_clients(
+                    workbook_rid, source_asset_rids, source_clients_by_asset_rid
+                )
+                if source_clients is None:
+                    return
+                if self._copy_deferred_workbook(
+                    workbook_rid,
+                    source_clients,
+                    WorkbookCopyOptions(source_to_destination_asset_rid_mapping=asset_rid_map),
+                ):
+                    self.ctx.migration_state.clear_pending_multi_asset_workbook(workbook_rid)
+                    logger.info("Migrated multi-asset workbook %s", workbook_rid)
 
-    def _deferred_run_workbooks(
-        self, source_clients_by_asset_rid: Mapping[str, ClientsBunch]
-    ) -> Iterator[Callable[[], None]]:
-        state = self.ctx.migration_state
-        pending = state.pending_multi_run_workbooks.copy()
-        if not pending:
-            return
-        logger.info("Migrating %d deferred multi-run workbook(s)", len(pending))
-        options = WorkbookCopyOptions(
-            source_to_destination_asset_rid_mapping=state.rid_mapping.get(ResourceType.ASSET.value, {}),
-            source_to_destination_run_rid_mapping=state.rid_mapping.get(ResourceType.RUN.value, {}),
-            archived_run_rids=frozenset(state.archived_run_rids),
-        )
-        clients = next(iter(source_clients_by_asset_rid.values()), None)
+            execute(partial(copy_asset_workbook, rid, assets) for rid, assets in pending_multi_asset.items())
 
-        def copy(rid: str, source_clients: ClientsBunch) -> None:
-            if self._copy_deferred_workbook(rid, source_clients, options):
-                state.clear_pending_multi_run_workbook(rid)
-                logger.info("Migrated multi-run workbook %s", rid)
+        if pending_multi_run:
+            logger.info("Migrating %d deferred multi-run workbook(s)", len(pending_multi_run))
+            archived_run_rids = frozenset(self.ctx.migration_state.archived_run_rids)
 
-        for rid, runs in pending.items():
-            if runs and all(run in options.archived_run_rids for run in runs):
-                reason = f"all of its runs are archived: {sorted(set(runs))}"
-                logger.warning("Skipping multi-run workbook %s: %s", rid, reason)
-                state.record_workbook_skip_and_clear_pending(rid, reason)
-            elif clients is None:
-                logger.warning("No source assets available to fetch multi-run workbook %s — skipping", rid)
-            else:
-                yield partial(copy, rid, clients)
+            def copy_run_workbook(workbook_rid: str, source_run_rids: list[str]) -> None:
+                archived_scope_runs = sorted(set(source_run_rids) & archived_run_rids)
+                if archived_scope_runs and len(archived_scope_runs) == len(set(source_run_rids)):
+                    reason = f"all of its runs are archived: {archived_scope_runs}"
+                    logger.warning("Skipping multi-run workbook %s: %s", workbook_rid, reason)
+                    self.ctx.migration_state.record_workbook_skip_and_clear_pending(workbook_rid, reason)
+                    return
+                source_clients = next(iter(source_clients_by_asset_rid.values()), None)
+                if source_clients is None:
+                    logger.warning("No source assets available to fetch multi-run workbook %s — skipping", workbook_rid)
+                    return
+                if self._copy_deferred_workbook(
+                    workbook_rid,
+                    source_clients,
+                    WorkbookCopyOptions(
+                        source_to_destination_asset_rid_mapping=asset_rid_map,
+                        source_to_destination_run_rid_mapping=run_rid_map,
+                        archived_run_rids=archived_run_rids,
+                    ),
+                ):
+                    self.ctx.migration_state.clear_pending_multi_run_workbook(workbook_rid)
+                    logger.info("Migrated multi-run workbook %s", workbook_rid)
+
+            execute(partial(copy_run_workbook, rid, runs) for rid, runs in pending_multi_run.items())
 
     def _copy_deferred_workbook(
         self, workbook_rid: str, source_clients: ClientsBunch, options: WorkbookCopyOptions
@@ -323,12 +332,7 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
 
         def copy() -> None:
             raw_notebook = source_clients.notebook.get(source_clients.auth_header, workbook_rid)
-            source = Workbook._from_conjure(source_clients, raw_notebook)
-            self.ctx.run_singleflight(
-                source_resource=source,
-                source_rid=workbook_rid,
-                fn=partial(self._copy_from_impl, source, options, raw_notebook),
-            )
+            self.copy_from(Workbook._from_conjure(source_clients, raw_notebook), options)
 
         try:
             retry_transient(copy, description=f"copy of deferred workbook {workbook_rid}")
@@ -348,7 +352,7 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
         self,
         workbook_rid: str,
         source_asset_rids: list[str],
-        source_clients_by_asset_rid: Mapping[str, ClientsBunch],
+        source_clients_by_asset_rid: dict[str, ClientsBunch],
     ) -> ClientsBunch | None:
         for asset_rid in source_asset_rids:
             clients = source_clients_by_asset_rid.get(asset_rid)

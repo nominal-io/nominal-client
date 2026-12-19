@@ -12,7 +12,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
-from nominal_api import api as nominal_api
 
 from nominal.experimental.migration.config.migration_data_config import MigrationDatasetConfig
 from nominal.experimental.migration.config.migration_resources import AssetResources, MigrationResources
@@ -75,7 +74,6 @@ def _stub_raw_notebook(
     nb.metadata.labels = labels or ["tag"]
     nb.metadata.properties = properties or {"env": "staging"}
     nb.metadata.preview_image = None
-    nb.metadata.notebook_type.value = "WORKBOOK"
     return nb
 
 
@@ -417,58 +415,7 @@ class TestCopyFromImpl:
 # ---------------------------------------------------------------------------
 
 
-def _run_notebook(rid: str, runs: list[str]) -> MagicMock:
-    notebook = _stub_raw_notebook()
-    notebook.rid = rid
-    notebook.metadata.data_scope.run_rids = runs
-    return notebook
-
-
 class TestMigrateDeferredWorkbooks:
-    def test_retry_reads_one_fresh_snapshot_per_attempt(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A retried copy uses the new scope, draft status and preview without re-reading the source."""
-        monkeypatch.setattr("time.sleep", lambda _seconds: None)
-        ctx = _make_context()
-        wb = _wb_rid(1)
-        first, second = _stub_raw_notebook(), _stub_raw_notebook()
-        for index, notebook in enumerate((first, second), start=1):
-            notebook.rid = wb
-            notebook.metadata.data_scope.run_rids = [_run_rid(index)]
-            ctx.migration_state.record_mapping(ResourceType.RUN, _run_rid(index), _run_rid(index + 100))
-        first.metadata.is_draft = False
-        second.metadata.is_draft = True
-        second.metadata.preview_image = nominal_api.ThemeAwareImage(
-            light="ri.attachments.prod.attachment.00000001-0000-0000-0000-000000000000", dark=None
-        )
-        ctx.migration_state.record_pending_multi_run_workbook(wb, [_run_rid(1), _run_rid(2)])
-        clients = MagicMock()
-        clients.notebook.get.side_effect = [requests.exceptions.ConnectionError("read reset"), first, second]
-        dest = ctx.destination_client._clients.notebook
-        created = _stub_raw_notebook()
-        created.rid = _wb_rid(101)
-        dest.create.side_effect = [requests.exceptions.ConnectionError("reset"), created]
-
-        with (
-            patch(
-                "nominal.experimental.migration.migrator.workbook_migrator.clone_conjure_objects_with_rid_overrides",
-                return_value=(MagicMock(), MagicMock()),
-            ),
-            patch.object(WorkbookMigrator, "_migrate_content_attachments", return_value=MagicMock()),
-            patch(
-                "nominal.experimental.migration.migrator.workbook_migrator.AttachmentMigrator.migrate_by_rid",
-                return_value=MagicMock(rid="new-image"),
-            ),
-        ):
-            WorkbookMigrator(ctx).migrate_deferred_workbooks({_asset_rid(1): clients})
-
-        assert clients.notebook.get.call_count == 3
-        requests_sent = [call.args[1] for call in dest.create.call_args_list]
-        assert [request.data_scope.run_rids for request in requests_sent] == [[_run_rid(101)], [_run_rid(102)]]
-        assert [request.is_draft for request in requests_sent] == [False, True]
-        assert dest.update_metadata.call_args.args[1].preview_image.light == "new-image"
-        assert ctx.migration_state.get_mapped_rid(ResourceType.WORKBOOK, wb) == created.rid
-        assert ctx.migration_state.pending_multi_run_workbooks == {}
-
     def test_empty_pending_is_noop(self) -> None:
         """When no workbooks are pending, no source clients are fetched and no copy methods are called."""
         ctx = _make_context()
@@ -478,23 +425,95 @@ class TestMigrateDeferredWorkbooks:
         migrator.migrate_deferred_workbooks(source_clients)
         # Nothing to assert beyond no exceptions raised
 
-    def test_partially_archived_multi_run_workbook_migrates_with_remaining_run(self) -> None:
-        """A deferred workbook drops archived runs and uses the destination RID of its active run."""
+    @patch.object(WorkbookMigrator, "copy_from")
+    @patch("nominal.experimental.migration.migrator.workbook_migrator.Workbook._from_conjure")
+    def test_routes_pending_asset_and_run_workbooks(
+        self,
+        mock_from_conjure: MagicMock,
+        mock_copy_from: MagicMock,
+    ) -> None:
+        """Pending asset and run workbooks are fetched from source clients and copy_from is called
+        for each. Multi-run workbook falls back to first available client when no asset RID matches.
+        """
+        from nominal.experimental.migration.migrator.workbook_migrator import WorkbookCopyOptions
+
+        asset_rid_1 = _asset_rid(1)
+        wb_asset = _wb_rid(1)
+        wb_run = _wb_rid(2)
+        run_rids = [_run_rid(1), _run_rid(2)]
+
         ctx = _make_context()
-        wb, active, archived = _wb_rid(1), _run_rid(1), _run_rid(2)
-        ctx.migration_state.record_pending_multi_run_workbook(wb, [active, archived])
-        ctx.migration_state.record_mapping(ResourceType.RUN, active, _run_rid(101))
-        ctx.migration_state.record_archived_run(archived)
-        clients = MagicMock()
-        clients.notebook.get.return_value = _run_notebook(wb, [active, archived])
+        ctx.migration_state.record_pending_multi_asset_workbook(wb_asset, [asset_rid_1])
+        ctx.migration_state.record_pending_multi_run_workbook(wb_run, run_rids)
 
-        with patch.object(WorkbookMigrator, "_copy_workbook") as create:
-            WorkbookMigrator(ctx).migrate_deferred_workbooks({_asset_rid(1): clients})
+        source_clients = MagicMock()
+        source_clients.auth_header = "Bearer src"
+        raw_nb_asset = _stub_raw_notebook()
+        raw_nb_run = _stub_raw_notebook()
+        source_clients.notebook.get.side_effect = [raw_nb_asset, raw_nb_run]
 
-        assert create.call_args.args[2].run_rids == [_run_rid(101)]
-        assert not ctx.migration_state.pending_multi_run_workbooks
+        source_wb_asset = MagicMock()
+        source_wb_run = MagicMock()
+        mock_from_conjure.side_effect = [source_wb_asset, source_wb_run]
 
-    def test_fully_archived_multi_run_workbook_is_skipped(self, caplog: pytest.LogCaptureFixture) -> None:
+        migrator = WorkbookMigrator(ctx)
+        migrator.migrate_deferred_workbooks({asset_rid_1: source_clients})
+
+        # Both workbooks were fetched
+        assert source_clients.notebook.get.call_count == 2
+        source_clients.notebook.get.assert_any_call(source_clients.auth_header, wb_asset)
+        source_clients.notebook.get.assert_any_call(source_clients.auth_header, wb_run)
+
+        # copy_from called for each with explicit RID mappings built from migration state
+        assert mock_copy_from.call_count == 2
+        mock_copy_from.assert_any_call(source_wb_asset, WorkbookCopyOptions(source_to_destination_asset_rid_mapping={}))
+        mock_copy_from.assert_any_call(
+            source_wb_run,
+            WorkbookCopyOptions(source_to_destination_asset_rid_mapping={}, source_to_destination_run_rid_mapping={}),
+        )
+
+    @patch.object(WorkbookMigrator, "copy_from")
+    @patch("nominal.experimental.migration.migrator.workbook_migrator.Workbook._from_conjure")
+    def test_partially_archived_multi_run_workbook_migrates_with_archived_set(
+        self, mock_from_conjure: MagicMock, mock_copy_from: MagicMock
+    ) -> None:
+        """A pending multi-run workbook with some archived runs is still migrated, passing the
+        archived run set through so the copy drops those runs from the scope.
+        """
+        from nominal.experimental.migration.migrator.workbook_migrator import WorkbookCopyOptions
+
+        wb_run = _wb_rid(1)
+        old_r1, old_r2 = _run_rid(1), _run_rid(2)
+        new_r1 = _run_rid(101)
+
+        ctx = _make_context()
+        ctx.migration_state.record_pending_multi_run_workbook(wb_run, [old_r1, old_r2])
+        ctx.migration_state.record_mapping(ResourceType.RUN, old_r1, new_r1)
+        ctx.migration_state.record_archived_run(old_r2)
+
+        source_clients = MagicMock()
+        source_clients.auth_header = "Bearer src"
+        source_clients.notebook.get.return_value = _stub_raw_notebook()
+        source_wb = MagicMock()
+        mock_from_conjure.return_value = source_wb
+
+        migrator = WorkbookMigrator(ctx)
+        migrator.migrate_deferred_workbooks({_asset_rid(1): source_clients})
+
+        mock_copy_from.assert_called_once_with(
+            source_wb,
+            WorkbookCopyOptions(
+                source_to_destination_asset_rid_mapping={},
+                source_to_destination_run_rid_mapping={old_r1: new_r1},
+                archived_run_rids=frozenset({old_r2}),
+            ),
+        )
+        assert wb_run not in ctx.migration_state.pending_multi_run_workbooks
+
+    @patch.object(WorkbookMigrator, "copy_from")
+    def test_fully_archived_multi_run_workbook_is_skipped(
+        self, mock_copy_from: MagicMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
         """A pending multi-run workbook whose runs are all archived is skipped with a warning
         and a recorded skip, not migrated and not fetched.
         """
@@ -512,29 +531,44 @@ class TestMigrateDeferredWorkbooks:
         with caplog.at_level(logging.WARNING):
             migrator.migrate_deferred_workbooks({_asset_rid(1): source_clients})
 
+        mock_copy_from.assert_not_called()
         source_clients.notebook.get.assert_not_called()
         assert "all of its runs are archived" in caplog.text
         assert ctx.migration_state.workbook_was_skipped(wb_run)
         assert wb_run not in ctx.migration_state.pending_multi_run_workbooks
 
+    @staticmethod
+    def _source_clients_serving(wb_rid: str, run_rids: list[str], mock_from_conjure: MagicMock) -> MagicMock:
+        raw_nb = _stub_raw_notebook()
+        raw_nb.metadata.data_scope.run_rids = run_rids
+        source_clients = MagicMock()
+        source_clients.notebook.get.return_value = raw_nb
+        source = _stub_source_workbook(wb_rid)
+        source._clients = source_clients
+        mock_from_conjure.return_value = source
+        return source_clients
+
     @pytest.mark.parametrize("earlier_skip", [None, "copy failed: Run RIDs not provided"], ids=["fresh", "resumed"])
-    def test_multi_run_workbook_waits_for_unmigrated_run(self, earlier_skip: str | None) -> None:
+    @patch.object(WorkbookMigrator, "_copy_workbook")
+    @patch("nominal.experimental.migration.migrator.workbook_migrator.Workbook._from_conjure")
+    def test_multi_run_workbook_waits_for_unmigrated_run(
+        self, mock_from_conjure: MagicMock, mock_copy_workbook: MagicMock, earlier_skip: str | None
+    ) -> None:
         """A multi-run workbook with an unmigrated run waits, then copies once a later migration maps that run."""
         wb_run = _wb_rid(1)
         old_r1, old_r2 = _run_rid(1), _run_rid(2)
+        mock_copy_workbook.return_value = MagicMock(rid=_wb_rid(101))
 
         ctx = _make_context()
-        ctx.dry_run = True
         ctx.migration_state.record_pending_multi_run_workbook(wb_run, [old_r1, old_r2])
         ctx.migration_state.record_mapping(ResourceType.RUN, old_r1, _run_rid(101))
         ctx.migration_state.set_skip(ResourceType.WORKBOOK, wb_run, earlier_skip)
-        source_clients = MagicMock()
-        source_clients.notebook.get.return_value = _run_notebook(wb_run, [old_r1, old_r2])
+        source_clients = self._source_clients_serving(wb_run, [old_r1, old_r2], mock_from_conjure)
         migrator = WorkbookMigrator(ctx)
 
         migrator.migrate_deferred_workbooks({_asset_rid(1): source_clients})
 
-        assert ctx.migration_state.get_mapped_rid(ResourceType.WORKBOOK, wb_run) is None
+        mock_copy_workbook.assert_not_called()
         assert ctx.migration_state.skipped_resources == [
             SkippedResource(ResourceType.WORKBOOK.value, wb_run, f"waiting for runs not yet migrated: {[old_r2]}")
         ]
@@ -543,46 +577,83 @@ class TestMigrateDeferredWorkbooks:
         ctx.migration_state.record_mapping(ResourceType.RUN, old_r2, _run_rid(102))
         migrator.migrate_deferred_workbooks({_asset_rid(1): source_clients})
 
-        assert ctx.migration_state.get_mapped_rid(ResourceType.WORKBOOK, wb_run) == wb_run
+        mock_copy_workbook.assert_called_once()
+        assert ctx.migration_state.get_mapped_rid(ResourceType.WORKBOOK, wb_run) == _wb_rid(101)
         assert ctx.migration_state.skipped_resources == []
         assert ctx.migration_state.pending_multi_run_workbooks == {}
 
-    def test_multi_run_workbook_is_checked_against_its_current_runs(self) -> None:
+    @patch.object(WorkbookMigrator, "_copy_workbook")
+    @patch("nominal.experimental.migration.migrator.workbook_migrator.Workbook._from_conjure")
+    def test_multi_run_workbook_is_checked_against_its_current_runs(
+        self, mock_from_conjure: MagicMock, mock_copy_workbook: MagicMock
+    ) -> None:
         """A run removed from a workbook after it was queued does not keep the workbook waiting."""
         wb_run = _wb_rid(1)
         old_r1, old_r2 = _run_rid(1), _run_rid(2)
+        mock_copy_workbook.return_value = MagicMock(rid=_wb_rid(101))
 
         ctx = _make_context()
-        ctx.dry_run = True
         ctx.migration_state.record_pending_multi_run_workbook(wb_run, [old_r1, old_r2])
         ctx.migration_state.record_mapping(ResourceType.RUN, old_r1, _run_rid(101))
-        source_clients = MagicMock()
-        source_clients.notebook.get.return_value = _run_notebook(wb_run, [old_r1])
+        source_clients = self._source_clients_serving(wb_run, [old_r1], mock_from_conjure)
 
         WorkbookMigrator(ctx).migrate_deferred_workbooks({_asset_rid(1): source_clients})
 
+        mock_copy_workbook.assert_called_once()
         assert ctx.migration_state.skipped_resources == []
         assert ctx.migration_state.pending_multi_run_workbooks == {}
 
-    def test_failed_workbook_is_skipped_and_later_workbooks_still_copy(self) -> None:
-        """A permanent failure keeps that workbook pending without blocking the next one."""
-        bad, good = _wb_rid(1), _wb_rid(2)
+    @patch("nominal.experimental.migration.migrator.workbook_migrator.Workbook._from_conjure")
+    def test_failed_workbook_is_skipped_and_later_workbooks_still_copy(self, _mock_from_conjure: MagicMock) -> None:
+        """A permanent copy failure records a skip and keeps that workbook pending without blocking the next one."""
+        wb_bad, wb_good = _wb_rid(1), _wb_rid(2)
         ctx = _make_context()
-        ctx.dry_run = True
-        state = ctx.migration_state
-        state.record_mapping(ResourceType.RUN, _run_rid(1), _run_rid(101))
-        for rid in (bad, good):
-            state.record_pending_multi_run_workbook(rid, [_run_rid(1)])
-        state.set_skip(ResourceType.WORKBOOK, good, "copy failed: earlier run")
-        clients = MagicMock()
-        clients.notebook.get.side_effect = [ValueError("broken"), _run_notebook(good, [_run_rid(1)])]
+        ctx.migration_state.record_pending_multi_run_workbook(wb_bad, [_run_rid(1), _run_rid(2)])
+        ctx.migration_state.record_pending_multi_run_workbook(wb_good, [_run_rid(3), _run_rid(4)])
+        source_clients = MagicMock()
 
-        WorkbookMigrator(ctx).migrate_deferred_workbooks({_asset_rid(1): clients})
+        migrator = WorkbookMigrator(ctx)
+        with patch.object(WorkbookMigrator, "copy_from", side_effect=[ValueError("Run RIDs not provided"), None]):
+            migrator.migrate_deferred_workbooks({_asset_rid(1): source_clients})
 
-        assert list(state.pending_multi_run_workbooks) == [bad]
-        assert state.workbook_was_skipped(bad)
-        assert not state.workbook_was_skipped(good)
-        assert state.get_mapped_rid(ResourceType.WORKBOOK, good) == good
+        assert list(ctx.migration_state.pending_multi_run_workbooks) == [wb_bad]
+        assert ctx.migration_state.workbook_was_skipped(wb_bad)
+        assert not ctx.migration_state.workbook_was_skipped(wb_good)
+
+    @patch.object(WorkbookMigrator, "copy_from")
+    @patch("nominal.experimental.migration.migrator.workbook_migrator.Workbook._from_conjure")
+    def test_successful_copy_clears_earlier_copy_failure(
+        self, _mock_from_conjure: MagicMock, _mock_copy_from: MagicMock
+    ) -> None:
+        """A workbook that failed on an earlier run drops out of the skip summary once it copies."""
+        wb_run = _wb_rid(1)
+        ctx = _make_context()
+        ctx.migration_state.record_pending_multi_run_workbook(wb_run, [_run_rid(1), _run_rid(2)])
+        ctx.migration_state.set_skip(ResourceType.WORKBOOK, wb_run, "copy failed: earlier run")
+
+        WorkbookMigrator(ctx).migrate_deferred_workbooks({_asset_rid(1): MagicMock()})
+
+        assert not ctx.migration_state.workbook_was_skipped(wb_run)
+        assert ctx.migration_state.pending_multi_run_workbooks == {}
+
+    @patch.object(WorkbookMigrator, "copy_from")
+    @patch("nominal.experimental.migration.migrator.workbook_migrator.Workbook._from_conjure")
+    def test_transient_read_failure_is_retried(
+        self, mock_from_conjure: MagicMock, mock_copy_from: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A transient failure reading a deferred workbook is retried rather than skipping the workbook."""
+        monkeypatch.setattr("time.sleep", lambda _seconds: None)
+        wb_run = _wb_rid(1)
+        ctx = _make_context()
+        ctx.migration_state.record_pending_multi_run_workbook(wb_run, [_run_rid(1), _run_rid(2)])
+        source_clients = MagicMock()
+        source_clients.notebook.get.side_effect = [requests.exceptions.ConnectionError("reset"), _stub_raw_notebook()]
+
+        WorkbookMigrator(ctx).migrate_deferred_workbooks({_asset_rid(1): source_clients})
+
+        mock_copy_from.assert_called_once()
+        assert ctx.migration_state.pending_multi_run_workbooks == {}
+        assert not ctx.migration_state.workbook_was_skipped(wb_run)
 
     @patch("nominal.experimental.migration.migrator.workbook_migrator.Workbook._from_conjure")
     def test_missing_source_client_for_asset_workbook_skips_gracefully(self, mock_from_conjure: MagicMock) -> None:
@@ -658,9 +729,10 @@ def test_parallel_deferred_copies_overlap_and_finish_before_retention(
         if rid in {_wb_rid(3), _wb_rid(4)}:
             assert not runner.migration_state.pending_multi_asset_workbooks
         barrier.wait()
-        if rid == _wb_rid(3):
-            raise ValueError("broken workbook")
         notebook = _stub_raw_notebook()
+        notebook.metadata.notebook_type.value = "WORKBOOK"
+        if rid == _wb_rid(3):
+            notebook.content = None
         notebook.rid = rid
         notebook.metadata.data_scope.asset_rids = [asset.rid]
         notebook.metadata.data_scope.run_rids = [_run_rid(1)] if rid == _wb_rid(4) else []
@@ -685,7 +757,7 @@ def test_parallel_deferred_copies_overlap_and_finish_before_retention(
     ):
         run_parallel_migration(runner, max_workers=2)
     retention.assert_called_once()
-    assert asset._clients.notebook.get.call_count == 4
+    assert asset._clients.notebook.get.call_count == 8
     assert f"Failed to copy deferred workbook (rid: {_wb_rid(3)})" in caplog.messages
     assert f"Migrated multi-run workbook {_wb_rid(4)}" in caplog.messages
     assert not any("Completed migration for multi-" in message for message in caplog.messages)
@@ -712,7 +784,11 @@ def test_deferred_interrupt_saves_pending_workbooks(tmp_path: Path, monkeypatch:
 
 
 @pytest.mark.parametrize("run", [_run_sequential, _run_parallel], ids=["sequential", "parallel"])
+@patch.object(WorkbookMigrator, "copy_from")
+@patch("nominal.experimental.migration.migrator.workbook_migrator.Workbook._from_conjure")
 def test_runner_migrates_deferred_workbooks(
+    mock_from_conjure: MagicMock,
+    mock_copy_from: MagicMock,
     run: Callable[[MigrationRunner], None],
     tmp_path: Path,
 ) -> None:
@@ -720,29 +796,21 @@ def test_runner_migrates_deferred_workbooks(
     asset_rid = _asset_rid(1)
     wb_asset, wb_run = _wb_rid(1), _wb_rid(2)
     source_asset = MagicMock(rid=asset_rid)
-    asset_notebook = _run_notebook(wb_asset, [])
-    asset_notebook.metadata.data_scope.asset_rids = [asset_rid]
-    source_asset._clients.notebook.get.side_effect = [asset_notebook, _run_notebook(wb_run, [_run_rid(1)])]
+    source_asset._clients.notebook.get.return_value = _stub_raw_notebook()
 
     def queue_deferred_workbooks(self: AssetMigrator, source: Any, options: Any) -> None:
-        self.ctx.migration_state.record_mapping(ResourceType.ASSET, asset_rid, _asset_rid(101))
-        self.ctx.migration_state.record_mapping(ResourceType.RUN, _run_rid(1), _run_rid(101))
         self.ctx.migration_state.record_pending_multi_asset_workbook_unless_skipped(wb_asset, [asset_rid])
         self.ctx.migration_state.record_pending_multi_run_workbook_unless_skipped(wb_run, [_run_rid(1), _run_rid(2)])
 
     state_path = tmp_path / "state.json"
     runner = _runner_with_asset(source_asset, state_path)
 
-    with (
-        patch.object(AssetMigrator, "copy_from", autospec=True, side_effect=queue_deferred_workbooks),
-        patch.object(WorkbookMigrator, "_copy_workbook") as create,
-    ):
+    with patch.object(AssetMigrator, "copy_from", autospec=True, side_effect=queue_deferred_workbooks):
         run(runner)
 
     fetched_rids = {call.args[1] for call in source_asset._clients.notebook.get.call_args_list}
     assert fetched_rids == {wb_asset, wb_run}
-    assert create.call_args_list[0].args[2].asset_rids == [_asset_rid(101)]
-    assert create.call_args_list[1].args[2].run_rids == [_run_rid(101)]
+    assert mock_copy_from.call_count == 2
     saved_state = json.loads(state_path.read_text())
     assert saved_state["pending_multi_asset_workbooks"] == {}
     assert saved_state["pending_multi_run_workbooks"] == {}

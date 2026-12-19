@@ -78,6 +78,14 @@ def _make_context() -> MigrationContext:
     return MigrationContext(destination_client=mock_client, migration_state=MigrationState())
 
 
+def _stub_notebook(
+    preview_image: object | None = None,
+) -> MagicMock:
+    nb = MagicMock()
+    nb.metadata.preview_image = preview_image
+    return nb
+
+
 def _stub_source_workbook(rid: str = "source-wb-rid") -> MagicMock:
     wb = MagicMock()
     wb.rid = rid
@@ -113,7 +121,10 @@ class TestMigratePreviewImage:
         source = _stub_source_workbook()
         dest = _stub_dest_workbook()
 
-        migrator._migrate_preview_image(source, dest, None)
+        source_nb = _stub_notebook(preview_image=None)
+        source._clients.notebook.get.return_value = source_nb
+
+        migrator._migrate_preview_image(source, dest)
 
         ctx.destination_client._clients.notebook.update_metadata.assert_not_called()
 
@@ -130,12 +141,14 @@ class TestMigratePreviewImage:
         new_dark_rid = _rid(102)
 
         preview = nominal_api.ThemeAwareImage(light=light_rid, dark=dark_rid)
+        source_nb = _stub_notebook(preview_image=preview)
+        source._clients.notebook.get.return_value = source_nb
 
         rid_mapping = {light_rid: new_light_rid, dark_rid: new_dark_rid}
         mock_att = mock_att_migrator_cls.return_value
         mock_att.migrate_by_rid.side_effect = lambda clients, rid: MagicMock(rid=rid_mapping[rid])
 
-        migrator._migrate_preview_image(source, dest, preview)
+        migrator._migrate_preview_image(source, dest)
 
         assert mock_att.migrate_by_rid.call_count == 2
 
@@ -159,11 +172,13 @@ class TestMigratePreviewImage:
         preview = MagicMock()
         preview.light = light_rid
         preview.dark = None
+        source_nb = _stub_notebook(preview_image=preview)
+        source._clients.notebook.get.return_value = source_nb
 
         mock_att = mock_att_migrator_cls.return_value
         mock_att.migrate_by_rid.return_value = MagicMock(rid=new_light_rid)
 
-        migrator._migrate_preview_image(source, dest, preview)
+        migrator._migrate_preview_image(source, dest)
 
         mock_att.migrate_by_rid.assert_called_once_with(source._clients, light_rid)
 
@@ -182,8 +197,10 @@ class TestMigratePreviewImage:
         preview = MagicMock()
         preview.light = "https://example.com/light.png"
         preview.dark = "https://example.com/dark.png"
+        source_nb = _stub_notebook(preview_image=preview)
+        source._clients.notebook.get.return_value = source_nb
 
-        migrator._migrate_preview_image(source, dest, preview)
+        migrator._migrate_preview_image(source, dest)
 
         ctx.destination_client._clients.notebook.update_metadata.assert_not_called()
 
@@ -198,11 +215,13 @@ class TestMigratePreviewImage:
         new_rid = _rid(100)
 
         preview = nominal_api.ThemeAwareImage(light=shared_rid, dark=shared_rid)
+        source_nb = _stub_notebook(preview_image=preview)
+        source._clients.notebook.get.return_value = source_nb
 
         mock_att = mock_att_migrator_cls.return_value
         mock_att.migrate_by_rid.return_value = MagicMock(rid=new_rid)
 
-        migrator._migrate_preview_image(source, dest, preview)
+        migrator._migrate_preview_image(source, dest)
 
         # Only one migration despite RID appearing in both light and dark
         mock_att.migrate_by_rid.assert_called_once_with(source._clients, shared_rid)
