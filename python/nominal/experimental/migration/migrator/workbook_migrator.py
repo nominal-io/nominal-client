@@ -4,7 +4,8 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Sequence, cast
+from functools import partial
+from typing import Any, Callable, Iterable, Mapping, Sequence, cast
 
 from conjure_python_client._serde.decoder import ConjureDecoder
 from conjure_python_client._serde.encoder import ConjureEncoder
@@ -25,6 +26,14 @@ from nominal.experimental.migration.utils.retry_utils import retry_transient
 logger = logging.getLogger(__name__)
 
 ATTACHMENT_RID_PATTERN = re.compile(rf"ri\.attachments\.[^.]+\.attachment\.{UUID_RE}")
+
+
+WorkbookBatchRunner = Callable[[Iterable[Callable[[], None]]], None]
+
+
+def _run_serially(copies: Iterable[Callable[[], None]]) -> None:
+    for copy in copies:
+        copy()
 
 
 class _RunsNotMigratedError(ValueError):
@@ -244,12 +253,19 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
 
         logger.info("Migrated preview image for workbook %s", dest.title)
 
-    def migrate_deferred_workbooks(self, source_clients_by_asset_rid: dict[str, ClientsBunch]) -> None:
+    def migrate_deferred_workbooks(
+        self,
+        source_clients_by_asset_rid: dict[str, ClientsBunch],
+        *,
+        run_batch: WorkbookBatchRunner | None = None,
+    ) -> None:
         """Migrate all pending multi-asset and multi-run workbooks recorded in the migration state.
 
         Should be called after all assets (and their runs) have been migrated so that the full
-        RID mapping is available for find/replace.
+        RID mapping is available for find/replace. A resumed workbook can be in both queues,
+        so each batch must finish before the next one starts.
         """
+        execute = run_batch if run_batch is not None else _run_serially
         pending_multi_asset = dict(self.ctx.migration_state.pending_multi_asset_workbooks)
         pending_multi_run = dict(self.ctx.migration_state.pending_multi_run_workbooks)
 
@@ -258,12 +274,13 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
 
         if pending_multi_asset:
             logger.info("Migrating %d deferred multi-asset workbook(s)", len(pending_multi_asset))
-            for workbook_rid, source_asset_rids in pending_multi_asset.items():
+
+            def copy_asset_workbook(workbook_rid: str, source_asset_rids: list[str]) -> None:
                 source_clients = self._resolve_source_clients(
                     workbook_rid, source_asset_rids, source_clients_by_asset_rid
                 )
                 if source_clients is None:
-                    continue
+                    return
                 if self._copy_deferred_workbook(
                     workbook_rid,
                     source_clients,
@@ -272,20 +289,23 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
                     self.ctx.migration_state.clear_pending_multi_asset_workbook(workbook_rid)
                     logger.info("Migrated multi-asset workbook %s", workbook_rid)
 
+            execute(partial(copy_asset_workbook, rid, assets) for rid, assets in pending_multi_asset.items())
+
         if pending_multi_run:
             logger.info("Migrating %d deferred multi-run workbook(s)", len(pending_multi_run))
             archived_run_rids = frozenset(self.ctx.migration_state.archived_run_rids)
-            for workbook_rid, source_run_rids in pending_multi_run.items():
+
+            def copy_run_workbook(workbook_rid: str, source_run_rids: list[str]) -> None:
                 archived_scope_runs = sorted(set(source_run_rids) & archived_run_rids)
                 if archived_scope_runs and len(archived_scope_runs) == len(set(source_run_rids)):
                     reason = f"all of its runs are archived: {archived_scope_runs}"
                     logger.warning("Skipping multi-run workbook %s: %s", workbook_rid, reason)
                     self.ctx.migration_state.record_workbook_skip_and_clear_pending(workbook_rid, reason)
-                    continue
+                    return
                 source_clients = next(iter(source_clients_by_asset_rid.values()), None)
                 if source_clients is None:
                     logger.warning("No source assets available to fetch multi-run workbook %s — skipping", workbook_rid)
-                    continue
+                    return
                 if self._copy_deferred_workbook(
                     workbook_rid,
                     source_clients,
@@ -298,13 +318,14 @@ class WorkbookMigrator(Migrator[Workbook, WorkbookCopyOptions]):
                     self.ctx.migration_state.clear_pending_multi_run_workbook(workbook_rid)
                     logger.info("Migrated multi-run workbook %s", workbook_rid)
 
+            execute(partial(copy_run_workbook, rid, runs) for rid, runs in pending_multi_run.items())
+
     def _copy_deferred_workbook(
         self, workbook_rid: str, source_clients: ClientsBunch, options: WorkbookCopyOptions
     ) -> bool:
         """Copy one deferred workbook, returning whether it succeeded.
 
-        This runs after the task executor, so transient failures are retried here instead of
-        propagating. A remaining failure is recorded as a skip so the other workbooks still copy.
+        Retry transient failures here. Record a remaining failure as a skip so other workbooks still copy.
         The caller keeps the pending entry, so a rerun retries the workbook; one that uses runs not
         yet migrated waits for the migration that copies them.
         """

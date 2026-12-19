@@ -8,6 +8,7 @@ import signal
 import threading
 import time
 from contextlib import contextmanager
+from functools import partial
 from types import FrameType
 from typing import Callable, Iterator
 
@@ -23,6 +24,7 @@ from nominal.experimental.migration.migrator.video_migrator import VideoMigrator
 from nominal.experimental.migration.migrator.workbook_template_migrator import WorkbookTemplateMigrator
 from nominal.experimental.migration.parallel_migration_executor import (
     MigrationTask,
+    run_bounded,
     run_concurrent,
     validate_max_workers,
 )
@@ -273,7 +275,8 @@ def run_parallel_migration(runner: MigrationRunner, max_workers: int) -> None:
             # would serialize the full O(state size) tree once per task — quadratic when
             # many small template/checklist tasks settle in a burst.
             run_concurrent(executor, tasks, on_task_complete=debounced_save)
-            runner.migrate_deferred_workbooks(ctx)
+            run_batch = partial(run_bounded, executor, max_workers) if max_workers > 1 else None
+            runner.migrate_deferred_workbooks(ctx, run_batch=run_batch)
             runner.migrate_retention(ctx)
         executor.shutdown(wait=True)
     except BaseException:

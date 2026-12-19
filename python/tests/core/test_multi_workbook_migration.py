@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 from unittest.mock import MagicMock, patch
@@ -682,6 +684,105 @@ def _run_parallel(runner: MigrationRunner) -> None:
     run_parallel_migration(runner, max_workers=2)
 
 
+def _runner_with_asset(source_asset: MagicMock, state_path: Path) -> MigrationRunner:
+    return MigrationRunner(
+        migration_resources=MigrationResources(
+            source_assets={source_asset.rid: AssetResources(asset=source_asset, source_workbook_templates=[])},
+            source_standalone_templates=[],
+        ),
+        dataset_config=MigrationDatasetConfig(include_dataset_files=False, preserve_dataset_uuid=True),
+        destination_client=MagicMock(),
+        migration_state_path=state_path,
+    )
+
+
+def test_disabled_workbooks_leave_resumed_queues_untouched(tmp_path: Path) -> None:
+    """Disabling workbook copies also applies to pending entries from an earlier run."""
+    asset = MagicMock(rid=_asset_rid(1))
+    runner = _runner_with_asset(asset, tmp_path / "state.json")
+    runner.asset_inclusion_config = replace(runner.asset_inclusion_config, include_workbooks=False)
+    runner.migration_state.record_pending_multi_asset_workbook(_wb_rid(1), [asset.rid])
+    runner.migration_state.record_pending_multi_run_workbook(_wb_rid(2), [_run_rid(1)])
+
+    with patch.object(AssetMigrator, "copy_from"):
+        run_parallel_migration(runner, max_workers=2)
+
+    asset._clients.notebook.get.assert_not_called()
+    assert list(runner.migration_state.pending_multi_asset_workbooks) == [_wb_rid(1)]
+    assert list(runner.migration_state.pending_multi_run_workbooks) == [_wb_rid(2)]
+
+
+def test_parallel_deferred_copies_overlap_and_finish_before_retention(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Both queues run concurrently within each phase and preserve individual failures for resume."""
+    monkeypatch.setattr("os.cpu_count", lambda: 2)
+    asset = MagicMock(rid=_asset_rid(1))
+    runner = _runner_with_asset(asset, tmp_path / "state.json")
+    runner.dry_run = True
+    barrier = threading.Barrier(2, timeout=5)
+    for index in (1, 2):
+        runner.migration_state.record_pending_multi_asset_workbook(_wb_rid(index), [asset.rid])
+        runner.migration_state.record_pending_multi_run_workbook(_wb_rid(index + 2), [_run_rid(1)])
+
+    def read(auth_header: str, rid: str) -> MagicMock:
+        if rid in {_wb_rid(3), _wb_rid(4)}:
+            assert not runner.migration_state.pending_multi_asset_workbooks
+        barrier.wait()
+        notebook = _stub_raw_notebook()
+        notebook.metadata.notebook_type.value = "WORKBOOK"
+        if rid == _wb_rid(3):
+            notebook.content = None
+        notebook.rid = rid
+        notebook.metadata.data_scope.asset_rids = [asset.rid]
+        notebook.metadata.data_scope.run_rids = [_run_rid(1)] if rid == _wb_rid(4) else []
+        return notebook
+
+    def record_mappings(*args: object) -> None:
+        runner.migration_state.record_mapping(ResourceType.ASSET, asset.rid, _asset_rid(101))
+        runner.migration_state.record_mapping(ResourceType.RUN, _run_rid(1), _run_rid(101))
+
+    def check_retention(ctx: MigrationContext) -> None:
+        state = ctx.migration_state
+        assert state.pending_multi_asset_workbooks == {}
+        assert list(state.pending_multi_run_workbooks) == [_wb_rid(3)]
+        assert state.workbook_was_skipped(_wb_rid(3))
+        assert set(state.rid_mapping[ResourceType.WORKBOOK.value]) == {_wb_rid(1), _wb_rid(2), _wb_rid(4)}
+
+    asset._clients.notebook.get.side_effect = read
+    with (
+        caplog.at_level(logging.INFO),
+        patch.object(AssetMigrator, "copy_from", side_effect=record_mappings),
+        patch.object(runner, "migrate_retention", side_effect=check_retention) as retention,
+    ):
+        run_parallel_migration(runner, max_workers=2)
+    retention.assert_called_once()
+    assert asset._clients.notebook.get.call_count == 8
+    assert f"Failed to copy deferred workbook (rid: {_wb_rid(3)})" in caplog.messages
+    assert f"Migrated multi-run workbook {_wb_rid(4)}" in caplog.messages
+    assert not any("Completed migration for multi-" in message for message in caplog.messages)
+
+
+def test_deferred_interrupt_saves_pending_workbooks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An interrupt preserves the pending workbooks on disk and prevents retention from starting."""
+    monkeypatch.setattr("os.cpu_count", lambda: 2)
+    asset = MagicMock(rid=_asset_rid(1))
+    runner = _runner_with_asset(asset, tmp_path / "state.json")
+    for index in range(10):
+        runner.migration_state.record_pending_multi_asset_workbook(_wb_rid(index), [asset.rid])
+    asset._clients.notebook.get.side_effect = KeyboardInterrupt
+    with (
+        patch.object(AssetMigrator, "copy_from"),
+        patch.object(runner, "migrate_retention") as retention,
+        pytest.raises(KeyboardInterrupt),
+    ):
+        run_parallel_migration(runner, max_workers=2)
+
+    retention.assert_not_called()
+    saved = MigrationState.from_json(runner.migration_state_path.read_text())
+    assert len(saved.pending_multi_asset_workbooks) == 10
+
+
 @pytest.mark.parametrize("run", [_run_sequential, _run_parallel], ids=["sequential", "parallel"])
 @patch.object(WorkbookMigrator, "copy_from")
 @patch("nominal.experimental.migration.migrator.workbook_migrator.Workbook._from_conjure")
@@ -702,16 +803,7 @@ def test_runner_migrates_deferred_workbooks(
         self.ctx.migration_state.record_pending_multi_run_workbook_unless_skipped(wb_run, [_run_rid(1), _run_rid(2)])
 
     state_path = tmp_path / "state.json"
-    runner = MigrationRunner(
-        migration_resources=MigrationResources(
-            source_assets={asset_rid: AssetResources(asset=source_asset, source_workbook_templates=[])},
-            source_standalone_templates=[],
-            source_standalone_checklists=[],
-        ),
-        dataset_config=MigrationDatasetConfig(include_dataset_files=False, preserve_dataset_uuid=True),
-        destination_client=MagicMock(),
-        migration_state_path=state_path,
-    )
+    runner = _runner_with_asset(source_asset, state_path)
 
     with patch.object(AssetMigrator, "copy_from", autospec=True, side_effect=queue_deferred_workbooks):
         run(runner)
