@@ -2,14 +2,14 @@ name: Lint PR Title
 on:
   pull_request:
     types: [edited, opened, reopened, synchronize]
-    branches: ["main"]
 
 jobs:
   fork-check:
+    name: PR title
     uses: ./.github/workflows/fork-check.yml
 
   lint-pr-title:
-    name: Lint PR Title
+    name: PR / Check title
     needs: fork-check
     runs-on: depot-ubuntu-24.04-small
     steps:

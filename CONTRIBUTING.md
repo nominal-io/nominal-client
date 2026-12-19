@@ -17,7 +17,7 @@ cargo-machete and Taplo alongside Clippy. It also uses Go to run actionlint. For
 workflow checks, install actionlint or keep passing `--install-tools`. Python tools use the root `uv.lock`.
 
 GitHub Actions runs the selected Python, Rust and configuration checks in parallel.
-`Lint` verifies the results. A skipped check is valid only when the selector left it out.
+`SDK CI` verifies the results. A skipped check is valid only when the selector left it out.
 
 ## Python
 
