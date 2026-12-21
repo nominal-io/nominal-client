@@ -1281,3 +1281,72 @@ def test_joined_raw_frame_rejects_repeated_samples(make_channel):
     file.seek(0)
     with pytest.raises(ValueError, match="several samples at the same timestamp.*join_batches=False"):
         read_raw_frames(file, [make_channel("signal")], "timestamp", joined=True, mixed_numeric=False)
+
+
+def test_export_to_files_writes_one_file_per_frame(
+    mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch, tmp_path
+):
+    """Each exported frame becomes one gzipped CSV, reported as it lands."""
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
+
+    def export(job, *_):
+        return [pl.DataFrame({"timestamp": [job.bounds.start], ch.name: [1.5]}) for ch in job.channels]
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler._export_job", export)
+    completed = []
+    paths = PolarsExportHandler(mock_client).export_to_files(
+        [make_channel("a"), make_channel("b")],
+        0,
+        TEN_SECONDS_NS,
+        tmp_path / "out",
+        batch_duration=datetime.timedelta(seconds=10),
+        timestamp_type="epoch_nanoseconds",
+        on_file_complete=completed.append,
+    )
+
+    assert len(paths) == 2
+    assert paths == sorted(paths)
+    assert sorted(completed) == paths
+    assert all(p.parent == tmp_path / "out" and p.name.endswith(".csv.gz") for p in paths)
+    columns = sorted(tuple(pl.read_csv(gzip.decompress(p.read_bytes())).columns) for p in paths)
+    assert columns == [("timestamp", "a"), ("timestamp", "b")]
+
+
+def test_export_to_files_empty_channels_returns_empty(mock_client, tmp_path):
+    assert PolarsExportHandler(mock_client).export_to_files([], 0, TEN_SECONDS_NS, tmp_path) == []
+
+
+def test_export_to_files_raises_when_a_job_fails(
+    mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch, tmp_path
+):
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+
+    def export(*_):
+        raise RuntimeError("Export job x ended with status EXPORT_JOB_STATUS_FAILED")
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler._export_job", export)
+    with pytest.raises(RuntimeError, match="FAILED"):
+        PolarsExportHandler(mock_client).export_to_files(
+            [make_channel("a")], 0, TEN_SECONDS_NS, tmp_path / "out", batch_duration=datetime.timedelta(seconds=10)
+        )
+
+
+def test_export_to_files_skip_rate_estimation_exports_the_whole_range_at_once(
+    mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch, tmp_path
+):
+    """Channels whose rate cannot be estimated export in one window without sampling rates."""
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
+    windows = set()
+
+    def export(job, *_):
+        windows.add(job.bounds)
+        return []
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler._export_job", export)
+    channels = [make_channel("high_card_enum", ChannelDataType.STRING), make_channel("plain", ChannelDataType.DOUBLE)]
+    PolarsExportHandler(mock_client).export_to_files(
+        channels, 0, TEN_SECONDS_NS + 1, tmp_path, skip_rate_estimation=True
+    )
+
+    assert windows == {Bounds(0, TEN_SECONDS_NS + 1)}
+    mock_clients.compute.BatchComputeWithUnits.assert_not_called()

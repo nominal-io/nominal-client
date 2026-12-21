@@ -20,10 +20,12 @@ import concurrent.futures
 import dataclasses
 import datetime
 import functools
+import gzip
 import logging
+import pathlib
 import threading
 import time
-from typing import Iterable, Iterator, Mapping, Self, Sequence
+from typing import Callable, Iterable, Iterator, Mapping, Self, Sequence
 
 import polars as pl
 from nominal._utils.iterator_tools import batched
@@ -603,6 +605,83 @@ class PolarsExportHandler:
         )
         time_column = _get_exported_timestamp_channel(names)
         yield from self._export_dataframes(export_jobs, time_column, timestamp_type, join_batches)
+
+    def export_to_files(
+        self,
+        channels: Sequence[Channel],
+        start: IntegralNanosecondsUTC,
+        end: IntegralNanosecondsUTC,
+        output_dir: str | pathlib.Path,
+        *,
+        tags: Mapping[str, str] | None = None,
+        batch_duration: datetime.timedelta | None = None,
+        timestamp_type: _AnyExportableTimestampType = "epoch_seconds",
+        buckets: int | None = None,
+        resolution: IntegralNanosecondsDuration | None = None,
+        file_prefix: str = "export",
+        on_file_complete: Callable[[pathlib.Path], None] | None = None,
+        skip_rate_estimation: bool = False,
+    ) -> list[pathlib.Path]:
+        """Export channels to gzipped CSV files in ``output_dir`` and return the written paths.
+
+        Runs the same jobs as :meth:`export` with ``join_batches=False`` and writes each frame to
+        its own file, so no window is held in memory beyond one job's frames. Each file is a wide
+        CSV with one timestamp column and one column per channel. Files are not merged.
+
+        Args:
+            channels: Channels to export.
+            start: Start of the export range (nanoseconds UTC).
+            end: End of the export range (nanoseconds UTC).
+            output_dir: Directory to write files into. Created if it does not exist.
+            tags: Exact tags to match.
+            batch_duration: Time covered by each output window. See :meth:`export`.
+            timestamp_type: Output timestamp representation (`epoch_seconds`, `iso_8601`, etc.).
+            buckets: Decimate each channel to at most this many buckets per request. Mutually
+                exclusive with ``resolution``.
+            resolution: Decimate each channel to samples at this interval (nanoseconds).
+                Mutually exclusive with ``buckets``.
+            file_prefix: Prefix for written file names.
+            on_file_complete: Called with each file's path as soon as it is written, before this
+                method returns, so callers can process files as they land. Called from the
+                calling thread.
+            skip_rate_estimation: Export the whole range as one window instead of sizing windows
+                from channel rates. Use for channels whose rate cannot be estimated, such as
+                high-cardinality strings. The caller controls request size through the range. Rates
+                are still sampled when the handler has a ``points_per_request`` budget.
+
+        Returns:
+            The written file paths, sorted.
+
+        Raises:
+            ValueError: If the arguments are invalid. See :meth:`export`.
+            TimeoutError: If a job is still pending after an hour of polling.
+            RuntimeError: If an export job fails or its result cannot be downloaded. Files written
+                before the failure stay in ``output_dir``.
+        """
+        output_dir = pathlib.Path(output_dir)
+        if skip_rate_estimation and end > start:
+            # Round up so the window covers the whole range.
+            batch_duration = datetime.timedelta(microseconds=-(-(end - start) // 1000))
+        paths = []
+        frames = self.export(
+            channels,
+            start,
+            end,
+            tags=tags,
+            batch_duration=batch_duration,
+            timestamp_type=timestamp_type,
+            buckets=buckets,
+            resolution=resolution,
+            join_batches=False,
+        )
+        for index, frame in enumerate(frames):
+            output_dir.mkdir(parents=True, exist_ok=True)
+            path = output_dir / f"{file_prefix}_{index:05d}.csv.gz"
+            path.write_bytes(gzip.compress(frame.write_csv().encode()))
+            paths.append(path)
+            if on_file_complete is not None:
+                on_file_complete(path)
+        return sorted(paths)
 
     def _export_dataframes(
         self,
