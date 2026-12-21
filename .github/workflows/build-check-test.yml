@@ -348,7 +348,9 @@ jobs:
             --token ${{ github.token }}
 
   approval:
-    # GitHub accepts skipped checks. Reserve the required name for real runs.
+    # GitHub accepts skipped checks and currently shows the raw name expression
+    # when it skips this job. Keep metadata edits under a different name even
+    # if GitHub starts evaluating names for skipped jobs.
     name: ${{ (github.event.action != 'edited' || github.event.changes.base) && 'CI approval gate' || 'PR metadata edit' }}
     needs:
       - fork-check
