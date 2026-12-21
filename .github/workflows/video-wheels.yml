@@ -1,0 +1,154 @@
+name: Video wheel rehearsal
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/video-wheels.yml
+      - video/packaging/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: video-wheels-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_PYTHON: "3.11"
+
+jobs:
+  fork-check:
+    uses: ./.github/workflows/fork-check.yml
+
+  wheel:
+    needs: fork-check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: depot-ubuntu-22.04-8
+            tag: manylinux_2_35_x86_64
+          - runner: depot-ubuntu-22.04-arm-8
+            tag: manylinux_2_35_aarch64
+          - runner: depot-macos-15
+            tag: macosx_15_0_arm64
+          - runner: depot-windows-2022-8
+            tag: win_amd64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - &uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.4"
+          enable-cache: false
+      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: stable
+          rustflags: ""
+          cache: false
+
+      - name: Install GStreamer headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
+      - name: Install GStreamer on macOS
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly libnice-gstreamer
+      - name: Install GStreamer on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installers = @{
+            'gstreamer-1.0-msvc-x86_64-1.24.13.msi' = '66915d82adda34189703c36a5d2ef145d2e3afb7afc12c66fcf2ea506e2466d2'
+            'gstreamer-1.0-devel-msvc-x86_64-1.24.13.msi' = '0afb4394c2cba3999c0f5e74f28c2ac5d98f03131140e09246d4dcd60a0a0395'
+          }
+          foreach ($name in $installers.Keys) {
+            $msi = Join-Path $env:RUNNER_TEMP $name
+            curl.exe --fail --location --retry 3 "https://gstreamer.freedesktop.org/data/pkg/windows/1.24.13/msvc/$name" -o $msi
+            if ((Get-FileHash $msi).Hash -ne $installers[$name]) { throw "Invalid checksum for $name" }
+            $install = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/a `"$msi`" TARGETDIR=C:\ /qn"
+            if ($install.ExitCode -ne 0) { throw "$name failed with exit code $($install.ExitCode)" }
+          }
+          $gst = 'C:\gstreamer\1.0\msvc_x86_64'
+          "GSTREAMER_1_0_ROOT_MSVC_X86_64=$gst\" >> $env:GITHUB_ENV
+          "PKG_CONFIG=$gst\bin\pkg-config.exe" >> $env:GITHUB_ENV
+          "PKG_CONFIG_PATH=$gst\lib\pkgconfig" >> $env:GITHUB_ENV
+          "$gst\bin" >> $env:GITHUB_PATH
+
+      - if: runner.os == 'Linux'
+        run: just video::build-linux-wheel
+      - if: runner.os != 'Linux'
+        run: just video::build
+      - &runtime
+        name: Install Linux runtime plugins
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-nice gstreamer1.0-x
+      - &test
+        name: Test the installed wheel and SDK outside the checkout
+        shell: bash
+        env:
+          PLATFORM_TAG: ${{ matrix.tag }}
+        run: |
+          uv sync --locked --no-editable --no-install-package nominal-video
+          uv pip install video/dist/*.whl
+          repo="$PWD"
+          cd "$RUNNER_TEMP"
+          uv run --project "$repo" --no-sync python -I "$repo/video/packaging/check_wheel.py" "$PLATFORM_TAG"
+          uv run --project "$repo" --no-sync python -I -m pytest -c "$repo/video/pyproject.toml" -rs "$repo/video/tests"
+          uv run --project "$repo" --no-sync python -I -m pytest --no-cov "$repo/python/tests/experimental/test_video_stream.py"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: video-${{ matrix.tag }}
+          path: video/dist/*.whl
+          if-no-files-found: error
+
+  ubuntu-24:
+    needs: wheel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: depot-ubuntu-24.04-8
+            tag: manylinux_2_35_x86_64
+          - runner: depot-ubuntu-24.04-arm-8
+            tag: manylinux_2_35_aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    services:
+      mediamtx:
+        image: bluenviron/mediamtx:1.22.1
+        env:
+          MTX_WEBRTCADDITIONALHOSTS: 127.0.0.1
+          MTX_RTSPTRANSPORTS: tcp
+        ports:
+          - 127.0.0.1:8889:8889
+          - 127.0.0.1:8189:8189/udp
+          - 127.0.0.1:8554:8554
+    steps:
+      - *checkout
+      - *uv
+      - *runtime
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: video-${{ matrix.tag }}
+          path: video/dist
+      - name: Check WHIP and RTSP before the installed-wheel tests
+        run: |
+          curl -fsS -X OPTIONS http://127.0.0.1:8889/mystream/whip
+          nc -z 127.0.0.1 8554
+      - *test
