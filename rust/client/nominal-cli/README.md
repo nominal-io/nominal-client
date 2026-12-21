@@ -17,7 +17,7 @@ irm https://raw.githubusercontent.com/nominal-io/nominal-client-rs/main/scripts/
 ```
 
 On macOS/Linux, add `~/.local/bin` to your `PATH`. Windows updates your user `PATH` automatically.
-Rerun to update, or install from source with `cargo install nominal-cli --locked`.
+Rerun the installer to update. To build from source, use Rust 1.91 or later and run `cargo install nominal-cli --locked`.
 
 ## First-time setup
 

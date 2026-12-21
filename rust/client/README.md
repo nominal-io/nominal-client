@@ -37,6 +37,6 @@ irm https://raw.githubusercontent.com/nominal-io/nominal-client-rs/main/scripts/
 ```
 
 On macOS/Linux, add `~/.local/bin` to your `PATH`. Windows updates your user `PATH` automatically.
-Rerun to update, or install from source with `cargo install nominal-cli --locked`.
+Rerun the installer to update.
 
-See the [CLI README](nominal-cli/README.md) for configuration and usage.
+See the [CLI README](nominal-cli/README.md) to build from source, configure `nomctl` and run commands.
