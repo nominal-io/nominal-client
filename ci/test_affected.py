@@ -57,11 +57,23 @@ class VerificationTests(unittest.TestCase):
 
         self.assertEqual(jobs("rust/client/nominal-cli/src/main.rs"), {"lint-rust", "rust", "rust-docs"})
         self.assertEqual(jobs("rust/client/nominal/src/lib.rs"), {"lint-rust", "rust", "rust-docs"})
-        self.assertEqual(jobs("streaming/nominal-streaming/src/lib.rs"), LINT_JOBS | {"rust", "rust-docs"})
-        self.assertNotIn("rust", jobs("streaming/py-nominal-streaming/src/lib.rs"))
-        self.assertNotIn("rust", jobs("video/src/lib.rs"))
+        self.assertEqual(jobs("streaming/nominal-streaming/src/lib.rs"), LINT_JOBS | NATIVE_JOBS)
+        binding_checks = {"wheel", "wheel-tests"}
+        self.assertEqual(jobs("streaming/py-nominal-streaming/src/lib.rs"), LINT_JOBS | binding_checks | {"bindings"})
+        self.assertEqual(jobs("streaming/py-nominal-streaming/tests/test.py"), {"lint-python"} | binding_checks)
+        self.assertEqual(jobs("streaming/py-nominal-streaming/README.md"), binding_checks)
+        self.assertEqual(
+            jobs("streaming/py-nominal-streaming/python/nominal_streaming/__init__.py"),
+            binding_checks | {"lint-python", "streaming-docs"},
+        )
+        self.assertEqual(jobs("streaming/docs/index.md"), {"streaming-docs"})
+        self.assertEqual(jobs("video/src/lib.rs") & NATIVE_JOBS, set())
+        self.assertEqual(
+            jobs("streaming/nominal-streaming/src/lib.rs", push=True) & NATIVE_JOBS,
+            NATIVE_JOBS - {"rust-docs", "streaming-docs"},
+        )
         self.assertEqual(jobs("rust/client/docs/index.md"), {"rust-docs"})
-        self.assertEqual(jobs(".github/workflows/rust-docs.yml"), {"lint-config", "rust-docs"})
+        self.assertEqual(jobs(".github/workflows/rust-docs.yml"), {"lint-config", "rust-docs", "streaming-docs"})
         self.assertIn("rust-docs", jobs("uv.lock"))
         self.assertNotIn("rust", jobs("uv.lock"))
         self.assertNotIn("rust-docs", jobs("rust/client/nominal/src/lib.rs", push=True))

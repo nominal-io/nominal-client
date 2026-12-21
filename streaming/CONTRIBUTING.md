@@ -67,7 +67,21 @@ uv run --no-project --python streaming/.venv python -c "import nominal_streaming
 
 Run `just verify` to compare with the published wheel on supported platforms.
 
-### Check a release wheel
+### Test an installed wheel
+
+On Linux or macOS, use the same commands as CI. Build once, then pass the exact
+wheel path under `streaming/dist/` and a Python version (3.11–3.15).
+
+```sh
+just streaming::python::build-wheel
+just streaming::python::test-wheel WHEEL 3.11
+```
+
+Each run checks the installed module without NumPy, adds the locked test dependencies
+and runs the binding tests and type checks in a temporary environment. It leaves both
+development environments alone.
+
+### Smoke-test a release wheel
 
 For packaging changes, use the wheel from the build recipe above. Replace `WHEEL`
 with the exact path under `streaming/dist/` and `VENV` with a fresh environment path.

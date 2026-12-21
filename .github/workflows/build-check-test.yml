@@ -121,7 +121,9 @@ jobs:
         run: just _lint-dependencies
 
   rust:
-    name: Rust / Test ${{ contains(fromJSON(needs.select.outputs.lint).crates, 'nominal') && 'SDK & CLI' || 'CLI' }} (${{ matrix.os }})
+    name: >-
+      Rust / Test ${{ matrix.os != 'Linux' && contains(fromJSON(needs.select.outputs.jobs), 'streaming') &&
+      'SDK, CLI & streaming' || contains(fromJSON(needs.select.outputs.lint).crates, 'nominal') && 'SDK & CLI' || 'CLI' }} (${{ matrix.os }})
     needs: select
     if: contains(fromJSON(needs.select.outputs.jobs), 'rust')
     runs-on: ${{ matrix.runner }}
@@ -137,23 +139,30 @@ jobs:
           - os: Windows
             runner: depot-windows-2025-4
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+      - &stable
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           rustflags: "-D warnings"
           cache: false
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - &rust-cache
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
           cache-bin: false
-      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+      - &just
+        uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
       - name: Run selected Rust tests
         env:
           RECIPE: ${{ contains(fromJSON(needs.select.outputs.lint).crates, 'nominal') && 'rust::test' || 'rust::test-cli' }}
         shell: bash
         run: just "$RECIPE"
+      # Linux has a dedicated parallel job. Reuse the SDK build on macOS and Windows.
+      - if: matrix.os != 'Linux' && contains(fromJSON(needs.select.outputs.jobs), 'streaming')
+        run: just streaming::rust::test-core
 
   rust-docs:
     name: Docs
@@ -163,16 +172,90 @@ jobs:
     with:
       project: client
 
+  streaming:
+    name: Streaming / Rust tests (Linux)
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'streaming')
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *stable
+      - *rust-cache
+      - *just
+      - run: just streaming::rust::test-core
+
+  bindings:
+    name: Streaming / PyO3 tests
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'bindings')
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *stable
+      - *rust-cache
+      - *just
+      - run: just streaming::rust::test-binding
+
+  wheel:
+    name: Streaming / Build wheel
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'wheel')
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *stable
+      - *rust-cache
+      - *just
+      - &uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.4"
+          enable-cache: false
+      - run: just streaming::python::build-wheel "$RUNNER_TEMP/candidate"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate-streaming-wheel
+          path: ${{ runner.temp }}/candidate/nominal_streaming-*-cp311-abi3-*.whl
+          if-no-files-found: error
+
+  wheel-tests:
+    name: Streaming / Test wheel (${{ matrix.python-version }})
+    needs: [select, wheel]
+    if: contains(fromJSON(needs.select.outputs.jobs), 'wheel-tests')
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 10
+    strategy: &python-matrix
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+    steps:
+      - *checkout
+      - *just
+      - *uv
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate-streaming-wheel
+          path: ${{ runner.temp }}/candidate
+      - run: just streaming::python::test-wheel "$RUNNER_TEMP"/candidate/*.whl "${{ matrix.python-version }}"
+
+  streaming-docs:
+    name: Docs
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'streaming-docs')
+    uses: ./.github/workflows/rust-docs.yml
+    with:
+      project: streaming
+
   python:
     name: Python / Types & tests (${{ matrix.python-version }})
     needs: select
     if: contains(fromJSON(needs.select.outputs.jobs), 'python')
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+    strategy: *python-matrix
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -278,6 +361,11 @@ jobs:
       - lint-config
       - rust
       - rust-docs
+      - streaming
+      - bindings
+      - wheel
+      - wheel-tests
+      - streaming-docs
       - python
       - docs
       - staging

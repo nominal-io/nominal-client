@@ -46,7 +46,14 @@ clean:
     @echo "Running 'clean' for Rust code"
     cargo clean -p nominal-streaming -p py-nominal-streaming
 
-# Run rust tests
-test:
-    @echo "Running 'test' for Rust code"
-    cargo test -p nominal-streaming -p py-nominal-streaming --locked --all-features
+# Run both Rust test suites.
+test: test-core test-binding
+
+# Exercise the library, examples and doctests without a Python toolchain.
+test-core:
+    cargo test --locked -p nominal-streaming --all-targets --all-features
+    cargo test --locked -p nominal-streaming --doc --all-features
+
+# Run the PyO3 crate's Rust tests.
+test-binding:
+    cargo test --locked -p py-nominal-streaming --all-features
