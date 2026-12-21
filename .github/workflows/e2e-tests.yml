@@ -30,7 +30,7 @@ concurrency:
 
 jobs:
   e2e-tests:
-    name: Test Python SDK
+    name: Python SDK
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
 
@@ -84,7 +84,7 @@ jobs:
             -v
 
   migration-e2e-tests:
-    name: Test migrations
+    name: Migrations
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
 
@@ -162,7 +162,7 @@ jobs:
   # exercised directly. Scope is intentionally narrow — Azure staging's broader e2e suite is flaky
   # (unrelated failures), so only these tests run here; broaden later if that changes.
   file-upload-e2e:
-    name: Test uploads (${{ matrix.env.name }})
+    name: Uploads (${{ matrix.env.name }})
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
 

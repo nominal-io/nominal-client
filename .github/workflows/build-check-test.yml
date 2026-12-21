@@ -26,6 +26,7 @@ jobs:
     outputs:
       lint: ${{ steps.plan.outputs.lint }}
       jobs: ${{ steps.plan.outputs.jobs }}
+      matrices: ${{ steps.plan.outputs.matrices }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -93,7 +94,7 @@ jobs:
           just _lint-rust "${crates[@]}"
 
   lint-config:
-    name: Lint / Config & dependencies
+    name: Lint / Config & deps
     needs: select
     if: contains(fromJSON(needs.select.outputs.jobs), 'lint-config')
     runs-on: ubuntu-24.04
@@ -164,39 +165,37 @@ jobs:
       - if: matrix.os != 'Linux' && contains(fromJSON(needs.select.outputs.jobs), 'streaming')
         run: just streaming::rust::test-core
 
-  rust-docs:
+  native-docs:
     name: Docs
     needs: select
-    if: contains(fromJSON(needs.select.outputs.jobs), 'rust-docs')
+    if: fromJSON(needs.select.outputs.matrices).native-docs
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ${{ fromJSON(needs.select.outputs.matrices).native-docs }}
     uses: ./.github/workflows/rust-docs.yml
     with:
-      project: client
+      project: ${{ matrix.project }}
 
-  streaming:
-    name: Streaming / Rust tests (Linux)
+  streaming-linux:
+    name: Streaming / ${{ matrix.suite == 'core' && 'Core' || 'PyO3' }} tests
     needs: select
-    if: contains(fromJSON(needs.select.outputs.jobs), 'streaming')
+    if: fromJSON(needs.select.outputs.matrices).streaming-linux
     runs-on: depot-ubuntu-24.04-4
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.select.outputs.matrices).streaming-linux }}
     steps:
       - *checkout
       - *stable
       - *rust-cache
       - *just
-      - run: just streaming::rust::test-core
-
-  bindings:
-    name: Streaming / PyO3 tests
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.jobs), 'bindings')
-    runs-on: depot-ubuntu-24.04-4
-    timeout-minutes: 30
-    steps:
-      - *checkout
-      - *stable
-      - *rust-cache
-      - *just
-      - run: just streaming::rust::test-binding
+      - name: Run streaming tests
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: just "streaming::rust::test-$SUITE"
 
   wheel:
     name: Streaming / Build wheel
@@ -240,14 +239,6 @@ jobs:
           name: candidate-streaming-wheel
           path: ${{ runner.temp }}/candidate
       - run: just streaming::python::test-wheel "$RUNNER_TEMP"/candidate/*.whl "${{ matrix.python-version }}"
-
-  streaming-docs:
-    name: Docs
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.jobs), 'streaming-docs')
-    uses: ./.github/workflows/rust-docs.yml
-    with:
-      project: streaming
 
   python:
     name: Python / Types & tests (${{ matrix.python-version }})
@@ -323,7 +314,7 @@ jobs:
         run: uv build --all-packages
 
   validate-release-config:
-    name: Release / Check packages & config
+    name: Release / Check config
     needs: select
     if: contains(fromJSON(needs.select.outputs.jobs), 'validate-release-config')
     runs-on: depot-ubuntu-24.04-small
@@ -360,12 +351,10 @@ jobs:
       - lint-rust
       - lint-config
       - rust
-      - rust-docs
-      - streaming
-      - bindings
+      - native-docs
+      - streaming-linux
       - wheel
       - wheel-tests
-      - streaming-docs
       - python
       - docs
       - staging
