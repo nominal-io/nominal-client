@@ -57,15 +57,33 @@ The Pages workflow builds the Python docs on main.
 
 ## Python
 
-We use `uv` for packaging and developing. This repository is a uv workspace: the root package is `nominal`, and extension distributions live in `python/packages/`. Add a dependency with `uv add dep`, `uv add --dev dep` for a dev dependency, or `uv add --package PACKAGE dep` when the dependency belongs to a workspace package.
+Run `just install` from the root, then use `uv run` or `just test`. You can work on
+the SDK without Rust or GStreamer. Running video streams requires the
+[GStreamer runtime](https://github.com/nominal-io/nominal-client/blob/main/video/README.md#prerequisites-gstreamer).
 
-The root `uv.lock` also pins the native binding and Rust documentation tools.
-Both bindings share Maturin through the `bindings` group. Use
-`uv add --group streaming PACKAGE` for a streaming-only test dependency.
-The [streaming](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md#python-bindings)
+The uv workspace includes the SDK, the extensions in `python/packages/`, and both
+native bindings. The bindings are [virtual dependencies](https://docs.astral.sh/uv/concepts/projects/dependencies/#virtual-dependencies).
+uv locks their Python dependencies without building Rust. **A bare `uv sync` removes
+the installed binding wheels.** Run `just install` to restore the versions pinned
+in the SDK's `pyproject.toml` on supported platforms.
+
+To test a binding before publication, pass its wheel to `just install`, then run
+`just test`. You can pass both wheels together. Each version must match the SDK
+pin. Run `just install` again to return to the published wheels.
+
+To test the packaged SDK, put one compatible wheel per distribution in a clean
+directory and run `just test-wheels path/to/wheels/*.whl`. Include the SDK,
+Ibis, TDMS, streaming, and video wheels on supported platforms. The recipe
+installs them in a temporary environment without fetching missing wheels
+from PyPI. Install the GStreamer runtime to exercise video tests.
+
+For native development, the [streaming](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md#python-bindings)
 and [video](https://github.com/nominal-io/nominal-client/blob/main/video/CONTRIBUTING.md#python)
-environments install local extensions separately so `uv sync` and `just verify`
-can use released wheels without compiling Rust.
+recipes build each binding in a separate environment.
+
+Use `uv add --package PACKAGE dep` for a runtime dependency and `uv add --dev dep`
+for a development tool. The root `uv.lock` also pins the Rust documentation tools
+and Maturin. Use `uv add --group streaming PACKAGE` for streaming-only test tools.
 
 uv prefers one version of each dependency across the workspace. For tools used by
 multiple groups, declare the requirement once and reuse it with `include-group`.

@@ -20,6 +20,10 @@ Documentation = "https://docs.nominal.io"
 requires = ["maturin>=1.12.2,<2"]
 build-backend = "maturin"
 
+[tool.uv]
+# Resolve Python dependencies in the workspace. Build the extension only with explicit native recipes.
+package = false
+
 [tool.maturin]
 profile = "video-release"
 python-source = "python"

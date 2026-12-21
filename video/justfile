@@ -21,7 +21,9 @@ verify: check test
 
 # Install the SDK and rebuild the local extension from the root lockfiles.
 dev:
-    uv sync --project .. --locked --group bindings --no-install-package nominal-video
+    uv sync --project .. --locked --group bindings
+    # The SDK needs the released streaming wheel. Leave the video extra to Maturin.
+    {{run}} uv pip install --only-binary :all: --no-sources -r ../pyproject.toml
     {{run}} maturin develop --uv --locked --profile dev
 
 # Build the source archive and release wheel.

@@ -13,9 +13,10 @@ mod video 'video/justfile'
 default:
     @just --list
 
-# Install the Python SDK and extensions.
-install:
+# Install the SDK with published bindings, or pass wheels matching the SDK pins.
+install *wheels:
     uv sync --all-packages --all-extras
+    uv run --no-sync uv pip install --only-binary :all: --no-sources --all-extras -r pyproject.toml "$@"
 
 # Run the Python CLI (nom).
 cli *args='--help':
@@ -32,6 +33,17 @@ python *args:
 # Run Python SDK unit tests.
 test:
     uv run pytest
+
+# Test a complete set of SDK and extension wheels without importing checkout sources.
+test-wheels +wheels:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    export UV_PROJECT_ENVIRONMENT="$scratch/venv"
+    uv sync --locked --all-packages --all-extras --no-install-workspace
+    uv pip install --python "$UV_PROJECT_ENVIRONMENT" --no-index --only-binary :all: 'nominal[ibis,tdms,video]' "$@"
+    uv run --no-sync python -I -m pytest --import-mode=importlib --no-cov
 
 # Test with a named profile.
 [group('End-to-end tests')]

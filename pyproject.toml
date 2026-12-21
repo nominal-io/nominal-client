@@ -68,9 +68,7 @@ default-groups = ["dev"]
 fork-strategy = "fewest"
 
 [tool.uv.workspace]
-members = ["python/packages/*"]
-# The SDK uses published wheels. Build the local bindings separately with Maturin.
-exclude = ["streaming/py-nominal-streaming", "video"]
+members = ["python/packages/*", "streaming/py-nominal-streaming", "video"]
 
 [dependency-groups]
 dev = [
@@ -142,6 +140,8 @@ sphinx-rustdoc = { git = "https://github.com/nominal-io/sphinx-rustdoc" }
 nominal = { workspace = true }
 nominal-ibis = { workspace = true }
 nominal-tdms = { workspace = true }
+nominal-streaming = { workspace = true }
+nominal-video = { workspace = true }
 
 [project.optional-dependencies]
 mis = ["openpyxl>=3.1.0"]
