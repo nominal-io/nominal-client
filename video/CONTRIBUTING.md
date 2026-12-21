@@ -23,6 +23,11 @@ cargo test --locked -p nominal_video
 cargo clippy --locked -p nominal_video --all-targets --all-features -- -D warnings
 ```
 
+Run `just video::package-crate` from a clean checkout to build the Rust archive.
+Cargo resolves the package without workspace paths and compiles the archive
+under `target/package/`. To also rehearse the registry checks without uploading,
+run `cargo publish --dry-run --locked --registry crates-io -p nominal_video`.
+
 ## Python
 
 Run `just video::test` to rebuild the extension and run the Rust, Python and SDK

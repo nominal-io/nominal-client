@@ -159,9 +159,23 @@ def test_virtual_files_can_be_collected_into_a_set() -> None:
     assert {entry.path for entry in entries} == {"logs/boot.txt"}
 
 
+def test_revision_attribution_on_both_wire_formats() -> None:
+    """Read legacy field 5 and prefer explicit creation metadata when both fields exist."""
+    msg = revision_proto("ri.rev.1")
+    msg.observed.time.FromNanoseconds(123)
+    msg.observed.user_rid = "ri.user.1"
+    revision = DriveFileRevision._from_proto(mock_clients(), "ri.drive.1", msg)
+    assert (revision.created_at, revision.created_by_rid) == (123, "ri.user.1")
+
+    msg.created.time.FromNanoseconds(456)
+    msg.created.user_rid = "ri.user.2"
+    revision = DriveFileRevision._from_proto(mock_clients(), "ri.drive.1", msg)
+    assert (revision.created_at, revision.created_by_rid) == (456, "ri.user.2")
+
+
 def test_a_revision_from_a_server_without_refs_keeps_its_rids() -> None:
     """Older servers identify a revision only by its deprecated rid fields, which must still convert."""
-    legacy = file_store_pb2.ManagedFileRevision(file_revision_rid="ri.rev.old", file_rid="ri.drive-file.1")
+    legacy = file_store_pb2.FileRevision(file_revision_rid="ri.rev.old", file_rid="ri.drive-file.1")
 
     revision = DriveFileRevision._from_proto(mock_clients(), "ri.drive.1", legacy)
 

@@ -65,7 +65,7 @@ def _entry(revision: str, **kwargs) -> file_store_pb2.LogicalFile:
 def _saved(path: str, revision: str) -> files_pb2.FileChangeResult:
     return files_pb2.FileChangeResult(
         success=files_pb2.FileChangeSuccess(
-            file=_file(path, revision), file_revision=file_store_pb2.ManagedFileRevision(ref=_ref(revision))
+            file=_file(path, revision), file_revision=file_store_pb2.FileRevision(ref=_ref(revision))
         )
     )
 
