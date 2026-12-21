@@ -1,0 +1,114 @@
+name: Stage video packages
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+    outputs:
+      artifact-id:
+        value: ${{ jobs.collect.outputs.artifact-id }}
+      artifact-name:
+        value: ${{ jobs.collect.outputs.artifact-name }}
+      manifest:
+        value: ${{ jobs.collect.outputs.manifest }}
+      manifest-sha256:
+        value: ${{ jobs.collect.outputs.manifest-sha256 }}
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the coordinator's exact main revision
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          if [[ "$GITHUB_REPOSITORY" != nominal-io/nominal-client ||
+                "$GITHUB_REF" != refs/heads/main || "$COMMIT" != "$GITHUB_SHA" ||
+                ( "$GITHUB_EVENT_NAME" != push && "$GITHUB_EVENT_NAME" != workflow_dispatch ) ]]; then
+            echo "::error::Video packaging requires this run's main SHA on a push or manual dispatch."
+            exit 1
+          fi
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Check the planned version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 ci/video_package.py check --version="$VERSION"
+
+  wheels:
+    needs: validate
+    uses: ./.github/workflows/video-wheels.yml
+    with:
+      full: true
+
+  crate:
+    needs: validate
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: stable
+          rustflags: ""
+          cache: false
+      - name: Install GStreamer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+      - run: just video::test-rust
+      - run: just video::package-crate
+      - run: python3 ci/video_package.py record target/package/nominal_video-*.crate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: video-input-crate
+          path: |
+            target/package/nominal_video-*.crate
+            target/package/source.json
+          if-no-files-found: error
+
+  collect:
+    needs: [crate, wheels]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-name: ${{ steps.metadata.outputs.artifact-name }}
+      manifest: ${{ steps.metadata.outputs.manifest }}
+      manifest-sha256: ${{ steps.metadata.outputs.manifest-sha256 }}
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: video-input-*
+          path: incoming
+      - id: metadata
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python3 ci/video_package.py collect "$GITHUB_SHA" --version="$VERSION"
+          {
+            echo "artifact-name=video-packages-$GITHUB_SHA"
+            echo "manifest=$(cat bundle/manifest.json)"
+            echo "manifest-sha256=$(sha256sum bundle/manifest.json | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.metadata.outputs.artifact-name }}
+          path: bundle/
+          if-no-files-found: error

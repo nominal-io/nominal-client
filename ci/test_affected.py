@@ -152,6 +152,18 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(jobs, LINT_JOBS | {"video", "video-rust"})
         self.assertEqual(verification_jobs(paths | {"python/tests/conftest.py"}), {"python", "staging"})
 
+    def test_video_packaging_scope(self) -> None:
+        """The selector already runs the collector unit tests. Reserve native builds for workflow changes."""
+        for path in ("ci/video_package.py", "ci/test_video_package.py"):
+            jobs = selected_jobs({path}, select({path}), main_push=False, skip_staging=False)
+            self.assertEqual(jobs, {"lint-python"})
+        paths = {"ci/video_package.py", "python/tests/test_client.py"}
+        jobs = selected_jobs(paths, select(paths), main_push=False, skip_staging=False)
+        self.assertEqual(jobs, {"lint-python", "python"})
+        paths = {".github/workflows/video-package.yml"}
+        jobs = selected_jobs(paths, select(paths), main_push=False, skip_staging=False)
+        self.assertEqual(jobs, {"lint-config", "video", "video-rust"})
+
     def test_event_plan(self) -> None:
         """Pushes retain baseline checks and Dependabot PRs skip only secret-dependent staging."""
         paths = {"python/docs/guide.md"}
