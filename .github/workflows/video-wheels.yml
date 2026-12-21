@@ -21,7 +21,7 @@ jobs:
   fork-check:
     uses: ./.github/workflows/fork-check.yml
 
-  wheel:
+  linux-wheel:
     needs: fork-check
     strategy:
       fail-fast: false
@@ -31,10 +31,6 @@ jobs:
             tag: manylinux_2_35_x86_64
           - runner: depot-ubuntu-22.04-arm-8
             tag: manylinux_2_35_aarch64
-          - runner: depot-macos-15
-            tag: macosx_15_0_arm64
-          - runner: depot-windows-2022-8
-            tag: win_amd64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     steps:
@@ -47,19 +43,64 @@ jobs:
         with:
           version: "0.13.4"
           enable-cache: false
-      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
-      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+      - &just
+        uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+      - &rust
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
           rustflags: ""
           cache: false
 
-      - name: Install GStreamer headers
-        if: runner.os == 'Linux'
+      - &runtime
+        name: Install Linux runtime plugins
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev \
+          sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-nice gstreamer1.0-x
+      - name: Install GStreamer headers
+        run: |
+          # Request Ubuntu's libunwind explicitly so apt can replace the runner's LLVM variant.
+          sudo apt-get install -y --no-install-recommends pkg-config libunwind-dev libssl-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
+      - run: just video::build-linux-wheel
+      - &test
+        name: Test the installed wheel and SDK outside the checkout
+        shell: bash
+        env:
+          PLATFORM_TAG: ${{ matrix.tag }}
+        run: |
+          uv sync --locked --no-editable --no-install-package nominal-video
+          uv pip install video/dist/*.whl
+          repo="$PWD"
+          cd "$RUNNER_TEMP"
+          uv run --project "$repo" --no-sync python -I "$repo/video/packaging/check_wheel.py" "$PLATFORM_TAG"
+          uv run --project "$repo" --no-sync python -I -m pytest -c "$repo/video/pyproject.toml" -rs "$repo/video/tests"
+          uv run --project "$repo" --no-sync python -I -m pytest --no-cov "$repo/python/tests/experimental/test_video_stream.py"
+      - &upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: video-${{ matrix.tag }}
+          path: video/dist/*.whl
+          if-no-files-found: error
+
+  desktop-wheel:
+    needs: fork-check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: depot-macos-15
+            tag: macosx_15_0_arm64
+          - runner: depot-windows-2022-8
+            tag: win_amd64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - *checkout
+      - *uv
+      - *just
+      - *rust
       - name: Install GStreamer on macOS
         if: runner.os == 'macOS'
         env:
@@ -87,38 +128,12 @@ jobs:
           "PKG_CONFIG_PATH=$gst\lib\pkgconfig" >> $env:GITHUB_ENV
           "$gst\bin" >> $env:GITHUB_PATH
 
-      - if: runner.os == 'Linux'
-        run: just video::build-linux-wheel
-      - if: runner.os != 'Linux'
-        run: just video::build
-      - &runtime
-        name: Install Linux runtime plugins
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-nice gstreamer1.0-x
-      - &test
-        name: Test the installed wheel and SDK outside the checkout
-        shell: bash
-        env:
-          PLATFORM_TAG: ${{ matrix.tag }}
-        run: |
-          uv sync --locked --no-editable --no-install-package nominal-video
-          uv pip install video/dist/*.whl
-          repo="$PWD"
-          cd "$RUNNER_TEMP"
-          uv run --project "$repo" --no-sync python -I "$repo/video/packaging/check_wheel.py" "$PLATFORM_TAG"
-          uv run --project "$repo" --no-sync python -I -m pytest -c "$repo/video/pyproject.toml" -rs "$repo/video/tests"
-          uv run --project "$repo" --no-sync python -I -m pytest --no-cov "$repo/python/tests/experimental/test_video_stream.py"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: video-${{ matrix.tag }}
-          path: video/dist/*.whl
-          if-no-files-found: error
+      - run: just video::build
+      - *test
+      - *upload
 
   ubuntu-24:
-    needs: wheel
+    needs: linux-wheel
     strategy:
       fail-fast: false
       matrix:
@@ -150,5 +165,5 @@ jobs:
       - name: Check WHIP and RTSP before the installed-wheel tests
         run: |
           curl -fsS -X OPTIONS http://127.0.0.1:8889/mystream/whip
-          nc -z 127.0.0.1 8554
+          python3 -c 'import socket; socket.create_connection(("127.0.0.1", 8554), timeout=5).close()'
       - *test
