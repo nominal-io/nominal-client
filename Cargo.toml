@@ -14,6 +14,9 @@ default-members = [
 ]
 resolver = "2"
 
+[workspace.package]
+rust-version = "1.91"
+
 [workspace.dependencies]
 anyhow = "1"
 apache-avro = "0.17.0"

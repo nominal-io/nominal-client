@@ -1,7 +1,7 @@
 # Rust client
 
 {.lead}
-The `nominal` crate lets Rust programs upload files and stream data to Nominal, and organize that data into assets and runs. It needs Rust 1.85 or later.
+The `nominal` crate lets Rust programs upload files and stream data to Nominal, and organize that data into assets and runs. It needs Rust 1.91 or later.
 
 ```{toctree}
 :hidden:

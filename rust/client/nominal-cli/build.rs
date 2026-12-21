@@ -33,8 +33,8 @@ fn main() {
 }
 
 fn find_api_crate_root(crate_name: &str, definitions_marker: &str) -> PathBuf {
-    if let Ok(meta) = cargo_metadata::MetadataCommand::new().exec() {
-        if let Some(package) = meta
+    if let Ok(meta) = cargo_metadata::MetadataCommand::new().exec()
+        && let Some(package) = meta
             .packages
             .iter()
             .filter(|p| p.name == crate_name)
@@ -44,12 +44,9 @@ fn find_api_crate_root(crate_name: &str, definitions_marker: &str) -> PathBuf {
                     .is_some_and(|root| root.as_std_path().join(definitions_marker).exists())
             })
             .max_by_key(|p| p.version.clone())
-        {
-            if let Some(root) = package.manifest_path.parent() {
-                let root = root.as_std_path().to_path_buf();
-                return root;
-            }
-        }
+        && let Some(root) = package.manifest_path.parent()
+    {
+        return root.as_std_path().to_path_buf();
     }
 
     let cargo_home = env::var_os("CARGO_HOME")
@@ -123,13 +120,12 @@ fn locked_crate_version(crate_name: &str) -> String {
             in_package = true;
             continue;
         }
-        if in_package {
-            if let Some(version) = line
+        if in_package
+            && let Some(version) = line
                 .strip_prefix("version = \"")
                 .and_then(|rest| rest.strip_suffix('"'))
-            {
-                return version.to_owned();
-            }
+        {
+            return version.to_owned();
         }
     }
 

@@ -142,7 +142,7 @@ pub async fn handle(cmd: RunCommands, client: NominalClient) -> anyhow::Result<(
             labels,
             properties,
         } => {
-            let query = build_run_query(substrings, labels, properties)?;
+            let query = build_run_query(substrings, labels, properties);
             let runs = client
                 .runs()
                 .search(query)
@@ -339,23 +339,21 @@ fn build_run_query(
     substrings: Vec<String>,
     labels: Vec<String>,
     properties: Vec<String>,
-) -> anyhow::Result<RunQuery> {
+) -> RunQuery {
     let mut filters: Vec<RunQuery> = Vec::new();
     filters.extend(substrings.into_iter().map(RunQuery::substring_match));
     filters.extend(labels.into_iter().map(RunQuery::label));
-    if properties.len() % 2 != 0 {
-        anyhow::bail!("--property requires KEY VALUE pairs");
-    }
+    let (pairs, _) = properties.as_chunks::<2>();
     filters.extend(
-        properties
-            .chunks(2)
-            .map(|p| RunQuery::property(p[0].clone(), p[1].clone())),
+        pairs
+            .iter()
+            .map(|[key, value]| RunQuery::property(key, value)),
     );
-    Ok(match filters.len() {
+    match filters.len() {
         0 => RunQuery::search_text(""),
         1 => filters.into_iter().next().unwrap(),
         _ => RunQuery::and(filters),
-    })
+    }
 }
 
 fn data_source_kind(ds: &nominal::core::DataSource) -> &'static str {
