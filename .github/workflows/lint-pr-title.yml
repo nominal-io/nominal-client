@@ -1,17 +1,15 @@
-name: Lint PR Title
+name: PR title
 on:
   pull_request:
     types: [edited, opened, reopened, synchronize]
     branches: ["main"]
 
 jobs:
-  fork-check:
-    uses: ./.github/workflows/fork-check.yml
-
   lint-pr-title:
-    name: Lint PR Title
-    needs: fork-check
+    name: PR / Check title
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: depot-ubuntu-24.04-small
+    timeout-minutes: 5
     steps:
       - name: Checkout repo
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0

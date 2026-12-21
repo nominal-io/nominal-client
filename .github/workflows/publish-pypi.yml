@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   publish:
+    name: ${{ github.event_name == 'push' && 'Python / Publish to PyPI' || 'Python / Preview PyPI build' }}
     runs-on: depot-ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -47,6 +48,7 @@ jobs:
           skip-existing: true
 
   conda-bundle:
+    name: Conda
     needs: publish
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:

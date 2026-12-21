@@ -1,4 +1,4 @@
-name: Check and test
+name: SDK checks
 
 on:
   push:
@@ -16,9 +16,10 @@ jobs:
     uses: ./.github/workflows/fork-check.yml
 
   select:
-    name: Select affected checks
+    name: CI / Select checks
     needs: fork-check
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
@@ -40,10 +41,11 @@ jobs:
           python3 ci/affected.py --explain "${args[@]}"
 
   lint-python:
-    name: Python lint
+    name: Lint / Python
     needs: select
     if: contains(fromJSON(needs.select.outputs.jobs), 'lint-python')
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -63,10 +65,11 @@ jobs:
         run: just _lint-video
 
   lint-rust:
-    name: Rust lint
+    name: Lint / Rust
     needs: select
     if: contains(fromJSON(needs.select.outputs.jobs), 'lint-rust')
     runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -92,10 +95,11 @@ jobs:
           just _lint-rust "${crates[@]}"
 
   lint-config:
-    name: Workflows and configuration
+    name: Lint / Config & dependencies
     needs: select
     if: contains(fromJSON(needs.select.outputs.jobs), 'lint-config')
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -125,6 +129,7 @@ jobs:
     needs: [fork-check, select, lint-python, lint-rust, lint-config]
     if: always() && needs.fork-check.result == 'success'
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
@@ -140,6 +145,7 @@ jobs:
   check-and-test:
     needs: fork-check
     runs-on: depot-ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -171,8 +177,10 @@ jobs:
           just test
 
   build-packages:
+    name: Python / Build packages
     needs: fork-check
     runs-on: depot-ubuntu-24.04-small
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install uv
@@ -185,8 +193,10 @@ jobs:
         run: uv build --all-packages
 
   validate-release-config:
+    name: Release / Check packages & config
     needs: fork-check
     runs-on: depot-ubuntu-24.04-small
+    timeout-minutes: 10
     steps:
       # fetch-depth: 0 required — release-please walks the full commit history to compute version bumps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

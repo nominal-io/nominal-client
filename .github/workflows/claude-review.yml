@@ -1,4 +1,4 @@
-name: Claude Code Review
+name: PR review
 
 # Only run on PRs that are made against the main branch
 on:
@@ -19,16 +19,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  fork-check:
-    uses: ./.github/workflows/fork-check.yml
-
   review:
-    # Skip drafts and release-please PRs; the fork check rejects forks.
-    needs: fork-check
+    name: PR / Claude review
     if: |
+      github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.draft == false &&
       !startsWith(github.event.pull_request.head.ref, 'release-please--')
     runs-on: depot-ubuntu-24.04-small
+    timeout-minutes: 30
     permissions:
       contents: read
       pull-requests: write
