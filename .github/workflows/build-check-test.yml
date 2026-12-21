@@ -59,6 +59,8 @@ jobs:
       - run: just _lint-python
       - if: fromJSON(needs.select.outputs.lint).binding
         run: just _lint-binding
+      - if: fromJSON(needs.select.outputs.lint).video
+        run: just _lint-video
 
   lint-rust:
     name: Rust lint
@@ -75,6 +77,12 @@ jobs:
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
           cache-bin: false
+      - name: Install GStreamer headers for video
+        if: contains(fromJSON(needs.select.outputs.lint).crates, 'nominal_video')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
       - run: just _install-rust-lint
       - name: Check formatting, dependency versions and Clippy
         env:

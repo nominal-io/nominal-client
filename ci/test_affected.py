@@ -13,18 +13,21 @@ class LintTests(unittest.TestCase):
         cli = {"nominal-cli"}
         client = cli | {"nominal"}
         binding = {"py-nominal-streaming"}
-        all_crates = client | binding | {"nominal-streaming"}
+        streaming = client | binding | {"nominal-streaming"}
         self.assertEqual(select({"rust/client/nominal-cli/build.rs"}), Checks(sorted(cli), False, False, False))
         self.assertEqual(select({"rust/client/nominal/src/lib.rs"}), Checks(sorted(client), False, False, False))
         self.assertEqual(
             select({"streaming/py-nominal-streaming/src/lib.rs"}), Checks(sorted(binding), True, True, False)
         )
         self.assertEqual(
-            select({"streaming/nominal-streaming/src/lib.rs"}), Checks(sorted(all_crates), True, True, False)
+            select({"streaming/nominal-streaming/src/lib.rs"}), Checks(sorted(streaming), True, True, False)
         )
-        self.assertEqual(select({"Cargo.lock"}), Checks(sorted(all_crates), True, True, False))
         self.assertEqual(
-            select({"streaming/nominal-streaming/Cargo.toml"}), Checks(sorted(all_crates), True, True, True)
+            select({"Cargo.lock"}), Checks(sorted(streaming | {"nominal_video"}), python=True, binding=True, video=True)
+        )
+        self.assertEqual(select({"video/src/lib.rs"}), Checks(["nominal_video"], python=True, video=True))
+        self.assertEqual(
+            select({"streaming/nominal-streaming/Cargo.toml"}), Checks(sorted(streaming), True, True, True)
         )
 
     def test_python_checks(self) -> None:
@@ -35,8 +38,9 @@ class LintTests(unittest.TestCase):
             select({"streaming/py-nominal-streaming/python/nominal_streaming/_nominal_streaming.pyi"}),
             Checks([], True, True, False),
         )
+        self.assertEqual(select({"video/tests/test_imports.py"}), Checks([], python=True, video=True))
         for path in ("uv.lock", "pyproject.toml"):
-            self.assertEqual(select({path}), Checks([], True, True, False))
+            self.assertEqual(select({path}), Checks([], python=True, binding=True, video=True))
         self.assertEqual(select({"streaming/py-nominal-streaming/pyproject.toml"}), Checks([], True, True, True))
 
     def test_shared_and_unrelated_inputs(self) -> None:

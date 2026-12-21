@@ -8,8 +8,9 @@ including local edits and new files. Use `--base origin/<branch>` for a stacked 
 
 Cargo supplies the dependency graph. Changing the CLI checks the CLI alone. Changing
 the streaming crate also checks the Rust SDK, CLI, Python binding and its SDK consumers.
-The SDK and extensions share a Ruff configuration. The binding uses its own configuration
-in `streaming/py-nominal-streaming/`. A root lock or manifest change checks both.
+The SDK and extensions share a Ruff configuration. The streaming and video bindings
+run Ruff separately. A root lock or manifest change checks all three. Rust lint for
+`nominal_video`, including `--all`, needs the [GStreamer headers](#rust).
 
 For a first run, `just lint --all --install-tools` installs the pinned Rust formatter,
 cargo-machete and Taplo alongside Clippy. It also uses Go to run actionlint. For subsequent
