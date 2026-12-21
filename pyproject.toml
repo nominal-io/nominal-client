@@ -73,8 +73,8 @@ members = ["python/packages/*"]
 exclude = ["streaming/py-nominal-streaming", "video"]
 
 [dependency-groups]
-# Keep the SDK extras installed on a plain sync. Tool-only jobs use --only-group dev.
-sdk = ["nominal[compute,ibis,mis,tdms,video]"]
+# Video wheels require newer macOS and glibc versions than the SDK.
+sdk = ["nominal[compute,ibis,mis,tdms]"]
 dev = [
     "coverage[toml]>=7.0.0",
     "mypy>=2.4.0,<3",

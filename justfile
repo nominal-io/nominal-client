@@ -43,7 +43,8 @@ test-wheels +wheels:
     # Install locked third-party dependencies. All five SDK distributions must come from the supplied wheels.
     uv sync --locked --all-packages --all-extras --no-install-workspace \
         --no-install-package nominal-streaming --no-install-package nominal-video
-    uv pip install --python "$UV_PROJECT_ENVIRONMENT" --no-index --only-binary :all: 'nominal[ibis,tdms,video]' "$@"
+    uv pip install --directory {{quote(invocation_directory())}} --python "$UV_PROJECT_ENVIRONMENT" \
+        --no-index --only-binary :all: 'nominal[ibis,tdms,video]' "$@"
     uv run --no-sync python -I -m pytest --import-mode=importlib --no-cov
 
 # Test with a named profile.
@@ -88,12 +89,12 @@ check-types-all:
 # Check formatting.
 [group('Python checks')]
 check-format:
-    uv run ruff format --check
+    uv run --only-group dev ruff format --check
 
 # Run Ruff lint checks.
 [group('Python checks')]
 check-imports:
-    uv run ruff check
+    uv run --only-group dev ruff check
 
 # Lint affected packages. Preview with `just lint --explain`.
 lint *args:
