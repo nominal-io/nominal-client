@@ -269,15 +269,16 @@ pub fn install_source_watchdog(
 
 /// Create a ghost pad named after its direction ("src" or "sink").
 ///
-/// gstreamer-rs 0.24's `GhostPad::with_target` did this automatically;
-/// 0.20 requires an explicit name.
+/// Muxers can give their request pads names such as `video_0` instead of `sink`.
 fn ghost_pad(target: &gst::Pad) -> Result<gst::GhostPad, gst::glib::BoolError> {
     let name = match target.direction() {
         gst::PadDirection::Src => "src",
         gst::PadDirection::Sink => "sink",
         _ => "ghost",
     };
-    gst::GhostPad::with_target(Some(name), target)
+    Ok(gst::GhostPad::builder_with_target(target)?
+        .name(name)
+        .build())
 }
 
 /// Log once when the first buffer flows out of an element's src pad.
@@ -746,8 +747,8 @@ fn build_src_bin(src: &Src, codec: &Codec) -> Result<gst::Bin, gst::glib::BoolEr
                 .property("max-size-buffers", 1u32)
                 .build()?;
 
-            bin.add_many(&[&source, &timeoverlay, &queue])?;
-            gst::Element::link_many(&[&source, &timeoverlay, &queue])?;
+            bin.add_many([&source, &timeoverlay, &queue])?;
+            gst::Element::link_many([&source, &timeoverlay, &queue])?;
 
             stamp_capture_time(&queue);
             let ghost_src = ghost_pad(&queue.static_pad("src").unwrap())?;
@@ -788,10 +789,10 @@ fn build_src_bin(src: &Src, codec: &Codec) -> Result<gst::Bin, gst::glib::BoolEr
                 let capsfilter = gst::ElementFactory::make("capsfilter")
                     .property("caps", &caps)
                     .build()?;
-                bin.add_many(&[&source, &videoscale, &capsfilter, &queue])?;
-                gst::Element::link_many(&[&source, &videoscale, &capsfilter, &queue])?;
+                bin.add_many([&source, &videoscale, &capsfilter, &queue])?;
+                gst::Element::link_many([&source, &videoscale, &capsfilter, &queue])?;
             } else {
-                bin.add_many(&[&source, &queue])?;
+                bin.add_many([&source, &queue])?;
                 source.link(&queue)?;
             }
 
@@ -817,10 +818,10 @@ fn build_src_bin(src: &Src, codec: &Codec) -> Result<gst::Bin, gst::glib::BoolEr
                 let capsfilter = gst::ElementFactory::make("capsfilter")
                     .property("caps", &caps)
                     .build()?;
-                bin.add_many(&[&source, &videoscale, &capsfilter, &queue])?;
-                gst::Element::link_many(&[&source, &videoscale, &capsfilter, &queue])?;
+                bin.add_many([&source, &videoscale, &capsfilter, &queue])?;
+                gst::Element::link_many([&source, &videoscale, &capsfilter, &queue])?;
             } else {
-                bin.add_many(&[&source, &queue])?;
+                bin.add_many([&source, &queue])?;
                 source.link(&queue)?;
             }
             stamp_capture_time(&queue);
@@ -864,8 +865,8 @@ fn build_src_bin(src: &Src, codec: &Codec) -> Result<gst::Bin, gst::glib::BoolEr
                 .property("max-size-buffers", 1u32)
                 .build()?;
 
-            bin.add_many(&[&source, &videoconvert, &queue])?;
-            gst::Element::link_many(&[&source, &videoconvert, &queue])?;
+            bin.add_many([&source, &videoconvert, &queue])?;
+            gst::Element::link_many([&source, &videoconvert, &queue])?;
 
             stamp_capture_time(&queue);
             let ghost_src = ghost_pad(&queue.static_pad("src").unwrap())?;
@@ -898,8 +899,8 @@ fn build_src_bin(src: &Src, codec: &Codec) -> Result<gst::Bin, gst::glib::BoolEr
             forward_timestamp_meta(&parser);
             stamp_wall_clock_if_missing(&parser, false);
 
-            bin.add_many(&[&rtspsrc, &queue, &depayloader, &parser])?;
-            gst::Element::link_many(&[&queue, &depayloader, &parser])?;
+            bin.add_many([&rtspsrc, &queue, &depayloader, &parser])?;
+            gst::Element::link_many([&queue, &depayloader, &parser])?;
 
             // Ghost the parser's src pad (always pad — exists before data flows)
             let ghost_src = ghost_pad(&parser.static_pad("src").unwrap())?;
@@ -994,7 +995,7 @@ fn build_src_bin(src: &Src, codec: &Codec) -> Result<gst::Bin, gst::glib::BoolEr
             let parser = make_parser(codec)?;
             stamp_wall_clock_if_missing(&parser, false);
 
-            bin.add_many(&[&udpsrc, &tsdemux, &parser])?;
+            bin.add_many([&udpsrc, &tsdemux, &parser])?;
             udpsrc.link(&tsdemux)?;
 
             // tsdemux has dynamic src pads
@@ -1042,8 +1043,8 @@ fn build_src_bin(src: &Src, codec: &Codec) -> Result<gst::Bin, gst::glib::BoolEr
             forward_timestamp_meta(&parser);
             stamp_wall_clock_if_missing(&parser, false);
 
-            bin.add_many(&[&udpsrc, &queue, &jitterbuffer, &depayloader, &parser])?;
-            gst::Element::link_many(&[&udpsrc, &queue, &jitterbuffer, &depayloader, &parser])?;
+            bin.add_many([&udpsrc, &queue, &jitterbuffer, &depayloader, &parser])?;
+            gst::Element::link_many([&udpsrc, &queue, &jitterbuffer, &depayloader, &parser])?;
 
             let ghost_src = ghost_pad(&parser.static_pad("src").unwrap())?;
             bin.add_pad(&ghost_src)?;
@@ -1084,7 +1085,7 @@ fn build_src_bin(src: &Src, codec: &Codec) -> Result<gst::Bin, gst::glib::BoolEr
                 gst::ElementFactory::make("queue").build()?
             };
 
-            bin.add_many(&[&appsrc_elem, &queue])?;
+            bin.add_many([&appsrc_elem, &queue])?;
             appsrc_elem.link(&queue)?;
 
             if *auto_timestamp {
@@ -1117,8 +1118,8 @@ fn build_src_bin(src: &Src, codec: &Codec) -> Result<gst::Bin, gst::glib::BoolEr
                 .property("max-size-buffers", 1u32)
                 .build()?;
 
-            bin.add_many(&[&appsrc_elem, &decoder, &queue])?;
-            gst::Element::link_many(&[&appsrc_elem, &decoder, &queue])?;
+            bin.add_many([&appsrc_elem, &decoder, &queue])?;
+            gst::Element::link_many([&appsrc_elem, &decoder, &queue])?;
 
             stamp_wall_clock_if_missing(&queue, true);
 
@@ -1149,8 +1150,8 @@ fn build_src_bin(src: &Src, codec: &Codec) -> Result<gst::Bin, gst::glib::BoolEr
                 .property("max-size-buffers", 1u32)
                 .build()?;
 
-            bin.add_many(&[&appsrc_elem, &parser, &queue])?;
-            gst::Element::link_many(&[&appsrc_elem, &parser, &queue])?;
+            bin.add_many([&appsrc_elem, &parser, &queue])?;
+            gst::Element::link_many([&appsrc_elem, &parser, &queue])?;
 
             let ghost_src = ghost_pad(&queue.static_pad("src").unwrap())?;
             bin.add_pad(&ghost_src)?;
@@ -1158,7 +1159,7 @@ fn build_src_bin(src: &Src, codec: &Codec) -> Result<gst::Bin, gst::glib::BoolEr
         }
 
         Src::Custom { description } => {
-            let bin = gst::parse_bin_from_description(description, false).map_err(|e| {
+            let bin = gst::parse::bin_from_description(description, false).map_err(|e| {
                 gst::glib::bool_error!("Failed to parse pipeline description: {}", e)
             })?;
 
@@ -1213,7 +1214,7 @@ fn build_src_bin(src: &Src, codec: &Codec) -> Result<gst::Bin, gst::glib::BoolEr
             }
             realtime_pace_probe(&convert);
 
-            bin.add_many(&[&filesrc, &parsebin, &parser, &decoder, &convert])?;
+            bin.add_many([&filesrc, &parsebin, &parser, &decoder, &convert])?;
             parser.link(&decoder)?;
             decoder.link(&convert)?;
             filesrc.link(&parsebin)?;
@@ -1378,8 +1379,8 @@ fn build_src_bin(src: &Src, codec: &Codec) -> Result<gst::Bin, gst::glib::BoolEr
                 },
             );
 
-            bin.add_many(&[&multifilesrc, &decoder, &convert, &videorate, &capsfilter])?;
-            gst::Element::link_many(&[&multifilesrc, &decoder, &convert, &videorate, &capsfilter])?;
+            bin.add_many([&multifilesrc, &decoder, &convert, &videorate, &capsfilter])?;
+            gst::Element::link_many([&multifilesrc, &decoder, &convert, &videorate, &capsfilter])?;
 
             let ghost_src = ghost_pad(&capsfilter.static_pad("src").unwrap())?;
             bin.add_pad(&ghost_src)?;
@@ -1402,7 +1403,7 @@ fn build_sink_bin(
         Sink::WHIP { .. } => {
             let capsfilter = make_rtp_capsfilter(codec)?;
             let webrtcbin = make_webrtcbin(&webrtcbin_name(branch_index))?;
-            bin.add_many(&[&capsfilter, &webrtcbin])?;
+            bin.add_many([&capsfilter, &webrtcbin])?;
             capsfilter.link(&webrtcbin)?;
 
             let ghost_sink = ghost_pad(&capsfilter.static_pad("sink").unwrap())?;
@@ -1419,7 +1420,7 @@ fn build_sink_bin(
                 .build()?;
             log_first_buffer_sink(&udpsink, "UDP", "Streaming");
 
-            bin.add_many(&[&mpegtsmux, &udpsink])?;
+            bin.add_many([&mpegtsmux, &udpsink])?;
             mpegtsmux.link(&udpsink)?;
 
             let mux_sink_pad = mpegtsmux.request_pad_simple("sink_%d").unwrap();
@@ -1449,7 +1450,7 @@ fn build_sink_bin(
                     .build()?;
                 log_first_buffer_sink(&udpsink, "UDP", "Streaming");
 
-                bin.add_many(&[&capsfilter, &udpsink])?;
+                bin.add_many([&capsfilter, &udpsink])?;
                 capsfilter.link(&udpsink)?;
             } else {
                 let rtpbin = gst::ElementFactory::make("rtpbin")
@@ -1473,7 +1474,7 @@ fn build_sink_bin(
                     .property("async", false)
                     .build()?;
 
-                bin.add_many(&[&capsfilter, &rtpbin, &rtp_udpsink, &rtcp_udpsink])?;
+                bin.add_many([&capsfilter, &rtpbin, &rtp_udpsink, &rtcp_udpsink])?;
 
                 let send_rtp_sink = rtpbin.request_pad_simple("send_rtp_sink_0").unwrap();
                 capsfilter
@@ -1562,7 +1563,7 @@ fn build_sink_bin(
             if live {
                 sink.set_property("sync", false);
             }
-            bin.add_many(&[&convert, &sink])?;
+            bin.add_many([&convert, &sink])?;
             convert.link(&sink)?;
 
             let ghost_sink = ghost_pad(&convert.static_pad("sink").unwrap())?;
@@ -1583,7 +1584,7 @@ fn build_sink_bin(
                 .drop(true)
                 .build();
             let appsink_elem = appsink.upcast::<gst::Element>();
-            bin.add_many(&[&convert, &appsink_elem])?;
+            bin.add_many([&convert, &appsink_elem])?;
             convert.link(&appsink_elem)?;
 
             let ghost_sink = ghost_pad(&convert.static_pad("sink").unwrap())?;
@@ -1633,7 +1634,7 @@ fn add_overlay(
     let ts_overlay = gst::ElementFactory::make("timeoverlay").build()?;
     let has_ref_ts = ts_overlay
         .find_property("time-mode")
-        .and_then(|prop| gst::glib::EnumClass::new(prop.value_type()))
+        .and_then(|prop| gst::glib::EnumClass::with_type(prop.value_type()))
         .map(|enum_class| enum_class.value_by_nick("reference-timestamp").is_some())
         .unwrap_or(false);
 
@@ -1938,12 +1939,12 @@ pub fn build_pipeline(
     match sink_level {
         None => {
             // Sink accepts any level (e.g. Fake) — link directly
-            pipeline.add_many(&[&src_elem, &sink_elem])?;
+            pipeline.add_many([&src_elem, &sink_elem])?;
             src_elem.link(&sink_elem)?;
         }
         Some(level) if level == src_level && !opts.has_raw_processing() => {
             // Same level, no processing needed — link directly
-            pipeline.add_many(&[&src_elem, &sink_elem])?;
+            pipeline.add_many([&src_elem, &sink_elem])?;
             src_elem.link(&sink_elem)?;
         }
         Some(level) if level == src_level && src_level != Level::Raw => {
@@ -1955,8 +1956,8 @@ pub fn build_pipeline(
                 let encode_bin = build_convert_bin(Level::Raw, level, opts, live)?
                     .ok_or_else(|| gst::glib::bool_error!("Expected encode bin for transcode"))?
                     .upcast::<gst::Element>();
-                pipeline.add_many(&[&src_elem, &decode_bin, &encode_bin, &sink_elem])?;
-                gst::Element::link_many(&[&src_elem, &decode_bin, &encode_bin, &sink_elem])?;
+                pipeline.add_many([&src_elem, &decode_bin, &encode_bin, &sink_elem])?;
+                gst::Element::link_many([&src_elem, &decode_bin, &encode_bin, &sink_elem])?;
             } else {
                 // Same encoded/RTP level with raw processing requested but no transcode — warn and pass through
                 for (flag, name) in [
@@ -1972,7 +1973,7 @@ pub fn build_pipeline(
                         );
                     }
                 }
-                pipeline.add_many(&[&src_elem, &sink_elem])?;
+                pipeline.add_many([&src_elem, &sink_elem])?;
                 src_elem.link(&sink_elem)?;
             }
         }
@@ -1987,8 +1988,8 @@ pub fn build_pipeline(
                     .ok_or_else(|| gst::glib::bool_error!("Expected encode bin for transcode"))?
                     .upcast_ref::<gst::Element>()
                     .clone();
-                pipeline.add_many(&[&src_elem, &decode_elem, &encode_elem, &sink_elem])?;
-                gst::Element::link_many(&[&src_elem, &decode_elem, &encode_elem, &sink_elem])?;
+                pipeline.add_many([&src_elem, &decode_elem, &encode_elem, &sink_elem])?;
+                gst::Element::link_many([&src_elem, &decode_elem, &encode_elem, &sink_elem])?;
             } else {
                 // Normal conversion
                 let convert_bin =
@@ -2000,8 +2001,8 @@ pub fn build_pipeline(
                         )
                     })?;
                 let convert_elem = convert_bin.upcast::<gst::Element>();
-                pipeline.add_many(&[&src_elem, &convert_elem, &sink_elem])?;
-                gst::Element::link_many(&[&src_elem, &convert_elem, &sink_elem])?;
+                pipeline.add_many([&src_elem, &convert_elem, &sink_elem])?;
+                gst::Element::link_many([&src_elem, &convert_elem, &sink_elem])?;
             }
         }
     }
@@ -2267,7 +2268,7 @@ pub fn build_pipeline_core(
 
         let tee_enc = gst::ElementFactory::make("tee").name("tee_enc").build()?;
 
-        pipeline.add_many(&[&encode_queue, &encode_bin, &tee_enc])?;
+        pipeline.add_many([&encode_queue, &encode_bin, &tee_enc])?;
         link_tee_branch(&tee, &encode_queue)?;
         encode_queue.link(&encode_bin)?;
         encode_bin.link(&tee_enc)?;
