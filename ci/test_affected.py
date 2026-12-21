@@ -91,6 +91,27 @@ class VerificationTests(unittest.TestCase):
         self.assertNotIn("rust-docs", jobs("rust/client/nominal/src/lib.rs", push=True))
         self.assertIn("rust", jobs("rust/client/nominal/src/lib.rs", push=True))
 
+    def test_root_metadata(self) -> None:
+        """Known metadata adds its own checks without masking video or unknown inputs."""
+        for paths, expected in (
+            ({"release-please-config.json"}, {"validate-release-config"}),
+            ({".release-please-manifest.json"}, {"validate-release-config"}),
+            ({"LICENSE"}, {"build-packages", "docs"}),
+            ({"NOTICE"}, {"build-packages", "docs"}),
+            ({"skills-lock.json"}, set()),
+            (
+                {"release-please-config.json", "video/tests/check_wheel.py"},
+                {"validate-release-config", "lint-python", "video"},
+            ),
+            ({"skills-lock.json", "new/build-input"}, LINT_JOBS | VERIFICATION | NATIVE_JOBS),
+        ):
+            with self.subTest(paths=paths):
+                self.assertEqual(selected_jobs(paths, select(paths), main_push=False, skip_staging=False), expected)
+        paths = {"skills-lock.json", "NOTICE", ".release-please-manifest.json"}
+        self.assertEqual(
+            selected_jobs(paths, select(paths), main_push=True, skip_staging=False), VERIFICATION - {"docs"}
+        )
+
     def test_video_selection(self) -> None:
         """Only native changes require Rust. The adapter always tests an installed candidate."""
         native = {"video", "video-rust"}
@@ -105,7 +126,7 @@ class VerificationTests(unittest.TestCase):
                 ({"video/python/nominal/video/__init__.py"}, {"video"}),
                 ({"video/pyproject.toml"}, {"video"}),
                 ({"video/packaging/build-linux-wheel.sh"}, {"video"}),
-                ({"video/tests/check-wheel.sh"}, {"video"}),
+                ({"video/tests/check_wheel.py"}, {"video"}),
                 ({"video/CHANGELOG.md"}, {"video"}),
                 ({"video/tests/test_imports.py", "rust/client/nominal/src/lib.rs"}, {"video"}),
                 ({"python/nominal/experimental/video/_video_stream.py"}, {"video"}),
@@ -117,7 +138,7 @@ class VerificationTests(unittest.TestCase):
                 ({"uv.lock"}, {"video"}),
                 ({"pyproject.toml"}, {"video"}),
                 ({".github/workflows/video-wheels.yml"}, {"video"}),
-                ({"video/CONTRIBUTING.md", "python/docs/video.md"}, set()),
+                ({"video/README.md", "video/CONTRIBUTING.md", "python/docs/video.md"}, set()),
                 ({"python/nominal/core/run.py", "streaming/docs/index.md"}, set()),
             ):
                 with self.subTest(paths=paths, push=push):

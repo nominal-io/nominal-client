@@ -100,8 +100,7 @@ jobs:
           "$gst\bin" >> $env:GITHUB_PATH
 
       - run: just video::build-desktop-wheel
-      - &test
-        name: Test the installed wheel and SDK outside the checkout
+      - name: Test the installed wheel and SDK outside the checkout
         shell: bash
         run: just video::test-wheel "$PLATFORM_TAG"
       - *upload
@@ -115,6 +114,7 @@ jobs:
     timeout-minutes: 15
     env:
       PLATFORM_TAG: manylinux_2_35_${{ matrix.arch }}
+      VIDEO_SUITE: ${{ github.event_name == 'pull_request' && 'smoke' || 'full' }}
     steps: &linux-tests
       - *checkout
       - *uv
@@ -128,7 +128,7 @@ jobs:
         with:
           name: video-${{ env.PLATFORM_TAG }}
           path: video/dist
-      - *test
+      - run: just video::test-wheel "$PLATFORM_TAG" "$VIDEO_SUITE"
 
   ubuntu-24:
     needs: linux-wheel
@@ -139,6 +139,7 @@ jobs:
     timeout-minutes: 15
     env:
       PLATFORM_TAG: manylinux_2_35_${{ matrix.arch }}
+      VIDEO_SUITE: full
       NV_TEST_REQUIRE_MEDIA: "1"
     services:
       mediamtx:

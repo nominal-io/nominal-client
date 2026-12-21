@@ -26,7 +26,6 @@ NATIVE_JOBS = {
 VIDEO_CI_INPUTS = {".github/workflows/video-wheels.yml", "video/justfile"}
 VIDEO_WHEEL_INPUTS = VIDEO_CI_INPUTS | {
     "video/CHANGELOG.md",
-    "video/README.md",
     "python/nominal/core/video.py",
     "python/nominal/exceptions/__init__.py",
     "python/tests/experimental/test_video_stream.py",
@@ -39,6 +38,16 @@ RUST_DOC_INPUTS = NATIVE_DOC_INPUTS | {
     "rust/client/README.md",
     "rust/client/nominal-cli/README.md",
     ".github/workflows/rust-client-site.yml",
+}
+# These files have no native or lint consumers. Unrecognized root files still select everything.
+ROOT_METADATA_JOBS = {
+    "README.md": {"build-packages", "docs"},
+    "CHANGELOG.md": {"build-packages", "docs"},
+    "LICENSE": {"build-packages", "docs"},
+    "NOTICE": {"build-packages", "docs"},
+    ".release-please-manifest.json": {"validate-release-config"},
+    "release-please-config.json": {"validate-release-config"},
+    "skills-lock.json": set(),
 }
 VERIFICATION = {"python", "docs", "staging", "build-packages", "validate-release-config"}
 ALL_CHECKS = LINT_JOBS | NATIVE_JOBS | VERIFICATION
@@ -119,7 +128,8 @@ def select(paths: set[str] | None) -> Checks:
         if path.startswith("streaming/") and file.suffix == ".toml":
             toml = True
         if (
-            path == "native-docs.just"
+            path in ROOT_METADATA_JOBS
+            or path == "native-docs.just"
             or path.startswith(("streaming/docs/", "rust/client/docs/"))
             or file.suffix in {".md", ".rst"}
         ):
@@ -184,8 +194,8 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
     for path in paths:
         if path.startswith("python/"):
             jobs.update(_python_jobs(path))
-        elif path in {"README.md", "CHANGELOG.md", "LICENSE", "NOTICE"}:
-            jobs.update({"build-packages", "docs"})
+        elif path in ROOT_METADATA_JOBS:
+            jobs.update(ROOT_METADATA_JOBS[path])
         elif path in {
             "CONTRIBUTING.md",
             ".github/workflows/python-docs.yml",
@@ -194,11 +204,7 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
             jobs.add("docs")
         elif path == ".github/workflows/e2e-tests.yml":
             jobs.add("staging")
-        elif path in {
-            ".release-please-manifest.json",
-            "release-please-config.json",
-            ".github/workflows/release-please.yml",
-        }:
+        elif path == ".github/workflows/release-please.yml":
             jobs.add("validate-release-config")
         elif path in VIDEO_CI_INPUTS or path in RUST_DOC_INPUTS or path in STREAMING_DOC_INPUTS:
             continue

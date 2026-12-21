@@ -76,14 +76,20 @@ also run `just video::test-rust` in parallel. Ordinary Python jobs keep using
 the released SDK dependencies.
 
 Ubuntu 22.04 and 24.04 download the same wheel and run their tests in parallel.
-Ubuntu 24.04 requires a working WHIP publisher and RTSP reader.
-Physical camera tests still need a runner with `/dev/video0`.
+Both verify the installed wheel and run the SDK adapter tests. On PRs, Ubuntu
+22.04 checks imports, a timestamped frame round trip, file encoding and the
+GStreamer 1.20 overlay fallback. Main pushes and manual rehearsals run the
+full binding suite on 22.04. Ubuntu 24.04 always runs the full suite with a
+required WHIP publisher and RTSP reader. Physical camera tests still need
+a runner with `/dev/video0`.
 
 To check a local build, keep exactly one wheel in `video/dist/` and run
 `just video::test-wheel manylinux_2_35_x86_64` with its platform tag.
-The recipe uses Bash and a temporary Python 3.11 environment. It checks
-the installed SDK adapter outside the checkout and compares the installed
-extension, Python wrappers and type stubs with the wheel.
+Append `smoke` to run the shorter compatibility suite. The default is `full`.
+The recipe uses a temporary Python 3.11 environment outside the checkout.
+It compares the installed extension, Python wrappers and type stubs with the
+wheel before running pytest. Both recipes ignore `PYTEST_ADDOPTS` so local
+test filters cannot silently narrow CI coverage.
 Set `NV_TEST_REQUIRE_MEDIA=1` to require both endpoints described above.
 
 For coordinated releases, first install the staged SDK with its video extra
