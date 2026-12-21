@@ -37,8 +37,23 @@ For a first run, `just lint --all --install-tools` installs the pinned Rust form
 cargo-machete and Taplo alongside Clippy. It also uses Go to run actionlint. For subsequent
 workflow checks, install actionlint or keep passing `--install-tools`. Python tools use the root `uv.lock`.
 
-GitHub Actions runs the selected Python, Rust and configuration checks in parallel.
-`Lint` verifies the results. A skipped check is valid only when the selector left it out.
+## Pull request checks
+
+Run `just lint --explain` to preview the jobs for a PR to main. The SDK and all
+extensions under `python/packages/` share one Python matrix. Changes to their code,
+tests or workspace dependencies run types and unit tests on every supported Python
+version. The matrix installs released streaming and video wheels. Changes confined
+to docs or native sources skip it. Use the binding recipes above to exercise local edits.
+
+Use `just check-types` for the same package discovery as CI. It finds typed extension
+packages under `python/packages/*/nominal/*/__init__.py`. A new extension following
+this layout needs no selector or workflow entry.
+
+The `CI approval gate` compares results with the selected jobs. Each selected job
+must succeed, and every other job must be skipped. Unknown inputs or an unavailable
+diff select full coverage. Dependabot PRs skip staging because it requires secrets.
+Every push to main runs the Python matrix, package build, release checks and staging.
+The Pages workflow builds the Python docs on main.
 
 ## Python
 
