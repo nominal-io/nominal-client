@@ -23,6 +23,7 @@ concurrency:
 
 jobs:
   build:
+    name: Build Windows bundle
     runs-on: windows-2022
     timeout-minutes: 45
     defaults:
@@ -74,6 +75,7 @@ jobs:
           if-no-files-found: error
 
   attach:
+    name: Attach Windows bundle
     needs: build
     runs-on: ubuntu-24.04
     permissions:

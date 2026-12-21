@@ -1,4 +1,4 @@
-name: Check and test
+name: SDK checks
 
 on:
   push:
@@ -6,6 +6,9 @@ on:
   pull_request:
     types: [opened, reopened, synchronize]
     branches: ["main"]
+
+permissions:
+  contents: read
 
 concurrency:
   group: check-and-test-${{ github.event.pull_request.number || github.run_id }}
@@ -16,11 +19,10 @@ jobs:
     uses: ./.github/workflows/fork-check.yml
 
   select:
-    name: Select affected checks
+    name: CI / Select checks
     needs: fork-check
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
+    timeout-minutes: 5
     outputs:
       lint: ${{ steps.plan.outputs.lint }}
       jobs: ${{ steps.plan.outputs.jobs }}
@@ -32,6 +34,7 @@ jobs:
       - run: python3 -m unittest discover -b -s ci
       - id: plan
         env:
+          SKIP_STAGING: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -40,12 +43,11 @@ jobs:
           python3 ci/affected.py --explain "${args[@]}"
 
   lint-python:
-    name: Python lint
+    name: Lint / Python
     needs: select
     if: contains(fromJSON(needs.select.outputs.jobs), 'lint-python')
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -63,12 +65,11 @@ jobs:
         run: just _lint-video
 
   lint-rust:
-    name: Rust lint
+    name: Lint / Rust
     needs: select
     if: contains(fromJSON(needs.select.outputs.jobs), 'lint-rust')
     runs-on: depot-ubuntu-24.04-4
-    permissions:
-      contents: read
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -92,12 +93,11 @@ jobs:
           just _lint-rust "${crates[@]}"
 
   lint-config:
-    name: Workflows and configuration
+    name: Lint / Config & dependencies
     needs: select
     if: contains(fromJSON(needs.select.outputs.jobs), 'lint-config')
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -120,26 +120,12 @@ jobs:
       - if: fromJSON(needs.select.outputs.lint).machete
         run: just _lint-dependencies
 
-  lint:
-    name: Lint
-    needs: [fork-check, select, lint-python, lint-rust, lint-config]
-    if: always() && needs.fork-check.result == 'success'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Require all selected checks
-        env:
-          SELECTED: ${{ needs.select.outputs.jobs }}
-          NEEDS: ${{ toJSON(needs) }}
-        run: python3 ci/affected.py --gate
-
-  check-and-test:
-    needs: fork-check
+  python:
+    name: Python / Types & tests (${{ matrix.python-version }})
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'python')
     runs-on: depot-ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -170,9 +156,35 @@ jobs:
         run: |
           just test
 
+  docs:
+    name: Docs
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'docs')
+    permissions:
+      contents: read
+      statuses: write
+    uses: ./.github/workflows/python-docs.yml
+
+  staging:
+    name: Staging
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'staging')
+    uses: ./.github/workflows/e2e-tests.yml
+    secrets:
+      E2E_NOMINAL_STAGING_API_KEY: ${{ secrets.E2E_NOMINAL_STAGING_API_KEY }}
+      E2E_NOMINAL_STAGING_WORKSPACE_RID: ${{ secrets.E2E_NOMINAL_STAGING_WORKSPACE_RID }}
+      E2E_NOMINAL_AZURE_STAGING_API_KEY: ${{ secrets.E2E_NOMINAL_AZURE_STAGING_API_KEY }}
+      E2E_NOMINAL_AZURE_STAGING_WORKSPACE_RID: ${{ secrets.E2E_NOMINAL_AZURE_STAGING_WORKSPACE_RID }}
+      E2E_NOMINAL_PRODUCTION_API_KEY: ${{ secrets.E2E_NOMINAL_PRODUCTION_API_KEY }}
+      E2E_NOMINAL_PRODUCTION_WORKSPACE_RID: ${{ secrets.E2E_NOMINAL_PRODUCTION_WORKSPACE_RID }}
+      E2E_IMPERSONATION_DEST_USER_RID: ${{ secrets.E2E_IMPERSONATION_DEST_USER_RID }}
+
   build-packages:
-    needs: fork-check
+    name: Python / Build packages
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'build-packages')
     runs-on: depot-ubuntu-24.04-small
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install uv
@@ -185,8 +197,11 @@ jobs:
         run: uv build --all-packages
 
   validate-release-config:
-    needs: fork-check
+    name: Release / Check packages & config
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'validate-release-config')
     runs-on: depot-ubuntu-24.04-small
+    timeout-minutes: 10
     steps:
       # fetch-depth: 0 required — release-please walks the full commit history to compute version bumps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -209,3 +224,32 @@ jobs:
             --manifest-file .release-please-manifest.json \
             --target-branch "$GITHUB_SHA" \
             --token ${{ github.token }}
+
+  approval:
+    name: CI approval gate
+    needs:
+      - fork-check
+      - select
+      - lint-python
+      - lint-rust
+      - lint-config
+      - python
+      - docs
+      - staging
+      - build-packages
+      - validate-release-config
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Stop before checkout if PR validation or selection failed
+        if: needs.fork-check.result != 'success' || needs.select.result != 'success'
+        run: exit 1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Require all selected checks
+        env:
+          SELECTED: ${{ needs.select.outputs.jobs }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 ci/affected.py --gate

@@ -1,17 +1,26 @@
-# End-to-end tests against Nominal staging.
-# Requires the E2E_NOMINAL_STAGING_API_KEY repository secret.
-# The file-upload-e2e Azure leg additionally requires E2E_NOMINAL_AZURE_STAGING_API_KEY /
-# E2E_NOMINAL_AZURE_STAGING_WORKSPACE_RID.
-
-name: E2E Tests (Staging)
+name: Staging tests
 
 on:
-  push:
-    branches: ["main"]
-  pull_request:
-    types: [opened, reopened, synchronize]
-    branches: ["main"]
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      E2E_NOMINAL_STAGING_API_KEY:
+        required: true
+      E2E_NOMINAL_STAGING_WORKSPACE_RID:
+        required: true
+      E2E_NOMINAL_AZURE_STAGING_API_KEY:
+        required: true
+      E2E_NOMINAL_AZURE_STAGING_WORKSPACE_RID:
+        required: true
+      E2E_NOMINAL_PRODUCTION_API_KEY:
+        required: true
+      E2E_NOMINAL_PRODUCTION_WORKSPACE_RID:
+        required: true
+      E2E_IMPERSONATION_DEST_USER_RID:
+        required: true
+
+permissions:
+  contents: read
 
 # Serialize e2e runs per-ref so we don't overwhelm staging with concurrent
 # test suites from the same branch.  A new push cancels the in-flight run.
@@ -20,19 +29,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  fork-check:
-    uses: ./.github/workflows/fork-check.yml
-
   e2e-tests:
-    name: E2E Tests
+    name: Test Python SDK
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
 
-    # Fork PRs don't have access to secrets; the fork check stops them here.
-    needs: fork-check
-
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
@@ -79,15 +84,14 @@ jobs:
             -v
 
   migration-e2e-tests:
-    name: Migration E2E Tests
+    name: Test migrations
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
 
-    # Fork PRs don't have access to secrets; the fork check stops them here.
-    needs: fork-check
-
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
@@ -158,28 +162,27 @@ jobs:
   # exercised directly. Scope is intentionally narrow — Azure staging's broader e2e suite is flaky
   # (unrelated failures), so only these tests run here; broaden later if that changes.
   file-upload-e2e:
-    name: File Upload E2E (${{ matrix.env.name }})
+    name: Test uploads (${{ matrix.env.name }})
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
-
-    # Fork PRs don't have access to secrets; the fork check stops them here.
-    needs: fork-check
 
     strategy:
       fail-fast: false
       matrix:
         env:
-          - name: aws
+          - name: AWS
             base_url: https://api-staging.gov.nominal.io/api
             token_secret: E2E_NOMINAL_STAGING_API_KEY
             workspace_secret: E2E_NOMINAL_STAGING_WORKSPACE_RID
-          - name: azure
+          - name: Azure
             base_url: https://api-staging.azure.nominal.io/api
             token_secret: E2E_NOMINAL_AZURE_STAGING_API_KEY
             workspace_secret: E2E_NOMINAL_AZURE_STAGING_WORKSPACE_RID
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6

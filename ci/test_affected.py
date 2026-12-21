@@ -3,32 +3,91 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from affected import ALL, Checks, gate_errors, select
+from affected import LINT_JOBS, VERIFICATION, Checks, gate_errors, select, selected_jobs, verification_jobs
 from changes import changed_paths
+
+
+class VerificationTests(unittest.TestCase):
+    def test_python_inputs(self) -> None:
+        """Run the full matrix for SDK and extension code and shared test helpers."""
+        self.assertEqual(
+            verification_jobs({"python/nominal/core/run.py"}), {"python", "build-packages", "docs", "staging"}
+        )
+        self.assertEqual(
+            verification_jobs({"python/packages/new/nominal/new/api.py"}), {"python", "build-packages", "docs"}
+        )
+        self.assertEqual(verification_jobs({"python/tests/core/test_run.py"}), {"python"})
+        self.assertEqual(verification_jobs({"python/tests/conftest.py"}), {"python", "staging"})
+        self.assertEqual(verification_jobs({"python/docs/src/guide.md"}), {"docs"})
+        self.assertEqual(verification_jobs({"README.md"}), {"build-packages", "docs"})
+        self.assertEqual(verification_jobs({"release-please-config.json"}), {"validate-release-config"})
+
+    def test_mixed_changes(self) -> None:
+        """Mixing documentation and native changes does not select the released-wheel matrix."""
+        native = {"rust/client/nominal/src/lib.rs", "streaming/nominal-streaming/src/lib.rs", "video/src/lib.rs"}
+        self.assertEqual(verification_jobs(native), set())
+        self.assertEqual(verification_jobs(native | {"python/docs/conf.py"}), {"docs"})
+        self.assertEqual(
+            verification_jobs(native | {"python/tests/e2e/test_core.py", "CONTRIBUTING.md"}),
+            {"python", "staging", "docs"},
+        )
+        self.assertEqual(verification_jobs({".github/workflows/e2e-tests.yml"}), {"staging"})
+        self.assertEqual(verification_jobs({".github/workflows/python-docs.yml"}), {"docs"})
+
+    def test_shared_or_unknown_inputs(self) -> None:
+        """New manifests, missing comparisons and unrecognized inputs fall back to full coverage."""
+        self.assertEqual(verification_jobs(None), VERIFICATION)
+        for path in (
+            "uv.lock",
+            "pyproject.toml",
+            "python/packages/new/pyproject.toml",
+            "justfile",
+            "streaming/python.just",
+            "new/input",
+            ".github/workflows/build-check-test.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(verification_jobs({"python/docs/guide.md", path}), VERIFICATION)
+
+    def test_event_plan(self) -> None:
+        """Pushes retain baseline checks and Dependabot PRs skip only secret-dependent staging."""
+        paths = {"python/docs/guide.md"}
+        self.assertEqual(
+            selected_jobs(paths, select(paths), main_push=True, skip_staging=False),
+            {"python", "build-packages", "validate-release-config", "staging"},
+        )
+        full = selected_jobs(None, select(None), main_push=False, skip_staging=False)
+        self.assertEqual(full, LINT_JOBS | VERIFICATION)
+        self.assertEqual(selected_jobs(None, select(None), main_push=False, skip_staging=True), full - {"staging"})
 
 
 class LintTests(unittest.TestCase):
     def test_cargo_consumers(self) -> None:
         """Use the checked-in manifests to verify the graph in both directions."""
-        cli = {"nominal-cli"}
-        client = cli | {"nominal"}
-        binding = {"py-nominal-streaming"}
-        streaming = client | binding | {"nominal-streaming"}
-        self.assertEqual(select({"rust/client/nominal-cli/build.rs"}), Checks(sorted(cli), False, False, False))
-        self.assertEqual(select({"rust/client/nominal/src/lib.rs"}), Checks(sorted(client), False, False, False))
-        self.assertEqual(
-            select({"streaming/py-nominal-streaming/src/lib.rs"}), Checks(sorted(binding), True, True, False)
+        cli = select({"rust/client/nominal-cli/build.rs"})
+        self.assertIn("nominal-cli", cli.crates)
+        self.assertNotIn("nominal", cli.crates)
+        sdk = select({"rust/client/nominal/src/lib.rs"})
+        self.assertIn("nominal", sdk.crates)
+        self.assertIn("nominal-cli", sdk.crates)
+        self.assertNotIn("nominal-streaming", sdk.crates)
+        binding = select({"streaming/py-nominal-streaming/src/lib.rs"})
+        self.assertIn("py-nominal-streaming", binding.crates)
+        self.assertTrue(binding.binding and binding.python)
+        self.assertNotIn("nominal-streaming", binding.crates)
+
+        streaming = select({"streaming/nominal-streaming/src/lib.rs"})
+        self.assertTrue(
+            {"nominal-streaming", "py-nominal-streaming", "nominal", "nominal-cli"} <= set(streaming.crates)
         )
-        self.assertEqual(
-            select({"streaming/nominal-streaming/src/lib.rs"}), Checks(sorted(streaming), True, True, False)
-        )
-        self.assertEqual(
-            select({"Cargo.lock"}), Checks(sorted(streaming | {"nominal_video"}), python=True, binding=True, video=True)
-        )
-        self.assertEqual(select({"video/src/lib.rs"}), Checks(["nominal_video"], python=True, video=True))
-        self.assertEqual(
-            select({"streaming/nominal-streaming/Cargo.toml"}), Checks(sorted(streaming), True, True, True)
-        )
+        self.assertNotIn("nominal_video", streaming.crates)
+        self.assertTrue(streaming.binding and streaming.python)
+        self.assertTrue(select({"streaming/nominal-streaming/Cargo.toml"}).toml)
+        self.assertEqual(select({"Cargo.lock"}), Checks(select(None).crates, python=True, binding=True, video=True))
+        video = select({"video/src/lib.rs"})
+        self.assertIn("nominal_video", video.crates)
+        self.assertTrue(video.python and video.video)
+        self.assertNotIn("nominal-streaming", video.crates)
 
     def test_python_checks(self) -> None:
         """The SDK consumes the binding, and Python-only edits require no Rust build."""
@@ -63,7 +122,7 @@ class LintTests(unittest.TestCase):
 
             git("init", "-q")
             old = "rust/client/nominal-cli/main.rs"
-            new = "python/tests/new name.py"
+            new = "python/tests/e2e/new name.py"
             for path in (old, new):
                 (repo / path).parent.mkdir(parents=True)
             (repo / old).write_text("source")
@@ -75,7 +134,8 @@ class LintTests(unittest.TestCase):
             (repo / "Cargo.lock").touch()
             paths = changed_paths("HEAD^", "HEAD", cwd=repo)
             self.assertEqual(paths, {old, new})
-            self.assertEqual(select(paths), Checks(["nominal-cli"], True, False, False))
+            self.assertEqual(verification_jobs(paths), {"python", "staging"})
+            self.assertEqual(select(paths).lint_jobs(), {"lint-python", "lint-rust"})
             self.assertEqual(changed_paths("HEAD", None, cwd=repo), {new, "Cargo.lock"})
 
     def test_parallel_jobs(self) -> None:
@@ -84,22 +144,27 @@ class LintTests(unittest.TestCase):
         self.assertEqual(select({"python/nominal/core/run.py"}).lint_jobs(), {"lint-python"})
         self.assertEqual(select({"rust/client/nominal-cli/src/main.rs"}).lint_jobs(), {"lint-rust"})
         self.assertEqual(select({".github/workflows/e2e-tests.yml"}).lint_jobs(), {"lint-config"})
-        self.assertEqual(select({"streaming/nominal-streaming/src/lib.rs"}).lint_jobs(), ALL)
+        self.assertEqual(select({"streaming/nominal-streaming/src/lib.rs"}).lint_jobs(), LINT_JOBS)
         mixed = select({"python/tests/test_write_stream.py", "rust/client/nominal/src/lib.rs"})
         self.assertEqual(mixed.lint_jobs(), {"lint-python", "lint-rust"})
 
+
+class ApprovalTests(unittest.TestCase):
     def test_required_check(self) -> None:
-        """The gate accepts intentional skips only and rejects missing, failed or cancelled results."""
-        selected = {"lint-rust"}
-        results = {job: {"result": "skipped"} for job in ALL}
+        """Only planned skips pass. Missing, failed or cancelled jobs block approval."""
+        selected = {"lint-python", "python", "docs", "staging"}
+        results = {job: {"result": "skipped"} for job in LINT_JOBS | VERIFICATION}
         results["fork-check"] = {"result": "success"}
         results["select"] = {"result": "success"}
         self.assertEqual(gate_errors(set(), results), [])
-        results["lint-rust"] = {"result": "success"}
+        for job in selected:
+            results[job] = {"result": "success"}
         self.assertEqual(gate_errors(selected, results), [])
-        for job in ["lint-rust", "select", "fork-check"]:
+        for job in selected | {"select", "fork-check"}:
             for result in ["failure", "cancelled", "skipped"]:
                 with self.subTest(job=job, result=result):
                     self.assertTrue(gate_errors(selected, {**results, job: {"result": result}}))
-        self.assertTrue(gate_errors(selected, {k: v for k, v in results.items() if k != "lint-rust"}))
+        self.assertTrue(gate_errors(selected, {k: v for k, v in results.items() if k != "python"}))
+        self.assertTrue(gate_errors(selected | {"unknown"}, results))
+        self.assertTrue(gate_errors(selected, {**results, "lint-rust": {"result": "success"}}))
         self.assertTrue(gate_errors(selected, {**results, "other": {"result": "failure"}}))

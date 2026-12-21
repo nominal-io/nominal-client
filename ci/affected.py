@@ -1,4 +1,4 @@
-"""Lint changed packages and their consumers from the repository root."""
+"""Select CI checks and lint changed packages and their consumers from the repository root."""
 
 import argparse
 import json
@@ -11,7 +11,8 @@ from pathlib import Path
 
 from changes import changed_paths
 
-ALL = {"lint-python", "lint-rust", "lint-config"}
+LINT_JOBS = {"lint-python", "lint-rust", "lint-config"}
+VERIFICATION = {"python", "docs", "staging", "build-packages", "validate-release-config"}
 
 
 @dataclass
@@ -118,13 +119,83 @@ def select(paths: set[str] | None) -> Checks:
     )
 
 
+def _python_jobs(path: str) -> set[str]:
+    """The SDK and all extensions share the same type checks and unit tests."""
+    if path.startswith("python/docs/"):
+        return {"docs"}
+    if path.startswith("python/tests/"):
+        # Unit tests import staging helpers, so keep the matrix for all test changes.
+        if path.startswith("python/tests/e2e/") or path in {"python/tests/__init__.py", "python/tests/conftest.py"}:
+            return {"python", "staging"}
+        return {"python"}
+    if path.startswith("python/nominal/"):
+        return {"python", "build-packages", "docs", "staging"}
+    # Staging installs the whole workspace but does not exercise extension code.
+    if path.startswith("python/packages/") and not path.endswith("/pyproject.toml"):
+        return {"python", "build-packages", "docs"}
+    return VERIFICATION
+
+
+def verification_jobs(paths: set[str] | None) -> set[str]:
+    """Shared configuration, the caller workflow and unknown inputs run everything."""
+    if paths is None:
+        return VERIFICATION
+
+    jobs: set[str] = set()
+    for path in paths:
+        if path.startswith("python/"):
+            jobs.update(_python_jobs(path))
+        elif path in {"README.md", "CHANGELOG.md", "LICENSE", "NOTICE"}:
+            jobs.update({"build-packages", "docs"})
+        elif path in {
+            "CONTRIBUTING.md",
+            ".github/workflows/python-docs.yml",
+            ".github/workflows/build-deploy-docs.yml",
+        }:
+            jobs.add("docs")
+        elif path == ".github/workflows/e2e-tests.yml":
+            jobs.add("staging")
+        elif path in {
+            ".release-please-manifest.json",
+            "release-please-config.json",
+            ".github/workflows/release-please.yml",
+        }:
+            jobs.add("validate-release-config")
+        elif path.endswith(("/justfile", ".just")):
+            # The root justfile imports the native modules too.
+            return VERIFICATION
+        elif path.startswith(("rust/", "streaming/", "video/", ".cargo/", ".agents/", ".claude/")) or path in {
+            "Cargo.lock",
+            "Cargo.toml",
+            "AGENTS.md",
+            "CLAUDE.md",
+        }:
+            # Python installs released wheels, so native sources cannot affect these tests.
+            continue
+        else:
+            return VERIFICATION
+        if Path(path).name == "CHANGELOG.md":
+            jobs.add("validate-release-config")
+    return jobs
+
+
+def selected_jobs(paths: set[str] | None, checks: Checks, *, main_push: bool, skip_staging: bool) -> set[str]:
+    # Every merge runs the Python baseline. The Pages workflow owns docs on main.
+    verification = VERIFICATION - {"docs"} if main_push else verification_jobs(paths)
+    jobs = checks.lint_jobs() | verification
+    if skip_staging:
+        jobs.discard("staging")
+    return jobs
+
+
 def gate_errors(selected: set[str], needs: Mapping[str, Mapping[str, object]]) -> list[str]:
     """Require a success for every selected job and an explicit skip for every other job."""
     errors = []
     required = {"fork-check", "select"}
-    if not selected <= ALL or set(needs) != ALL | required:
+    jobs = LINT_JOBS | VERIFICATION
+    if not selected <= jobs or set(needs) != jobs | required:
         errors.append("Selector and required-job inventory disagree")
-    for job in sorted(ALL | required):
+    for job in sorted(jobs | required):
         expected = "success" if job in selected or job in required else "skipped"
         result = needs.get(job, {}).get("result")
         if result != expected:
@@ -174,7 +245,10 @@ def main() -> None:
     parser.add_argument("--gate", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.gate:
-        errors = gate_errors(set(json.loads(os.environ["SELECTED"])), json.loads(os.environ["NEEDS"]))
+        selected = json.loads(os.environ["SELECTED"])
+        if not isinstance(selected, list):
+            sys.exit("Expected a list of selected jobs")
+        errors = gate_errors(set(selected), json.loads(os.environ["NEEDS"]))
         if errors:
             sys.exit("\n".join(errors))
         return
@@ -182,10 +256,18 @@ def main() -> None:
     paths = None if args.all else changed_paths(args.base, args.head, direct=args.direct)
     checks = select(paths)
     print("Lint:", checks)
+    jobs = selected_jobs(
+        paths,
+        checks,
+        main_push=os.environ.get("GITHUB_EVENT_NAME") == "push",
+        skip_staging=os.environ.get("SKIP_STAGING") == "true",
+    )
+    if args.explain:
+        print("Selected jobs:", ", ".join(sorted(jobs)) or "none")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a") as stream:
             print("lint=" + json.dumps(asdict(checks) | {"machete": checks.machete}), file=stream)
-            print("jobs=" + json.dumps(sorted(checks.lint_jobs())), file=stream)
+            print("jobs=" + json.dumps(sorted(jobs)), file=stream)
     if not args.explain:
         lint(checks, install_tools=args.install_tools)
 

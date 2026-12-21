@@ -199,8 +199,7 @@ fn build_pipeline_ready<P: CreatePipeline>(
             .map_err(|e| VideoError::Config(format!("failed to link WHIP branch {i}: {e}")))?;
     }
 
-    gst::debug_bin_to_dot_file(
-        &pipeline,
+    pipeline.debug_to_dot_file(
         gst::DebugGraphDetails::ALL,
         format!("pipeline-{}-NULL", src.tag()),
     );
@@ -279,8 +278,7 @@ fn build_pipeline_ready<P: CreatePipeline>(
         );
     }
 
-    gst::debug_bin_to_dot_file(
-        &pipeline,
+    pipeline.debug_to_dot_file(
         gst::DebugGraphDetails::ALL,
         format!("pipeline-{}-PLAYING", src.tag()),
     );
