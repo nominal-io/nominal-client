@@ -11,15 +11,21 @@
     }
 
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $release = Invoke-RestMethod 'https://api.github.com/repos/nominal-io/nominal-client-rs/releases/latest'
-    if ($release.tag_name -notmatch '^nominal-v[0-9]') {
-        throw "Unexpected latest release: $($release.tag_name)"
+    $asset = $null
+    foreach ($repo in 'nominal-client', 'nominal-client-rs') {
+        for ($page = 1; ; $page++) {
+            $releases = Invoke-RestMethod "https://api.github.com/repos/nominal-io/$repo/releases?per_page=100&page=$page"
+            foreach ($release in $releases) {
+                if ($release.draft -or $release.prerelease -or $release.tag_name -notmatch '^nominal-v[0-9]+\.[0-9]+\.[0-9]+$') { continue }
+                $name = "nomctl-$($release.tag_name -replace '^nominal-', '')-x86_64-pc-windows-msvc.zip"
+                $asset = $release.assets | Where-Object { $_.name -eq $name } | Select-Object -First 1
+                if ($asset) { break }
+            }
+            if ($asset -or $releases.Count -lt 100) { break }
+        }
+        if ($asset) { break }
     }
-    $name = "nomctl-$($release.tag_name -replace '^nominal-', '')-x86_64-pc-windows-msvc.zip"
-    $asset = $release.assets | Where-Object { $_.name -eq $name } | Select-Object -First 1
-    if (-not $asset) {
-        throw "Release artifact $name is unavailable. It may still be building; try again shortly."
-    }
+    if (-not $asset) { throw 'No published Windows x64 nomctl archive found.' }
     $destination = $env:NOMCTL_INSTALL_DIR
     if (-not $destination) { $destination = Join-Path $env:LOCALAPPDATA 'nomctl\bin' }
     $temporary = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
