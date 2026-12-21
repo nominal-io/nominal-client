@@ -63,7 +63,7 @@ Documentation = "https://docs.nominal.io"
 Repository = "https://github.com/nominal-io/nominal-client"
 
 [tool.uv]
-default-groups = ["dev"]
+default-groups = ["dev", "sdk"]
 # Prefer a single version across workspace members and Python versions where possible.
 fork-strategy = "fewest"
 
@@ -73,6 +73,8 @@ members = ["python/packages/*"]
 exclude = ["streaming/py-nominal-streaming", "video"]
 
 [dependency-groups]
+# Keep the published wheels installed when contributors sync after `just install`.
+sdk = ["nominal[compute,ibis,mis,tdms,video]"]
 dev = [
     "coverage[toml]>=7.0.0",
     "mypy>=2.4.0,<3",

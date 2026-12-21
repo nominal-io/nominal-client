@@ -1818,6 +1818,7 @@ wheels = [
 name = "nominal"
 version = "1.192.1"
 source = { editable = "." }
+default-groups = ["dev", "sdk"]
 dependencies = [
     { name = "certifi" },
     { name = "click" },
@@ -1904,6 +1905,9 @@ rust-docs = [
     { name = "sphinx-copybutton", marker = "python_full_version >= '3.12'" },
     { name = "sphinx-design", marker = "python_full_version >= '3.12'" },
     { name = "sphinx-rustdoc", marker = "python_full_version >= '3.12'" },
+]
+sdk = [
+    { name = "nominal", extra = ["compute", "ibis", "mis", "tdms", "video"] },
 ]
 sphinx = [
     { name = "docutils", marker = "python_full_version >= '3.12'" },
@@ -2015,6 +2019,7 @@ rust-docs = [
     { name = "sphinx-design", marker = "python_full_version >= '3.12'", specifier = ">=0.7.0" },
     { name = "sphinx-rustdoc", marker = "python_full_version >= '3.12'", git = "https://github.com/nominal-io/sphinx-rustdoc" },
 ]
+sdk = [{ name = "nominal", extras = ["compute", "ibis", "mis", "tdms", "video"], editable = "." }]
 sphinx = [
     { name = "docutils", marker = "python_full_version >= '3.12'", specifier = "<0.23" },
     { name = "nominal-sphinx-theme", marker = "python_full_version >= '3.12'", git = "https://github.com/nominal-io/nominal-sphinx-theme" },

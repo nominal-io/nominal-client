@@ -57,7 +57,19 @@ The Pages workflow builds the Python docs on main.
 
 ## Python
 
-We use `uv` for packaging and developing. This repository is a uv workspace: the root package is `nominal`, and extension distributions live in `python/packages/`. Add a dependency with `uv add dep`, `uv add --dev dep` for a dev dependency, or `uv add --package PACKAGE dep` when the dependency belongs to a workspace package.
+Run `uv sync` or `just install` at the root. Both install the SDK extras and
+keep the published streaming and video wheels installed across syncs.
+You can work on the Python SDK without installing Rust or GStreamer.
+Running video streams requires the [GStreamer runtime](https://github.com/nominal-io/nominal-client/blob/main/video/README.md#prerequisites-gstreamer).
+
+The full Python development environment supports macOS 15+ on Apple Silicon,
+Ubuntu 22.04+ on x86-64 or ARM64, and Windows x64. The Linux video wheels
+require glibc 2.35 or newer. Video remains optional for users installing
+`nominal` from PyPI.
+
+The root package is `nominal`. Extension distributions live in `python/packages/`.
+Use `uv add dep` for an SDK dependency, `uv add --dev dep` for a development tool,
+or `uv add --package PACKAGE dep` for a workspace member.
 
 The root `uv.lock` also pins the native binding and Rust documentation tools.
 Both bindings share Maturin through the `bindings` group. Use
@@ -78,6 +90,12 @@ We use `ruff` for formatting and imports, `mypy` for static typing, and `pytest`
 `just verify` runs Python checks and unit tests with the published streaming and
 video wheels on supported platforms. It does not compile Rust. To include live tests, use
 `just verify-e2e <profile>` (Nominal developers only).
+
+To test a packaged release, put the SDK, Ibis, TDMS, and compatible native wheels
+for your platform in a clean directory. Run `just test-wheels path/to/wheels/*.whl`.
+The recipe installs locked third-party dependencies in a temporary environment,
+then resolves the SDK extras from the supplied wheels with registry access disabled.
+It leaves the root environment unchanged.
 
 As a rule, all tools should be configured via pyproject.toml, and should prefer configuration over parameters for project information. For example, `uv run mypy` should work without having to run `uv run mypy nominal`.
 

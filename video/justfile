@@ -21,7 +21,7 @@ verify: check test
 
 # Install the SDK and rebuild the local extension from the root lockfiles.
 dev:
-    uv sync --project .. --locked --group bindings --no-install-package nominal-video
+    uv sync --project .. --locked --no-group sdk --group bindings --no-install-package nominal-video
     {{run}} maturin develop --uv --locked --profile dev
 
 # Build and verify the Rust archive without uploading it.
