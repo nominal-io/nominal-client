@@ -129,7 +129,7 @@ pub async fn handle(cmd: AssetCommands, client: NominalClient) -> anyhow::Result
             labels,
             properties,
         } => {
-            let query = build_asset_query(substrings, labels, properties)?;
+            let query = build_asset_query(substrings, labels, properties);
             let assets = client
                 .assets()
                 .search(query)
@@ -306,23 +306,21 @@ fn build_asset_query(
     substrings: Vec<String>,
     labels: Vec<String>,
     properties: Vec<String>,
-) -> anyhow::Result<AssetQuery> {
+) -> AssetQuery {
     let mut filters: Vec<AssetQuery> = Vec::new();
     filters.extend(substrings.into_iter().map(AssetQuery::substring_match));
     filters.extend(labels.into_iter().map(AssetQuery::label));
-    if !properties.len().is_multiple_of(2) {
-        anyhow::bail!("--property requires KEY VALUE pairs");
-    }
+    let (pairs, _) = properties.as_chunks::<2>();
     filters.extend(
-        properties
-            .chunks(2)
-            .map(|p| AssetQuery::property(p[0].clone(), p[1].clone())),
+        pairs
+            .iter()
+            .map(|[key, value]| AssetQuery::property(key, value)),
     );
-    Ok(match filters.len() {
+    match filters.len() {
         0 => AssetQuery::search_text(""),
         1 => filters.into_iter().next().unwrap(),
         _ => AssetQuery::and(filters),
-    })
+    }
 }
 
 fn data_source_kind(ds: &nominal::core::DataSource) -> &'static str {
