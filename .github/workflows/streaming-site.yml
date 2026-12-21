@@ -29,6 +29,7 @@ permissions:
 
 jobs:
   site:
+    name: Docs
     uses: ./.github/workflows/rust-docs.yml
     with:
       project: streaming

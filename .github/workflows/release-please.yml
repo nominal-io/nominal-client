@@ -15,6 +15,7 @@ name: release-please
 
 jobs:
   release-please:
+    name: Release / Update Python PR
     runs-on: depot-ubuntu-24.04-small
     env:
       # `if:` cannot read the secrets context, so resolve availability here.

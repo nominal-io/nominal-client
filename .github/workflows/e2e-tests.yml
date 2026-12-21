@@ -3,7 +3,7 @@
 # The file-upload-e2e Azure leg additionally requires E2E_NOMINAL_AZURE_STAGING_API_KEY /
 # E2E_NOMINAL_AZURE_STAGING_WORKSPACE_RID.
 
-name: E2E Tests (Staging)
+name: Staging tests
 
 on:
   push:
@@ -20,16 +20,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  fork-check:
-    uses: ./.github/workflows/fork-check.yml
-
   e2e-tests:
-    name: E2E Tests
+    name: Staging / Test Python SDK
+    if: &trusted github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
-
-    # Fork PRs don't have access to secrets; the fork check stops them here.
-    needs: fork-check
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -79,12 +74,10 @@ jobs:
             -v
 
   migration-e2e-tests:
-    name: Migration E2E Tests
+    name: Staging / Test migrations
+    if: *trusted
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
-
-    # Fork PRs don't have access to secrets; the fork check stops them here.
-    needs: fork-check
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -158,22 +151,20 @@ jobs:
   # exercised directly. Scope is intentionally narrow — Azure staging's broader e2e suite is flaky
   # (unrelated failures), so only these tests run here; broaden later if that changes.
   file-upload-e2e:
-    name: File Upload E2E (${{ matrix.env.name }})
+    name: Staging / Test uploads (${{ matrix.env.name }})
+    if: *trusted
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
-
-    # Fork PRs don't have access to secrets; the fork check stops them here.
-    needs: fork-check
 
     strategy:
       fail-fast: false
       matrix:
         env:
-          - name: aws
+          - name: AWS
             base_url: https://api-staging.gov.nominal.io/api
             token_secret: E2E_NOMINAL_STAGING_API_KEY
             workspace_secret: E2E_NOMINAL_STAGING_WORKSPACE_RID
-          - name: azure
+          - name: Azure
             base_url: https://api-staging.azure.nominal.io/api
             token_secret: E2E_NOMINAL_AZURE_STAGING_API_KEY
             workspace_secret: E2E_NOMINAL_AZURE_STAGING_WORKSPACE_RID

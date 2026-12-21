@@ -1,4 +1,4 @@
-name: Build and deploy docs site to Pages
+name: Python SDK docs
 
 on:
   push:
@@ -19,14 +19,11 @@ permissions:
   statuses: write
 
 jobs:
-  fork-check:
-    uses: ./.github/workflows/fork-check.yml
-
-  # Build job
   build:
-    name: Build github pages
-    needs: fork-check
+    name: Docs / Build & test Python SDK
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: depot-ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -82,13 +79,14 @@ jobs:
 
   # Deployment job
   deploy:
-    name: Deploy github pages
+    name: Docs / Deploy Python SDK
     # Disallow running deployment for pull requests and for forked repositories
     if: github.repository_owner == 'nominal-io' && github.ref == 'refs/heads/main'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: depot-ubuntu-24.04-small
+    timeout-minutes: 10
     needs: build
     steps:
       - name: Deploy to GitHub Pages
