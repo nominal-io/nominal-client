@@ -34,7 +34,8 @@ dependencies = [
     # Backports `override` (stdlib in 3.12) and `deprecated` (stdlib in 3.13, added here in 4.5)
     "typing-extensions>=4.5,<5",
     "pandas>=2.0.0",
-    "polars>=1.0.0",
+    # 1.34 supports mixed compressed and uncompressed buffers in Arrow exports.
+    "polars>=1.34.0",
     "python-dateutil>=2.8.2",
     "pyyaml>=6.0",
     "requests>=2.32.0",

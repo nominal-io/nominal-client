@@ -6,6 +6,7 @@ by the caller. Joining and concatenation happen on those integers so nearby samp
 """
 
 import itertools
+import logging
 from collections.abc import Mapping, Sequence
 from typing import BinaryIO
 
@@ -13,7 +14,14 @@ import polars as pl
 from nominal.core.channel import Channel, ChannelDataType
 from nominal.ts import Epoch, Iso8601, Relative, _AnyExportableTimestampType, _SecondsNanos, _to_typed_timestamp_type
 
-POLARS_TYPES = {ChannelDataType.INT: pl.Int64, ChannelDataType.DOUBLE: pl.Float64, ChannelDataType.STRING: pl.String}
+logger = logging.getLogger(__name__)
+
+POLARS_TYPES = {
+    ChannelDataType.INT: pl.Int64,
+    ChannelDataType.DOUBLE: pl.Float64,
+    ChannelDataType.STRING: pl.String,
+    ChannelDataType.LOG: pl.String,
+}
 """Column type for each exportable channel type. Channels of any other type are not exported."""
 
 
@@ -59,21 +67,28 @@ def _native_clock_frames(points: pl.DataFrame, names: Sequence[str], time_col: s
     return frames
 
 
-def _exact_float(integers: pl.Series, channel: str) -> pl.Series:
-    """Convert integers to ``Float64``, raising if any value would be rounded."""
-    floating = integers.cast(pl.Float64)
-    if not floating.cast(pl.Int64, strict=False).equals(integers):
-        raise ValueError(f"Channel {channel!r} mixes floats and integers that lose precision in Float64")
-    return floating
+def _cast_values(values: pl.Series, dtype: type[pl.DataType], channel: str) -> pl.Series:
+    """Warn on rounding or truncation, but never replace an unconvertible sample with a null."""
+    if values.dtype == dtype:
+        return values
+    if not (values.dtype.is_numeric() and dtype.is_numeric()):
+        return values.cast(dtype)
+
+    converted = values.cast(dtype, strict=False)
+    if converted.null_count() > values.null_count():
+        raise ValueError(f"Channel {channel!r} contains values that cannot be converted to {dtype}")
+    if not converted.cast(values.dtype, strict=False).equals(values):
+        logger.warning("Channel %r lost precision converting from %s to %s", channel, values.dtype, dtype)
+    return converted
 
 
 def _restore_numeric_values(points: pl.DataFrame, channel: str) -> pl.DataFrame:
-    """Choose one exact dtype for a channel whose physical type changed between samples."""
+    """Keep integer-only samples as Int64 and use Float64 for a mix of integers and floats."""
     integers = points["integer_value"]
     if points["value"].null_count() == points.height:
         return points.drop("value").rename({"integer_value": "value"})
     if integers.null_count() != points.height:
-        points = points.with_columns(pl.coalesce("value", _exact_float(integers, channel)).alias("value"))
+        points = points.with_columns(pl.coalesce("value", _cast_values(integers, pl.Float64, channel)).alias("value"))
     return points.drop("integer_value")
 
 
@@ -102,8 +117,7 @@ def read_raw_frames(
             stored as both integers and floats.
 
     Raises:
-        ValueError: If a mixed-type channel cannot be held in one column without rounding, or a
-            joined result has two samples for the same channel and timestamp.
+        ValueError: If a joined result has two samples for the same channel and timestamp.
     """
     names = [ch.name for ch in channels]
     columns = None
@@ -137,36 +151,42 @@ def read_raw_frames(
 
 
 def read_compute_frames(
-    file: BinaryIO, channels: Mapping[str, Channel], time_col: str, joined: bool
+    file: BinaryIO,
+    channels: Mapping[str, Channel],
+    time_col: str,
+    joined: bool,
+    reserved_names: frozenset[str] = frozenset(),
 ) -> list[pl.DataFrame]:
     """Turn one compute result into a single typed frame, or no frame for an empty unjoined result.
 
     Args:
-        file: Gzipped CSV whose columns are named by the keys of ``channels``. A channel that
+        file: Arrow IPC file whose columns are named by the keys of ``channels``. A channel that
             matched several series has one column per series, named ``<key>_<tag values>``.
         channels: Requested channels keyed by their column name in the file.
         time_col: Name for the integer nanosecond timestamp column.
         joined: Whether an empty result should still yield a frame with the requested columns.
+        reserved_names: Names a tag expansion cannot use, even if they are absent from this job.
 
     Raises:
-        ValueError: If a per-series column would take the name of another requested channel.
+        ValueError: If a per-series column would take the name of another requested channel
+            or a numeric value cannot be converted to the reported type.
     """
     schema = {ch.name: POLARS_TYPES[ch.data_type] for ch in channels.values() if ch.data_type is not None}
-    csv = pl.read_csv(file, infer_schema_length=0, schema_overrides={"timestamp": pl.Int64}, raise_if_empty=False)
-    if csv.is_empty():
+    frame = pl.read_ipc(file, memory_map=False)
+    if frame.is_empty():
         return [pl.DataFrame(schema={time_col: pl.Int64, **schema})] if joined else []
-    columns = [pl.col("timestamp").alias(time_col)]
-    for column in csv.columns:
+    columns = [frame["timestamp"].alias(time_col)]
+    for column in frame.columns:
         if column == "timestamp":
             continue
         # Compute appends tag values to the wire ID, including for channel names that contain underscores.
         wire_name, separator, tags = column.partition("_")
         name = channels[wire_name].name
         output_name = name + separator + tags
-        if separator and output_name in schema:
+        if separator and (output_name in schema or output_name in reserved_names):
             raise ValueError(f"Tag-expanded column {output_name!r} matches a requested channel name")
-        columns.append(pl.col(column).cast(schema[name]).alias(output_name))
-    return [_wide_frame(csv.select(columns), time_col, schema)]
+        columns.append(_cast_values(frame[column], schema[name], output_name).alias(output_name))
+    return [_wide_frame(pl.DataFrame(columns), time_col, schema)]
 
 
 def join_window(results: Sequence[tuple[str | None, list[pl.DataFrame]]], time_col: str) -> pl.DataFrame:
@@ -180,8 +200,7 @@ def join_window(results: Sequence[tuple[str | None, list[pl.DataFrame]]], time_c
         time_col: Name of the integer nanosecond timestamp column shared by every frame.
 
     Raises:
-        ValueError: If two jobs return the same column, or a channel's slices mix integers and
-            floats that cannot share a column without rounding.
+        ValueError: If two jobs return the same column.
     """
     groups = []
     # The planner submits each channel's time slices consecutively. Multi-channel jobs
@@ -198,8 +217,7 @@ def join_window(results: Sequence[tuple[str | None, list[pl.DataFrame]]], time_c
             for i, frame in enumerate(frames):
                 values = frame[name]
                 if values.dtype != dtype:
-                    values = _exact_float(values, name) if has_float else values.cast(pl.Int64)
-                    frames[i] = frame.with_columns(values)
+                    frames[i] = frame.with_columns(_cast_values(values, dtype, name))
         groups.append(pl.concat(frames, how="diagonal"))
     if len(groups) == 1:
         return groups[0]

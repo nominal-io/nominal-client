@@ -167,19 +167,38 @@ def _estimate_response(
         return _bucket_estimate(
             labels, [sum(b.count_by_category_index.values()) for b in labels], span_ns, bucket_count, budget
         )
+    single: (
+        execution_results_pb2.OptionalNumericSampleResult
+        | execution_results_pb2.OptionalCategoricalSampleResult
+        | execution_results_pb2.OptionalLogSampleResult
+        | None
+    )
+    if series.HasField("numeric_sample"):
+        single = series.numeric_sample
+    elif series.HasField("categorical_sample"):
+        single = series.categorical_sample
+    elif series.HasField("log_sample"):
+        single = series.log_sample
+    else:
+        single = None
+    if single is not None:
+        return _sample_estimate([single.sample.timestamp] if single.HasField("sample") else [], False, span_ns, budget)
+
+    samples: (
+        numeric_results_pb2.NumericSamples
+        | categorical_results_pb2.CategoricalSamples
+        | categorical_results_pb2.LogSamples
+    )
     if series.HasField("numeric_samples"):
         samples = series.numeric_samples
-        return _sample_estimate([p.timestamp for p in samples.samples], bool(samples.next_page_token), span_ns, budget)
-    if series.HasField("categorical_samples"):
-        categories = series.categorical_samples
-        return _sample_estimate(
-            [p.timestamp for p in categories.samples], bool(categories.next_page_token), span_ns, budget
-        )
-    if series.HasField("numeric_sample") or series.HasField("categorical_sample"):
-        single = series.numeric_sample if series.HasField("numeric_sample") else series.categorical_sample
-        return _sample_estimate([single.sample.timestamp] if single.HasField("sample") else [], False, span_ns, budget)
-    logger.warning("Unrecognized compute response type: %s", series.WhichOneof("kind"))
-    return None
+    elif series.HasField("categorical_samples"):
+        samples = series.categorical_samples
+    elif series.HasField("log_samples"):
+        samples = series.log_samples
+    else:
+        logger.warning("Unrecognized compute response type: %s", series.WhichOneof("kind"))
+        return None
+    return _sample_estimate([p.timestamp for p in samples.samples], bool(samples.next_page_token), span_ns, budget)
 
 
 def sample_sizes(
