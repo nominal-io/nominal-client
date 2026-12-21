@@ -2,7 +2,7 @@
 name = "nominal-cli"
 version = "0.8.2"
 edition = "2024"
-rust-version = "1.91"
+rust-version.workspace = true
 license = "Apache-2.0"
 description = "CLI for automating Nominal workflows"
 homepage = "https://nominal.io"

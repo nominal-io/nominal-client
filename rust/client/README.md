@@ -3,6 +3,9 @@
 The canonical Nominal Rust SDK.
 
 ### Install
+
+Use Rust 1.91 or later.
+
 ```sh
 cargo add nominal
 ```
