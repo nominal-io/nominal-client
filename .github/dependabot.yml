@@ -1,0 +1,36 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      external-deps:
+        update-types: [minor, patch]
+    ignore:
+      # Upgrade generated API bindings together across Python and Rust.
+      - dependency-name: "nominal-api*"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+          - version-update:semver-patch
+      # Keep the Message and interceptor types compatible with nominal-api-proto.
+      - dependency-name: prost
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: tonic
+        update-types: [version-update:semver-major, version-update:semver-minor]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
