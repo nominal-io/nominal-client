@@ -52,22 +52,30 @@ jobs:
           # Using fromJSON since github refnames don't provide the release-please
           # branch, which is what this next commit needs to be based off of
           ref: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+          fetch-depth: 0
           token: ${{ secrets.NOMBOT_CLASSIC_PERSONAL_ACCESS_TOKEN }}
 
       - name: Install uv
         if: ${{ steps.release.outputs.pr }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.8.x"
+          version: "0.13.4"
 
-      - name: Sync uv.lock to release PR
+      - name: Sync release dependencies and uv.lock
         if: ${{ steps.release.outputs.pr }}
         run: |
           set -euo pipefail
-          if uv lock --check; then
-            echo "uv.lock already in sync with pyproject.toml"
-            exit 0
+          # Only an existing root SDK release can pick up native patches.
+          git merge-base --is-ancestor "$GITHUB_SHA" HEAD
+          current=$(git show "$GITHUB_SHA:.release-please-manifest.json" | jq -er '.["."]')
+          proposed=$(jq -er '.["."]' .release-please-manifest.json)
+          if [[ "$current" != "$proposed" ]]; then
+            git show "$GITHUB_SHA:ci/release/adopt_native.py" > "$RUNNER_TEMP/adopt_native.py"
+            uv run --no-project --python ">=3.11" python "$RUNNER_TEMP/adopt_native.py" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
-          uv lock
-          git -c user.name=NomBot -c user.email=117409387+nominal-bot@users.noreply.github.com commit -m "chore: update uv.lock" uv.lock
+          # Adoption already resolved and verified its lock. Otherwise sync the release version.
+          if git diff --quiet -- pyproject.toml; then uv lock; fi
+          git diff --quiet -- pyproject.toml uv.lock && exit 0
+          git -c user.name=NomBot -c user.email=117409387+nominal-bot@users.noreply.github.com \
+            commit -m "chore: sync SDK release dependencies" -- pyproject.toml uv.lock
           git push

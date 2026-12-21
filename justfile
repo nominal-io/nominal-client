@@ -180,6 +180,10 @@ verify-e2e profile: install check test (test-e2e profile)
 build:
     uv build --all-packages
 
+# Prepare an urgent SDK pin update for a published binding (streaming or video).
+adopt-native binding:
+    uv run --no-project --python ">=3.11" python ci/release/adopt_native.py {{quote(binding)}}
+
 # Clear cached builds of the Python SDK packages.
 clean:
     uv cache clean nominal nominal-tdms nominal-ibis

@@ -117,6 +117,22 @@ uv run pytest python/tests/e2e --auth-token AUTH_TOKEN [--base-url BASE_URL]
 
 or with `just test-e2e-token <token>`.
 
+### Native dependency updates
+
+Release Please batches published streaming and video patches into the next Python
+SDK release PR. Each update uses the version in the binding's `Cargo.toml`.
+Review the exact pins in `pyproject.toml` and the wheel hashes in `uv.lock`.
+An extension-only release keeps the existing pins.
+
+For an urgent fix or a minor or major update, run `just adopt-native streaming`
+or `just adopt-native video` from a clean branch after publication. The command
+updates only the chosen pin and refreshes the lockfile. If a platform wheel or
+the streaming crate is missing, wait for publication to finish and retry.
+
+Run `just verify` and submit both files in one PR. Use a `fix(python):` title
+for an urgent compatible fix so Release Please can propose a patch if no SDK
+release is pending. Review and merge the SDK release PR through the usual process.
+
 ## Rust
 
 The SDK, CLI, streaming crates, and video crate share the root `Cargo.toml`
