@@ -27,6 +27,12 @@ updates:
       # Upgrade the GStreamer bindings together because nominal_video exposes their Rust types.
       - dependency-name: "gstreamer*"
         update-types: [version-update:semver-major, version-update:semver-minor]
+      # parking_lot 0.13 requires Rust 1.95. The SDK and CLI support Rust 1.91.
+      - dependency-name: parking_lot
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      # Review Avro writer API and empty-file behavior before upgrading.
+      - dependency-name: apache-avro
+        update-types: [version-update:semver-major, version-update:semver-minor]
 
   - package-ecosystem: github-actions
     directory: "/"
