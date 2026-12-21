@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from affected import LINT_JOBS, VERIFICATION, Checks, gate_errors, select, selected_jobs, verification_jobs
+from affected import LINT_JOBS, NATIVE_JOBS, VERIFICATION, Checks, gate_errors, select, selected_jobs, verification_jobs
 from changes import changed_paths
 
 
@@ -49,6 +49,24 @@ class VerificationTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(verification_jobs({"python/docs/guide.md", path}), VERIFICATION)
 
+    def test_rust_jobs(self) -> None:
+        """SDK and CLI tests follow Cargo consumers. PR docs run independently of the push producer."""
+
+        def jobs(path: str, *, push: bool = False) -> set[str]:
+            return selected_jobs({path}, select({path}), main_push=push, skip_staging=False)
+
+        self.assertEqual(jobs("rust/client/nominal-cli/src/main.rs"), {"lint-rust", "rust", "rust-docs"})
+        self.assertEqual(jobs("rust/client/nominal/src/lib.rs"), {"lint-rust", "rust", "rust-docs"})
+        self.assertEqual(jobs("streaming/nominal-streaming/src/lib.rs"), LINT_JOBS | {"rust", "rust-docs"})
+        self.assertNotIn("rust", jobs("streaming/py-nominal-streaming/src/lib.rs"))
+        self.assertNotIn("rust", jobs("video/src/lib.rs"))
+        self.assertEqual(jobs("rust/client/docs/index.md"), {"rust-docs"})
+        self.assertEqual(jobs(".github/workflows/rust-docs.yml"), {"lint-config", "rust-docs"})
+        self.assertIn("rust-docs", jobs("uv.lock"))
+        self.assertNotIn("rust", jobs("uv.lock"))
+        self.assertNotIn("rust-docs", jobs("rust/client/nominal/src/lib.rs", push=True))
+        self.assertIn("rust", jobs("rust/client/nominal/src/lib.rs", push=True))
+
     def test_event_plan(self) -> None:
         """Pushes retain baseline checks and Dependabot PRs skip only secret-dependent staging."""
         paths = {"python/docs/guide.md"}
@@ -57,7 +75,7 @@ class VerificationTests(unittest.TestCase):
             {"python", "build-packages", "validate-release-config", "staging"},
         )
         full = selected_jobs(None, select(None), main_push=False, skip_staging=False)
-        self.assertEqual(full, LINT_JOBS | VERIFICATION)
+        self.assertEqual(full, LINT_JOBS | VERIFICATION | NATIVE_JOBS)
         self.assertEqual(selected_jobs(None, select(None), main_push=False, skip_staging=True), full - {"staging"})
 
 
@@ -152,8 +170,8 @@ class LintTests(unittest.TestCase):
 class ApprovalTests(unittest.TestCase):
     def test_required_check(self) -> None:
         """Only planned skips pass. Missing, failed or cancelled jobs block approval."""
-        selected = {"lint-python", "python", "docs", "staging"}
-        results = {job: {"result": "skipped"} for job in LINT_JOBS | VERIFICATION}
+        selected = {"lint-python", "python", "docs", "staging", "rust", "rust-docs"}
+        results = {job: {"result": "skipped"} for job in LINT_JOBS | VERIFICATION | NATIVE_JOBS}
         results["fork-check"] = {"result": "success"}
         results["select"] = {"result": "success"}
         self.assertEqual(gate_errors(set(), results), [])

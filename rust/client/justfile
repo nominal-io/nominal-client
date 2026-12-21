@@ -10,7 +10,12 @@ build:
 
 # Run Rust SDK and CLI tests, including doctests.
 test:
-    cargo test --locked -p nominal -p nominal-cli --all-features
+    cargo test --locked -p nominal -p nominal-cli --all-features --all-targets
+    cargo test --locked -p nominal --all-features --doc
+
+# Test nomctl without rerunning the SDK test suite.
+test-cli:
+    cargo test --locked -p nominal-cli --all-features --all-targets
 
 # Check formatting and lint the Rust SDK and CLI.
 check:
