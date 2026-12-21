@@ -70,9 +70,10 @@ With Maturin already on `PATH`, you can also run
 ### Candidate checks
 
 On pull requests to main and pushes to main, SDK checks select a single Linux
-x86-64 wheel for changes to video, the SDK video adapter or shared build
-inputs. Changes affecting the Rust crate also run `just video::test-rust` in
-parallel. The released SDK dependency stays pinned in the ordinary Python jobs.
+x86-64 wheel for changes to video, the SDK video adapter, the shared SDK
+exceptions module or shared build inputs. Changes affecting the Rust crate
+also run `just video::test-rust` in parallel. Ordinary Python jobs keep using
+the released SDK dependencies.
 
 Ubuntu 22.04 and 24.04 download the same wheel and run their tests in parallel.
 Ubuntu 24.04 requires a working WHIP publisher and RTSP reader.
@@ -81,7 +82,8 @@ Physical camera tests still need a runner with `/dev/video0`.
 To check a local build, keep exactly one wheel in `video/dist/` and run
 `just video::test-wheel manylinux_2_35_x86_64` with its platform tag.
 The recipe uses Bash and a temporary Python 3.11 environment. It checks
-the installed SDK adapter and native extension outside the checkout.
+the installed SDK adapter outside the checkout and compares the installed
+extension, Python wrappers and type stubs with the wheel.
 Set `NV_TEST_REQUIRE_MEDIA=1` to require both endpoints described above.
 
 For coordinated releases, first install the staged SDK with its video extra

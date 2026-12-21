@@ -28,6 +28,7 @@ VIDEO_WHEEL_INPUTS = VIDEO_CI_INPUTS | {
     "video/CHANGELOG.md",
     "video/README.md",
     "python/nominal/core/video.py",
+    "python/nominal/exceptions/__init__.py",
     "python/tests/experimental/test_video_stream.py",
     "python/tests/__init__.py",
     "python/tests/conftest.py",

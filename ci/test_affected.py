@@ -113,6 +113,7 @@ class VerificationTests(unittest.TestCase):
                 ({"python/tests/conftest.py"}, {"video"}),
                 ({"python/tests/__init__.py"}, {"video"}),
                 ({"python/nominal/core/video.py"}, {"video"}),
+                ({"python/nominal/exceptions/__init__.py"}, {"video"}),
                 ({"uv.lock"}, {"video"}),
                 ({"pyproject.toml"}, {"video"}),
                 ({".github/workflows/video-wheels.yml"}, {"video"}),

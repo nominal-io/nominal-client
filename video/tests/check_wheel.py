@@ -43,6 +43,10 @@ def test_installed_wheel() -> None:
         source = video / "python"
         for path in source.rglob("*"):
             if path.suffix in {".py", ".pyi"} or path.name == "py.typed":
-                assert archive.read(path.relative_to(source).as_posix()) == path.read_bytes(), path
+                relative = path.relative_to(source)
+                candidate = archive.read(relative.as_posix())
+                assert candidate == path.read_bytes(), path
+                wrapper = installed.locate_file(relative)
+                assert candidate == wrapper.read_bytes(), wrapper
 
     print(f"{wheel.name} sha256={digest}")

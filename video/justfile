@@ -43,7 +43,7 @@ build-linux-wheel:
 
 # Exercise the release wheel in dist with a non-editable SDK in a temporary environment.
 test-wheel tag:
-    uv run --project .. --python 3.11 --locked --isolated --no-editable bash tests/check-wheel.sh {{quote(tag)}}
+    uv run --project .. --python 3.11 --locked --isolated --no-editable --no-default-groups --group dev bash tests/check-wheel.sh {{quote(tag)}}
 
 # Test a wheel already installed with the SDK in the active Python environment.
 [no-cd]

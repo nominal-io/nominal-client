@@ -257,6 +257,7 @@ jobs:
       - run: just video::test-rust
 
   video:
+    name: Video
     needs: select
     if: contains(fromJSON(needs.select.outputs.jobs), 'video')
     uses: ./.github/workflows/video-wheels.yml

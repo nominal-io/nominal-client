@@ -3,11 +3,6 @@ name: Video wheel rehearsal
 on:
   workflow_dispatch:
   workflow_call:
-    inputs:
-      full:
-        description: Also build ARM Linux and desktop wheels
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -20,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: &linux
-        arch: ${{ fromJSON((github.event_name == 'workflow_dispatch' || inputs.full) && '["x86_64","aarch64"]' || '["x86_64"]') }}
+        arch: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["x86_64","aarch64"]' || '["x86_64"]') }}
     runs-on: ${{ matrix.arch == 'aarch64' && 'depot-ubuntu-22.04-arm-8' || 'depot-ubuntu-22.04-8' }}
     env:
       PLATFORM_TAG: manylinux_2_35_${{ matrix.arch }}
@@ -59,7 +54,7 @@ jobs:
           if-no-files-found: error
 
   desktop-wheel:
-    if: github.event_name == 'workflow_dispatch' || inputs.full
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -147,7 +142,7 @@ jobs:
       NV_TEST_REQUIRE_MEDIA: "1"
     services:
       mediamtx:
-        image: bluenviron/mediamtx:1.22.1
+        image: bluenviron/mediamtx@sha256:6f34ff2cb70de9822abf090b51e9a99cebf90f763b764e2364931df9cc27219a # 1.22.1
         env:
           MTX_WEBRTCADDITIONALHOSTS: 127.0.0.1
           MTX_RTSPTRANSPORTS: tcp
