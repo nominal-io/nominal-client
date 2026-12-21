@@ -2,10 +2,13 @@
 name = "nominal_video"
 version = "0.2.3"
 edition = "2024"
+description = "Stream and route video with GStreamer, RTSP and WHIP"
+repository = "https://github.com/nominal-io/nominal-client"
 license = "Apache-2.0"
 # release-plz uses the crate's file list to find changes since the last tag.
 include = [
     "/src/**",
+    "/tests/**/*.rs",
     "/python/**/*.py",
     "/python/**/*.pyi",
     "/python/**/py.typed",

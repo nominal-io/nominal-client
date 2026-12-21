@@ -26,6 +26,10 @@ dev:
     {{run}} uv pip install --only-binary :all: --no-sources -r ../pyproject.toml
     {{run}} maturin develop --uv --locked --profile dev
 
+# Build and verify the Rust archive without uploading it.
+package-crate:
+    cargo package --locked --registry crates-io -p nominal_video
+
 # Build the source archive and release wheel.
 build:
     uv build --out-dir dist .

@@ -41,7 +41,7 @@ http-body-util = "0.1"
 inquire = "0.9"
 log = "0.4"
 nominal = { path = "rust/client/nominal", version = "0.8.2" }
-nominal-api = "0.1582.0"
+nominal-api = "0.1593.0"
 nominal-streaming = { path = "streaming/nominal-streaming", version = "0.12.1" }
 once_cell = "1"
 parking_lot = "0.12"

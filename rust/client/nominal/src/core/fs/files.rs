@@ -193,16 +193,16 @@ impl FileRevision {
     }
 }
 
-impl TryFrom<proto::ManagedFileRevision> for FileRevision {
+impl TryFrom<proto::FileRevision> for FileRevision {
     type Error = crate::Error;
 
-    fn try_from(revision: proto::ManagedFileRevision) -> Result<Self> {
-        let path = revision.path.required("ManagedFileRevision.path")?.path;
-        let (created_at, created_by) = attribution_parts(revision.created);
+    fn try_from(revision: proto::FileRevision) -> Result<Self> {
+        let path = revision.path.required("FileRevision.path")?.path;
+        // Older servers send the creation attribution at wire field 5, now named observed.
+        #[allow(deprecated)]
+        let (created_at, created_by) = attribution_parts(revision.created.or(revision.observed));
         Ok(Self {
-            #[allow(deprecated)]
             file_revision_rid: revision.file_revision_rid,
-            #[allow(deprecated)]
             file_rid: revision.file_rid,
             path,
             size_bytes: revision.size_bytes,
@@ -381,6 +381,8 @@ impl DriveFilesClient {
         let mut revisions = Vec::new();
         let mut page_token: Option<String> = None;
         loop {
+            // Older servers still require the drive RID.
+            #[allow(deprecated)]
             let request = proto::ListFileRevisionsRequest {
                 drive_rid: self.drive_rid.clone(),
                 file_rid: file_rid.to_string(),
@@ -554,6 +556,29 @@ fn put_change(path: &str, object_key: String) -> proto::FileChange {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Older servers use field 5 for creation. Prefer explicit creation metadata when present.
+    #[test]
+    #[allow(deprecated)]
+    fn revision_attribution_on_both_wire_formats() {
+        let mut msg = proto::FileRevision {
+            path: Some(proto::LogicalPath::default()),
+            observed: Some(proto::Attribution {
+                user_rid: "ri.user.1".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let revision = FileRevision::try_from(msg.clone()).unwrap();
+        assert_eq!(revision.created_by(), Some("ri.user.1"));
+
+        msg.created = Some(proto::Attribution {
+            user_rid: "ri.user.2".into(),
+            ..Default::default()
+        });
+        let revision = FileRevision::try_from(msg).unwrap();
+        assert_eq!(revision.created_by(), Some("ri.user.2"));
+    }
 
     #[test]
     fn file_change_failure_code_names_common_and_change_errors() {

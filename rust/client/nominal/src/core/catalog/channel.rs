@@ -128,6 +128,8 @@ impl From<&ApiSeriesDataType> for ChannelDataType {
             ApiSeriesDataType::Struct => Self::Struct,
             ApiSeriesDataType::Video => Self::Video,
             ApiSeriesDataType::Spatial => Self::Spatial,
+            // Preserve the previous fallback until image channels have SDK support.
+            ApiSeriesDataType::Image => Self::Unknown(t.to_string()),
             ApiSeriesDataType::Unknown(u) => Self::Unknown(u.to_string()),
         }
     }
