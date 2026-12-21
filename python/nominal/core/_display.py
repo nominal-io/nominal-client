@@ -526,6 +526,7 @@ _NODE_STYLES: dict[str, tuple[str, str, str]] = {
     "Run": ("#fee2e2", "#b91c1c", "rect"),
     "Dataset": ("#e0e7ff", "#4338ca", "cylinder"),
     "Workbook": ("#e0f2fe", "#0369a1", "rect"),
+    "Report": ("#e0f2fe", "#0369a1", "rect"),
     "Event": ("#fef3c7", "#b45309", "rounded"),
     "Checklist": ("#ccfbf1", "#0f766e", "rounded"),
     "Data review": ("#fae8ff", "#a21caf", "rounded"),

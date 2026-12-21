@@ -14,6 +14,7 @@ def _metadata(
     data_scope: scout_notebook_api.NotebookDataScope,
     *,
     title: str = "Server title",
+    notebook_type: scout_notebook_api.NotebookType = scout_notebook_api.NotebookType.WORKBOOK,
 ) -> scout_notebook_api.NotebookMetadata:
     return scout_notebook_api.NotebookMetadata(
         created_at="2026-10-07T00:00:00Z",
@@ -24,7 +25,7 @@ def _metadata(
         is_draft=False,
         labels=["flight"],
         lock=scout_notebook_api.Lock(is_locked=False),
-        notebook_type=scout_notebook_api.NotebookType.WORKBOOK,
+        notebook_type=notebook_type,
         properties={"campaign": "October"},
         title=title,
     )
@@ -157,3 +158,16 @@ def test_update_applies_server_metadata_in_place(workbook: Workbook, mock_client
 
     assert workbook.labels == ()
     assert workbook.properties == {}
+
+
+def test_report_notebook_becomes_a_report_linking_to_the_reports_page(mock_clients: MagicMock) -> None:
+    """A REPORT notebook is a report workbook, and links to the app's reports page."""
+    mock_clients.app_base_url = "https://app.example.com"
+    metadata = _metadata(
+        scout_notebook_api.NotebookDataScope(run_rids=[]), notebook_type=scout_notebook_api.NotebookType.REPORT
+    )
+
+    report = Workbook._from_conjure(mock_clients, _notebook(metadata))
+
+    assert report.workbook_type == WorkbookType.REPORT
+    assert report.nominal_url.endswith(f"/reports/{report.rid}")
