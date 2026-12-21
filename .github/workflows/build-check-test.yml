@@ -351,6 +351,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
+      - *uv
+      - name: Test release planning
+        run: >-
+          uv run --no-project --python '>=3.11' --with-requirements ci/release/requirements.txt
+          python -m unittest discover -s ci/release
       - name: Validate release config JSON
         run: |
           python3 -m json.tool release-please-config.json

@@ -144,7 +144,7 @@ def select(paths: set[str] | None) -> Checks:
             file.suffix in {".py", ".pyi", ".sh"} or file.name in {"pyproject.toml", "py.typed"}
         ):
             video = True
-        elif path.startswith("python/") or path in VIDEO_PACKAGE_TOOLS:
+        elif path.startswith(("python/", "ci/release/")) or path in VIDEO_PACKAGE_TOOLS:
             python = True
         elif path.startswith("streaming/") and (
             file.suffix in {".py", ".pyi"}
@@ -208,7 +208,7 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
             jobs.add("docs")
         elif path == ".github/workflows/e2e-tests.yml":
             jobs.add("staging")
-        elif path == ".github/workflows/release-please.yml":
+        elif path == ".github/workflows/release-please.yml" or path.startswith("ci/release/"):
             jobs.add("validate-release-config")
         elif path in VIDEO_CI_INPUTS or path in RUST_DOC_INPUTS or path in STREAMING_DOC_INPUTS:
             continue

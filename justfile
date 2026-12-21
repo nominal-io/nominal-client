@@ -13,6 +13,10 @@ mod video 'video/justfile'
 default:
     @just --list
 
+# Preview Release Please versions and dependent packages for committed changes.
+release-plan:
+    @uv run --no-project --python ">=3.11" --with-requirements ci/release/requirements.txt python ci/release/plan.py
+
 # Install the Python SDK and extensions.
 install:
     uv sync --all-packages --all-extras

@@ -55,6 +55,31 @@ diff select full coverage. Dependabot PRs skip staging because it requires secre
 Every push to main runs the Python matrix, package build, release checks and staging.
 The Pages workflow builds the Python docs on main.
 
+## Preview a coordinated release
+
+Run `just release-plan` at the root before bumping versions. You need Git history
+and release tags, Cargo, uv, and Node.js with npx. The first run downloads
+Release Please and `packaging` into the tool caches.
+
+Release Please proposes versions and release notes from conventional commits
+through `HEAD`. Review each proposal against your checkout. Uncommitted changes
+don't contribute commits. Use a clean checkout so the manifests match the history.
+
+- **BUILD** lists the proposed distributions in dependency order.
+- **TEST ONLY** lists downstream consumers. A streaming fix alone puts both
+  SDKs here.
+- **PENDING** identifies work to adopt versions proposed together. Check Python
+  pins and `uv.lock` or review the minimum Cargo version before releasing.
+
+The preview uses the Python release manifest and tags. Until native publishing
+moves here, `ci/release/native.json` records the import commits and versions for
+streaming, video, and the Rust SDK with its CLI. Check shared dependency changes
+separately. Root `Cargo.toml`, `Cargo.lock`, and `uv.lock` alone select no release.
+
+The command checks stable X.Y.Z versions and three-part Cargo caret requirements.
+It does not change the checkout, update the automated Python release PR, check
+registries, build packages, or publish.
+
 ## Python
 
 Run `uv sync` or `just install` at the root. Both install the SDK extras and

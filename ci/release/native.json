@@ -1,0 +1,17 @@
+{
+  "streaming": {
+    "sha": "d63ba97cb82eeb538b588ae7062908882dc4b47b",
+    "version": "0.12.1",
+    "packages": ["crates.io/nominal-streaming", "pypi/nominal-streaming"]
+  },
+  "video": {
+    "sha": "668af43188fd4bddaeea25cb804915a01d923855",
+    "version": "0.2.3",
+    "packages": ["crates.io/nominal_video", "pypi/nominal-video"]
+  },
+  "rust": {
+    "sha": "eece4aa984a9f10099e6d46d1dc8fc759d308b7c",
+    "version": "0.8.2",
+    "packages": ["crates.io/nominal", "crates.io/nominal-cli"]
+  }
+}
