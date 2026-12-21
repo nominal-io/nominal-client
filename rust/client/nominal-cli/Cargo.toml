@@ -37,6 +37,7 @@ url = { workspace = true }
 [build-dependencies]
 cargo_metadata = { workspace = true }
 prost-build = { workspace = true }
+prost-reflect = { workspace = true }
 protoc-bin-vendored = { workspace = true }
 serde_json = { workspace = true }
 
