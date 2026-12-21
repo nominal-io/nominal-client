@@ -12,13 +12,42 @@ from pathlib import Path
 from changes import changed_paths
 
 LINT_JOBS = {"lint-python", "lint-rust", "lint-config"}
-NATIVE_JOBS = {"rust", "rust-docs", "streaming", "bindings", "wheel", "wheel-tests", "streaming-docs"}
+NATIVE_JOBS = {
+    "rust",
+    "rust-docs",
+    "streaming",
+    "bindings",
+    "wheel",
+    "wheel-tests",
+    "streaming-docs",
+    "video",
+    "video-rust",
+}
+VIDEO_CI_INPUTS = {".github/workflows/video-wheels.yml", "video/justfile"}
+VIDEO_WHEEL_INPUTS = VIDEO_CI_INPUTS | {
+    "video/CHANGELOG.md",
+    "python/nominal/core/video.py",
+    "python/nominal/exceptions/__init__.py",
+    "python/tests/experimental/test_video_stream.py",
+    "python/tests/__init__.py",
+    "python/tests/conftest.py",
+}
 NATIVE_DOC_INPUTS = {"native-docs.just", ".github/workflows/rust-docs.yml"}
 STREAMING_DOC_INPUTS = NATIVE_DOC_INPUTS | {"streaming/README.md", ".github/workflows/streaming-site.yml"}
 RUST_DOC_INPUTS = NATIVE_DOC_INPUTS | {
     "rust/client/README.md",
     "rust/client/nominal-cli/README.md",
     ".github/workflows/rust-client-site.yml",
+}
+# These files have no native or lint consumers. Unrecognized root files still select everything.
+ROOT_METADATA_JOBS = {
+    "README.md": {"build-packages", "docs"},
+    "CHANGELOG.md": {"build-packages", "docs"},
+    "LICENSE": {"build-packages", "docs"},
+    "NOTICE": {"build-packages", "docs"},
+    ".release-please-manifest.json": {"validate-release-config"},
+    "release-please-config.json": {"validate-release-config"},
+    "skills-lock.json": set(),
 }
 VERIFICATION = {"python", "docs", "staging", "build-packages", "validate-release-config"}
 ALL_CHECKS = LINT_JOBS | NATIVE_JOBS | VERIFICATION
@@ -99,7 +128,8 @@ def select(paths: set[str] | None) -> Checks:
         if path.startswith("streaming/") and file.suffix == ".toml":
             toml = True
         if (
-            path == "native-docs.just"
+            path in ROOT_METADATA_JOBS
+            or path == "native-docs.just"
             or path.startswith(("streaming/docs/", "rust/client/docs/"))
             or file.suffix in {".md", ".rst"}
         ):
@@ -107,7 +137,7 @@ def select(paths: set[str] | None) -> Checks:
         if path in {"pyproject.toml", "uv.lock", ".python-version"}:
             binding = video = True
         elif path.startswith("video/") and (
-            file.suffix in {".py", ".pyi"} or file.name in {"pyproject.toml", "py.typed"}
+            file.suffix in {".py", ".pyi", ".sh"} or file.name in {"pyproject.toml", "py.typed"}
         ):
             video = True
         elif path.startswith("python/"):
@@ -164,8 +194,8 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
     for path in paths:
         if path.startswith("python/"):
             jobs.update(_python_jobs(path))
-        elif path in {"README.md", "CHANGELOG.md", "LICENSE", "NOTICE"}:
-            jobs.update({"build-packages", "docs"})
+        elif path in ROOT_METADATA_JOBS:
+            jobs.update(ROOT_METADATA_JOBS[path])
         elif path in {
             "CONTRIBUTING.md",
             ".github/workflows/python-docs.yml",
@@ -174,13 +204,9 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
             jobs.add("docs")
         elif path == ".github/workflows/e2e-tests.yml":
             jobs.add("staging")
-        elif path in {
-            ".release-please-manifest.json",
-            "release-please-config.json",
-            ".github/workflows/release-please.yml",
-        }:
+        elif path == ".github/workflows/release-please.yml":
             jobs.add("validate-release-config")
-        elif path in RUST_DOC_INPUTS or path in STREAMING_DOC_INPUTS:
+        elif path in VIDEO_CI_INPUTS or path in RUST_DOC_INPUTS or path in STREAMING_DOC_INPUTS:
             continue
         elif path.endswith(("/justfile", ".just")):
             # The root justfile imports the native modules too.
@@ -200,6 +226,19 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
     return jobs
 
 
+def video_jobs(paths: set[str], checks: Checks) -> set[str]:
+    """Native changes need both suites. SDK adapter edits need only the installed wheel."""
+    if "nominal_video" in checks.crates:
+        return {"video-rust", "video"}
+    if (
+        checks.video
+        or paths & VIDEO_WHEEL_INPUTS
+        or any(path.startswith("python/nominal/experimental/video/") for path in paths)
+    ):
+        return {"video"}
+    return set()
+
+
 def selected_jobs(paths: set[str] | None, checks: Checks, *, main_push: bool, skip_staging: bool) -> set[str]:
     # Every merge runs the Python baseline. The Pages workflow owns docs on main.
     verification = VERIFICATION - {"docs"} if main_push else verification_jobs(paths)
@@ -213,6 +252,8 @@ def selected_jobs(paths: set[str] | None, checks: Checks, *, main_push: bool, sk
         jobs.add("bindings")
     if checks.binding or "streaming/py-nominal-streaming/README.md" in paths:
         jobs.update({"wheel", "wheel-tests"})
+
+    jobs.update(video_jobs(paths, checks))
 
     # The docs hub builds its own artifacts on main.
     shared_docs = paths & {"pyproject.toml", "uv.lock"}

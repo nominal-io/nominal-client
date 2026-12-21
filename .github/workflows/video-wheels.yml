@@ -1,0 +1,154 @@
+name: Video wheel rehearsal
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON: "3.11"
+
+jobs:
+  linux-wheel:
+    strategy:
+      fail-fast: false
+      matrix: &linux
+        arch: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["x86_64","aarch64"]' || '["x86_64"]') }}
+    runs-on: ${{ matrix.arch == 'aarch64' && 'depot-ubuntu-22.04-arm-8' || 'depot-ubuntu-22.04-8' }}
+    env:
+      PLATFORM_TAG: manylinux_2_35_${{ matrix.arch }}
+    timeout-minutes: 35
+    steps:
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - &uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.4"
+          enable-cache: false
+      - &just
+        uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+      - &rust
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: stable
+          rustflags: ""
+          cache: false
+
+      - name: Install GStreamer headers
+        run: |
+          sudo apt-get update
+          # Request Ubuntu's libunwind explicitly so apt can replace the runner's LLVM variant.
+          sudo apt-get install -y --no-install-recommends pkg-config libunwind-dev libssl-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
+      - run: just video::build-linux-wheel
+      - &upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: video-${{ env.PLATFORM_TAG }}
+          path: video/dist/*.whl
+          if-no-files-found: error
+
+  desktop-wheel:
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: depot-macos-15
+            tag: macosx_15_0_arm64
+          - runner: depot-windows-2022-8
+            tag: win_amd64
+    runs-on: ${{ matrix.runner }}
+    env:
+      PLATFORM_TAG: ${{ matrix.tag }}
+    timeout-minutes: 35
+    steps:
+      - *checkout
+      - *uv
+      - *just
+      - *rust
+      - name: Install GStreamer on macOS
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly libnice-gstreamer
+      - name: Install GStreamer on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installers = @{
+            'gstreamer-1.0-msvc-x86_64-1.24.13.msi' = '66915d82adda34189703c36a5d2ef145d2e3afb7afc12c66fcf2ea506e2466d2'
+            'gstreamer-1.0-devel-msvc-x86_64-1.24.13.msi' = '0afb4394c2cba3999c0f5e74f28c2ac5d98f03131140e09246d4dcd60a0a0395'
+          }
+          foreach ($name in $installers.Keys) {
+            $msi = Join-Path $env:RUNNER_TEMP $name
+            curl.exe --fail --location --retry 3 "https://gstreamer.freedesktop.org/data/pkg/windows/1.24.13/msvc/$name" -o $msi
+            if ((Get-FileHash $msi).Hash -ne $installers[$name]) { throw "Invalid checksum for $name" }
+            $install = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/a `"$msi`" TARGETDIR=C:\ /qn"
+            if ($install.ExitCode -ne 0) { throw "$name failed with exit code $($install.ExitCode)" }
+          }
+          $gst = 'C:\gstreamer\1.0\msvc_x86_64'
+          "GSTREAMER_1_0_ROOT_MSVC_X86_64=$gst\" >> $env:GITHUB_ENV
+          "PKG_CONFIG=$gst\bin\pkg-config.exe" >> $env:GITHUB_ENV
+          "PKG_CONFIG_PATH=$gst\lib\pkgconfig" >> $env:GITHUB_ENV
+          "$gst\bin" >> $env:GITHUB_PATH
+
+      - run: just video::build-desktop-wheel
+      - name: Test the installed wheel and SDK outside the checkout
+        shell: bash
+        run: just video::test-wheel "$PLATFORM_TAG"
+      - *upload
+
+  ubuntu-22:
+    needs: linux-wheel
+    strategy:
+      fail-fast: false
+      matrix: *linux
+    runs-on: ${{ matrix.arch == 'aarch64' && 'depot-ubuntu-22.04-arm-8' || 'depot-ubuntu-22.04-8' }}
+    timeout-minutes: 15
+    env:
+      PLATFORM_TAG: manylinux_2_35_${{ matrix.arch }}
+      VIDEO_SUITE: ${{ github.event_name == 'pull_request' && 'smoke' || 'full' }}
+    steps: &linux-tests
+      - *checkout
+      - *uv
+      - *just
+      - name: Install Linux runtime plugins
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-nice gstreamer1.0-x
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: video-${{ env.PLATFORM_TAG }}
+          path: video/dist
+      - run: just video::test-wheel "$PLATFORM_TAG" "$VIDEO_SUITE"
+
+  ubuntu-24:
+    needs: linux-wheel
+    strategy:
+      fail-fast: false
+      matrix: *linux
+    runs-on: ${{ matrix.arch == 'aarch64' && 'depot-ubuntu-24.04-arm-8' || 'depot-ubuntu-24.04-8' }}
+    timeout-minutes: 15
+    env:
+      PLATFORM_TAG: manylinux_2_35_${{ matrix.arch }}
+      VIDEO_SUITE: full
+      NV_TEST_REQUIRE_MEDIA: "1"
+    services:
+      mediamtx:
+        image: bluenviron/mediamtx@sha256:6f34ff2cb70de9822abf090b51e9a99cebf90f763b764e2364931df9cc27219a # 1.22.1
+        env:
+          MTX_WEBRTCADDITIONALHOSTS: 127.0.0.1
+          MTX_RTSPTRANSPORTS: tcp
+        ports:
+          - 127.0.0.1:8889:8889
+          - 127.0.0.1:8189:8189/udp
+          - 127.0.0.1:8554:8554
+    steps: *linux-tests

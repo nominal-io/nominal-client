@@ -47,7 +47,8 @@ The [test fixtures](tests/conftest.py) use a local media server such as MediaMTX
 for WHIP and RTSP tests. They default to `http://127.0.0.1:8889/mystream/whip` and
 `rtsp://127.0.0.1:8554/rtsp-source`. Set `NV_TEST_WHIP_ENDPOINT` and
 `NV_TEST_RTSP_URL` to override them. Check the skip summary for missing servers,
-plugins, or camera hardware.
+plugins, or camera hardware. Set `NV_TEST_REQUIRE_MEDIA=1` to fail if the
+media server is unavailable or the RTSP source cannot start.
 
 ## Building wheels
 
@@ -65,3 +66,49 @@ so the wheel does not require a newer glibc than its tag promises.
 With Maturin already on `PATH`, you can also run
 `bash video/packaging/build-linux-wheel.sh` from the repository root or
 `bash packaging/build-linux-wheel.sh` from `video/`.
+
+### Candidate checks
+
+On pull requests to main and pushes to main, SDK checks select a single Linux
+x86-64 wheel for changes to video, the SDK video adapter, the shared SDK
+exceptions module or shared build inputs. Changes affecting the Rust crate
+also run `just video::test-rust` in parallel. Ordinary Python jobs keep using
+the released SDK dependencies.
+
+Ubuntu 22.04 and 24.04 download the same wheel and run their tests in parallel.
+Both verify the installed wheel and run the SDK adapter tests. On PRs, Ubuntu
+22.04 checks imports, a timestamped frame round trip, file encoding and the
+GStreamer 1.20 overlay fallback. Main pushes and manual rehearsals run the
+full binding suite on 22.04. Ubuntu 24.04 always runs the full suite with a
+required WHIP publisher and RTSP reader. Physical camera tests still need
+a runner with `/dev/video0`.
+
+To check a local build, keep exactly one wheel in `video/dist/` and run
+`just video::test-wheel manylinux_2_35_x86_64` with its platform tag.
+Append `smoke` to run the shorter compatibility suite. The default is `full`.
+The recipe uses a temporary Python 3.11 environment outside the checkout.
+It compares the installed extension, Python wrappers and type stubs with the
+wheel before running pytest. Both recipes ignore `PYTEST_ADDOPTS` so local
+test filters cannot silently narrow CI coverage.
+Set `NV_TEST_REQUIRE_MEDIA=1` to require both endpoints described above.
+
+For coordinated releases, first install the staged SDK with its video extra
+and the staged wheels using normal dependency resolution. Activate that test
+environment with pytest and pytest-cov available. From the root, run
+`just video::test-installed PLATFORM_TAG WHEEL_PATH` to test the installed
+packages without modifying the environment. The ordinary candidate checks
+allow an unreleased video version ahead of the SDK pin.
+
+### Rehearsing the four wheels
+
+In GitHub Actions, select **Video wheel rehearsal** and run it on the branch
+you want to test. From the repository root, the equivalent command is
+`gh workflow run video-wheels.yml --ref BRANCH`.
+
+The manual run tests the installed SDK and wheel on Python 3.11 for Linux
+x86-64 and ARM64, macOS ARM64 and Windows x86-64. Ubuntu 24.04 downloads the
+wheels built on 22.04 and exercises WHIP and RTSP with a local MediaMTX server.
+The desktop builds use `just video::build-desktop-wheel` with the locked
+Maturin and Cargo dependencies. Check all build and test jobs before using
+the four Actions artifacts for validation.
+The rehearsal does not publish packages or create releases.

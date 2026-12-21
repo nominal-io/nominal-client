@@ -67,7 +67,9 @@ class VerificationTests(unittest.TestCase):
 
         self.assertEqual(jobs("rust/client/nominal-cli/src/main.rs"), {"lint-rust", "rust", "rust-docs"})
         self.assertEqual(jobs("rust/client/nominal/src/lib.rs"), {"lint-rust", "rust", "rust-docs"})
-        self.assertEqual(jobs("streaming/nominal-streaming/src/lib.rs"), LINT_JOBS | NATIVE_JOBS)
+        self.assertEqual(
+            jobs("streaming/nominal-streaming/src/lib.rs"), LINT_JOBS | (NATIVE_JOBS - {"video", "video-rust"})
+        )
         binding_checks = {"wheel", "wheel-tests"}
         self.assertEqual(jobs("streaming/py-nominal-streaming/src/lib.rs"), LINT_JOBS | binding_checks | {"bindings"})
         self.assertEqual(jobs("streaming/py-nominal-streaming/tests/test.py"), {"lint-python"} | binding_checks)
@@ -78,10 +80,9 @@ class VerificationTests(unittest.TestCase):
             binding_checks | {"lint-python", "streaming-docs"},
         )
         self.assertEqual(jobs("streaming/docs/index.md"), {"streaming-docs"})
-        self.assertEqual(jobs("video/src/lib.rs") & NATIVE_JOBS, set())
         self.assertEqual(
             jobs("streaming/nominal-streaming/src/lib.rs", push=True) & NATIVE_JOBS,
-            NATIVE_JOBS - {"rust-docs", "streaming-docs"},
+            NATIVE_JOBS - {"rust-docs", "streaming-docs", "video", "video-rust"},
         )
         self.assertEqual(jobs("rust/client/docs/index.md"), {"rust-docs"})
         self.assertEqual(jobs(".github/workflows/rust-docs.yml"), {"lint-config", "rust-docs", "streaming-docs"})
@@ -89,6 +90,67 @@ class VerificationTests(unittest.TestCase):
         self.assertNotIn("rust", jobs("uv.lock"))
         self.assertNotIn("rust-docs", jobs("rust/client/nominal/src/lib.rs", push=True))
         self.assertIn("rust", jobs("rust/client/nominal/src/lib.rs", push=True))
+
+    def test_root_metadata(self) -> None:
+        """Known metadata adds its own checks without masking video or unknown inputs."""
+        for paths, expected in (
+            ({"release-please-config.json"}, {"validate-release-config"}),
+            ({".release-please-manifest.json"}, {"validate-release-config"}),
+            ({"LICENSE"}, {"build-packages", "docs"}),
+            ({"NOTICE"}, {"build-packages", "docs"}),
+            ({"skills-lock.json"}, set()),
+            (
+                {"release-please-config.json", "video/tests/check_wheel.py"},
+                {"validate-release-config", "lint-python", "video"},
+            ),
+            ({"skills-lock.json", "new/build-input"}, LINT_JOBS | VERIFICATION | NATIVE_JOBS),
+        ):
+            with self.subTest(paths=paths):
+                self.assertEqual(selected_jobs(paths, select(paths), main_push=False, skip_staging=False), expected)
+        paths = {"skills-lock.json", "NOTICE", ".release-please-manifest.json"}
+        self.assertEqual(
+            selected_jobs(paths, select(paths), main_push=True, skip_staging=False), VERIFICATION - {"docs"}
+        )
+
+    def test_video_selection(self) -> None:
+        """Only native changes require Rust. The adapter always tests an installed candidate."""
+        native = {"video", "video-rust"}
+        for push in (False, True):
+            for paths, expected in (
+                ({"video/src/lib.rs"}, native),
+                ({"video/tests/sender_recovery.rs"}, native),
+                ({"video/Cargo.toml"}, native),
+                ({"video/justfile"}, native),
+                ({"Cargo.lock"}, native),
+                ({"new/shared-input"}, native),
+                ({"video/python/nominal/video/__init__.py"}, {"video"}),
+                ({"video/pyproject.toml"}, {"video"}),
+                ({"video/packaging/build-linux-wheel.sh"}, {"video"}),
+                ({"video/tests/check_wheel.py"}, {"video"}),
+                ({"video/CHANGELOG.md"}, {"video"}),
+                ({"video/tests/test_imports.py", "rust/client/nominal/src/lib.rs"}, {"video"}),
+                ({"python/nominal/experimental/video/_video_stream.py"}, {"video"}),
+                ({"python/tests/experimental/test_video_stream.py"}, {"video"}),
+                ({"python/tests/conftest.py"}, {"video"}),
+                ({"python/tests/__init__.py"}, {"video"}),
+                ({"python/nominal/core/video.py"}, {"video"}),
+                ({"python/nominal/exceptions/__init__.py"}, {"video"}),
+                ({"uv.lock"}, {"video"}),
+                ({"pyproject.toml"}, {"video"}),
+                ({".github/workflows/video-wheels.yml"}, {"video"}),
+                ({"video/README.md", "video/CONTRIBUTING.md", "python/docs/video.md"}, set()),
+                ({"python/nominal/core/run.py", "streaming/docs/index.md"}, set()),
+            ):
+                with self.subTest(paths=paths, push=push):
+                    jobs = selected_jobs(paths, select(paths), main_push=push, skip_staging=False)
+                    self.assertEqual(jobs & native, expected)
+
+    def test_video_ci_scope(self) -> None:
+        """Shared recipes retain full coverage, but the video module only tests its own consumers."""
+        paths = {"video/justfile", ".github/workflows/video-wheels.yml"}
+        jobs = selected_jobs(paths, select(paths), main_push=False, skip_staging=False)
+        self.assertEqual(jobs, LINT_JOBS | {"video", "video-rust"})
+        self.assertEqual(verification_jobs(paths | {"python/tests/conftest.py"}), {"python", "staging"})
 
     def test_event_plan(self) -> None:
         """Pushes retain baseline checks and Dependabot PRs skip only secret-dependent staging."""
@@ -202,12 +264,22 @@ class ApprovalTests(unittest.TestCase):
 
     def test_required_check(self) -> None:
         """Only planned skips pass. Missing, failed or cancelled jobs block approval."""
-        selected = {"lint-python", "python", "docs", "staging", "rust", "rust-docs", "bindings"}
+        selected = {"lint-python", "python", "docs", "staging", "rust", "rust-docs", "bindings", "video", "video-rust"}
         results = {job: {"result": "skipped"} for job in workflow_jobs(LINT_JOBS | VERIFICATION | NATIVE_JOBS)}
         results["fork-check"] = {"result": "success"}
         results["select"] = {"result": "success"}
         self.assertEqual(gate_errors(set(), results), [])
-        required = {"lint-python", "python", "docs", "staging", "rust", "native-docs", "streaming-linux"}
+        required = {
+            "lint-python",
+            "python",
+            "docs",
+            "staging",
+            "rust",
+            "native-docs",
+            "streaming-linux",
+            "video",
+            "video-rust",
+        }
         for job in required:
             results[job] = {"result": "success"}
         self.assertEqual(gate_errors(selected, results), [])
@@ -215,7 +287,7 @@ class ApprovalTests(unittest.TestCase):
             for result in ["failure", "cancelled", "skipped"]:
                 with self.subTest(job=job, result=result):
                     self.assertTrue(gate_errors(selected, {**results, job: {"result": result}}))
-        self.assertTrue(gate_errors(selected, {k: v for k, v in results.items() if k != "python"}))
+            self.assertTrue(gate_errors(selected, {k: v for k, v in results.items() if k != job}))
         self.assertTrue(gate_errors(selected | {"unknown"}, results))
         self.assertTrue(gate_errors(selected, {**results, "lint-rust": {"result": "success"}}))
         self.assertTrue(gate_errors(selected, {**results, "other": {"result": "failure"}}))

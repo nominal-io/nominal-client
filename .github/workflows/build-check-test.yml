@@ -81,7 +81,7 @@ jobs:
           cache-bin: false
       - name: Install GStreamer headers for video
         if: contains(fromJSON(needs.select.outputs.lint).crates, 'nominal_video')
-        run: |
+        run: &gstreamer-headers |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libssl-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
@@ -240,6 +240,28 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - run: just streaming::python::test-wheel "$RUNNER_TEMP"/candidate/*.whl "${{ matrix.python-version }}"
 
+  video-rust:
+    name: Video / Test Rust
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'video-rust')
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *stable
+      - *rust-cache
+      - *just
+      - name: Install GStreamer headers
+        run: *gstreamer-headers
+      - run: sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+      - run: just video::test-rust
+
+  video:
+    name: Video
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'video')
+    uses: ./.github/workflows/video-wheels.yml
+
   python:
     name: Python / Types & tests (${{ matrix.python-version }})
     needs: select
@@ -355,6 +377,8 @@ jobs:
       - streaming-linux
       - wheel
       - wheel-tests
+      - video-rust
+      - video
       - python
       - docs
       - staging
