@@ -3,8 +3,44 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from affected import ALL, Checks, gate_errors, select
+from affected import LINT_JOBS, VERIFICATION, Checks, gate_errors, select, verification_jobs
 from changes import changed_paths
+
+
+class VerificationTests(unittest.TestCase):
+    def test_python_inputs(self) -> None:
+        self.assertEqual(verification_jobs({"python/nominal/core/run.py"}), {"build-packages", "docs", "staging"})
+        self.assertEqual(
+            verification_jobs({"python/packages/nominal-ibis/nominal/ibis/api.py"}), {"build-packages", "docs"}
+        )
+        self.assertEqual(verification_jobs({"python/tests/core/test_run.py"}), set())
+        self.assertEqual(verification_jobs({"python/tests/conftest.py"}), {"staging"})
+        self.assertEqual(verification_jobs({"python/docs/src/guide.md"}), {"docs"})
+        self.assertEqual(verification_jobs({"README.md"}), {"build-packages", "docs"})
+        self.assertEqual(verification_jobs({"release-please-config.json"}), {"validate-release-config"})
+
+    def test_mixed_changes(self) -> None:
+        native = {"rust/client/nominal/src/lib.rs", "streaming/nominal-streaming/src/lib.rs", "video/src/lib.rs"}
+        self.assertEqual(verification_jobs(native), set())
+        self.assertEqual(
+            verification_jobs(native | {"python/tests/e2e/test_core.py", "CONTRIBUTING.md"}), {"staging", "docs"}
+        )
+        self.assertEqual(verification_jobs({".github/workflows/e2e-tests.yml"}), {"staging"})
+        self.assertEqual(verification_jobs({".github/workflows/python-docs.yml"}), {"docs"})
+
+    def test_shared_or_unknown_inputs(self) -> None:
+        self.assertEqual(verification_jobs(None), VERIFICATION)
+        for path in (
+            "uv.lock",
+            "pyproject.toml",
+            "python/packages/new/pyproject.toml",
+            "justfile",
+            "streaming/python.just",
+            "new/input",
+            ".github/workflows/build-check-test.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(verification_jobs({"python/docs/guide.md", path}), VERIFICATION)
 
 
 class LintTests(unittest.TestCase):
@@ -63,7 +99,7 @@ class LintTests(unittest.TestCase):
 
             git("init", "-q")
             old = "rust/client/nominal-cli/main.rs"
-            new = "python/tests/new name.py"
+            new = "python/tests/e2e/new name.py"
             for path in (old, new):
                 (repo / path).parent.mkdir(parents=True)
             (repo / old).write_text("source")
@@ -75,6 +111,7 @@ class LintTests(unittest.TestCase):
             (repo / "Cargo.lock").touch()
             paths = changed_paths("HEAD^", "HEAD", cwd=repo)
             self.assertEqual(paths, {old, new})
+            self.assertEqual(verification_jobs(paths), {"staging"})
             self.assertEqual(select(paths), Checks(["nominal-cli"], True, False, False))
             self.assertEqual(changed_paths("HEAD", None, cwd=repo), {new, "Cargo.lock"})
 
@@ -84,14 +121,14 @@ class LintTests(unittest.TestCase):
         self.assertEqual(select({"python/nominal/core/run.py"}).lint_jobs(), {"lint-python"})
         self.assertEqual(select({"rust/client/nominal-cli/src/main.rs"}).lint_jobs(), {"lint-rust"})
         self.assertEqual(select({".github/workflows/e2e-tests.yml"}).lint_jobs(), {"lint-config"})
-        self.assertEqual(select({"streaming/nominal-streaming/src/lib.rs"}).lint_jobs(), ALL)
+        self.assertEqual(select({"streaming/nominal-streaming/src/lib.rs"}).lint_jobs(), LINT_JOBS)
         mixed = select({"python/tests/test_write_stream.py", "rust/client/nominal/src/lib.rs"})
         self.assertEqual(mixed.lint_jobs(), {"lint-python", "lint-rust"})
 
     def test_required_check(self) -> None:
         """The gate accepts intentional skips only and rejects missing, failed or cancelled results."""
         selected = {"lint-rust"}
-        results = {job: {"result": "skipped"} for job in ALL}
+        results = {job: {"result": "skipped"} for job in LINT_JOBS}
         results["fork-check"] = {"result": "success"}
         results["select"] = {"result": "success"}
         self.assertEqual(gate_errors(set(), results), [])
