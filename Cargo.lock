@@ -2218,7 +2218,6 @@ dependencies = [
  "nominal",
  "nominal-api",
  "once_cell",
- "prost 0.13.5",
  "prost-build",
  "prost-reflect",
  "protoc-bin-vendored",
@@ -2576,7 +2575,7 @@ dependencies = [
  "multimap",
  "petgraph",
  "prost 0.14.6",
- "prost-types 0.14.6",
+ "prost-types",
  "regex",
  "tempfile",
 ]
@@ -2609,24 +2608,15 @@ dependencies = [
 
 [[package]]
 name = "prost-reflect"
-version = "0.15.3"
+version = "0.16.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37587d5a8a1b3dc9863403d084fc2254b91ab75a702207098837950767e2260b"
+checksum = "01b80ea363c31af2de2b92e3c07ed1156628f7838c4afb4df75ee78a37fedbd1"
 dependencies = [
  "base64 0.22.1",
- "prost 0.13.5",
- "prost-types 0.13.5",
+ "prost 0.14.6",
+ "prost-types",
  "serde",
  "serde-value",
-]
-
-[[package]]
-name = "prost-types"
-version = "0.13.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52c2c1bf36ddb1a1c396b3601a3cec27c2462e45f07c386894ec3ccf5332bd16"
-dependencies = [
- "prost 0.13.5",
 ]
 
 [[package]]

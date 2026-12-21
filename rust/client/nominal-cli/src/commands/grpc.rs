@@ -1,6 +1,6 @@
 use anyhow::{Context, bail};
 use bytes::{BufMut, BytesMut};
-use prost::Message;
+use prost_reflect::prost::Message;
 use prost_reflect::{DescriptorPool, DynamicMessage, MethodDescriptor, ServiceDescriptor};
 
 fn pool() -> &'static DescriptorPool {

@@ -26,7 +26,6 @@ inquire = { workspace = true }
 nominal = { workspace = true }
 nominal-api = { workspace = true }
 once_cell = { workspace = true }
-prost = { workspace = true }
 prost-reflect = { workspace = true, features = ["serde"] }
 reqwest = { workspace = true }
 serde_json = { workspace = true }
