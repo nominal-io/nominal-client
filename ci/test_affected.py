@@ -65,8 +65,8 @@ class VerificationTests(unittest.TestCase):
         def jobs(path: str, *, push: bool = False) -> set[str]:
             return selected_jobs({path}, select({path}), main_push=push, skip_staging=False)
 
-        self.assertEqual(jobs("rust/client/nominal-cli/src/main.rs"), {"lint-rust", "rust", "rust-docs"})
-        self.assertEqual(jobs("rust/client/nominal/src/lib.rs"), {"lint-rust", "rust", "rust-docs"})
+        self.assertEqual(jobs("rust/client/nominal-cli/src/main.rs"), {"lint-rust", "rust", "rust-compat", "rust-docs"})
+        self.assertEqual(jobs("rust/client/nominal/src/lib.rs"), {"lint-rust", "rust", "rust-compat", "rust-docs"})
         self.assertEqual(
             jobs("streaming/nominal-streaming/src/lib.rs"), LINT_JOBS | (NATIVE_JOBS - {"video", "video-rust"})
         )
@@ -276,7 +276,18 @@ class ApprovalTests(unittest.TestCase):
 
     def test_required_check(self) -> None:
         """Only planned skips pass. Missing, failed or cancelled jobs block approval."""
-        selected = {"lint-python", "python", "docs", "staging", "rust", "rust-docs", "bindings", "video", "video-rust"}
+        selected = {
+            "lint-python",
+            "python",
+            "docs",
+            "staging",
+            "rust",
+            "rust-compat",
+            "rust-docs",
+            "bindings",
+            "video",
+            "video-rust",
+        }
         results = {job: {"result": "skipped"} for job in workflow_jobs(LINT_JOBS | VERIFICATION | NATIVE_JOBS)}
         results["fork-check"] = {"result": "success"}
         results["select"] = {"result": "success"}
@@ -287,6 +298,7 @@ class ApprovalTests(unittest.TestCase):
             "docs",
             "staging",
             "rust",
+            "rust-compat",
             "native-docs",
             "streaming-linux",
             "video",

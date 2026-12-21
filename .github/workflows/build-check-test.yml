@@ -166,21 +166,29 @@ jobs:
           RECIPE: ${{ contains(fromJSON(needs.select.outputs.lint).crates, 'nominal') && 'rust::test' || 'rust::test-cli' }}
         shell: bash
         run: just "$RECIPE"
-      - name: Check the SDK and CLI with their minimum Rust version
-        if: matrix.os == 'Linux'
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/msrv
-        shell: bash
-        run: |
-          minimum=$(cargo metadata --locked --no-deps --format-version 1 |
-            jq -er '.packages[] | select(.name == "nominal") | .rust_version')
-          # Test the first patch release even when rustup has a newer one.
-          if [[ $minimum != *.*.* ]]; then minimum+=.0; fi
-          rustup toolchain install "$minimum" --profile minimal --no-self-update
-          rustup run "$minimum" cargo check --locked -p nominal -p nominal-cli
       # Linux has a dedicated parallel job. Reuse the SDK build on macOS and Windows.
       - if: matrix.os != 'Linux' && contains(fromJSON(needs.select.outputs.jobs), 'streaming')
         run: just streaming::rust::test-core
+
+  rust-compat:
+    name: Rust / Check SDK & CLI (${{ matrix.toolchain }})
+    needs: select
+    if: fromJSON(needs.select.outputs.matrices).rust-compat
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ${{ fromJSON(needs.select.outputs.matrices).rust-compat }}
+    steps:
+      - *checkout
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          rustflags: "-D warnings"
+          cache: false
+      - *rust-cache
+      - run: cargo check --locked -p nominal -p nominal-cli
 
   native-docs:
     name: Docs
@@ -393,6 +401,7 @@ jobs:
       - lint-rust
       - lint-config
       - rust
+      - rust-compat
       - native-docs
       - streaming-linux
       - wheel
