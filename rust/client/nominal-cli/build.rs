@@ -3,18 +3,17 @@ use std::{
     fmt::Write as FmtWrite,
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
+use cargo_metadata::{MetadataCommand, PackageId};
 use prost_reflect::{DescriptorPool, DynamicMessage, MethodDescriptor};
 
 fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
-    // The API definitions ship with the split binding crates: conjure IR with
-    // `nominal-api-conjure`, protos with `nominal-api-proto`.
-    let conjure_json = find_api_crate_root("nominal-api-conjure", "definitions/conjure")
-        .join("definitions/conjure/scout-service-api.conjure.json");
-    let proto_root = find_api_crate_root("nominal-api-proto", "definitions/protos");
+    let [conjure_root, proto_root] = api_crate_roots();
+    let conjure_json = conjure_root.join("definitions/conjure/scout-service-api.conjure.json");
     let protos_dir = proto_root.join("definitions/protos");
     let includes_dir = proto_root.join("definitions/proto-includes");
 
@@ -32,68 +31,81 @@ fn main() {
     generate_grpc_http_endpoints(&pool, &out_dir);
 }
 
-fn find_api_crate_root(crate_name: &str, definitions_marker: &str) -> PathBuf {
-    if let Ok(meta) = cargo_metadata::MetadataCommand::new().exec()
-        && let Some(package) = meta
-            .packages
-            .iter()
-            .filter(|p| p.name == crate_name)
-            .filter(|p| {
-                p.manifest_path
-                    .parent()
-                    .is_some_and(|root| root.as_std_path().join(definitions_marker).exists())
-            })
-            .max_by_key(|p| p.version.clone())
-        && let Some(root) = package.manifest_path.parent()
+fn api_crate_roots() -> [PathBuf; 2] {
+    let bindings = ["nominal-api-conjure", "nominal-api-proto"];
+    let metadata = match MetadataCommand::new()
+        .other_options(vec![
+            "--locked".into(),
+            "--filter-platform".into(),
+            env::var("TARGET").unwrap(),
+        ])
+        .exec()
     {
-        return root.as_std_path().to_path_buf();
-    }
+        Ok(metadata) => metadata,
+        Err(error) => {
+            // During cargo package, sibling crates may not be published yet.
+            // A nested Cargo invocation cannot see the temporary registry.
+            eprintln!("cargo metadata failed: {error}");
+            return bindings.map(locked_registry_root);
+        }
+    };
 
-    let cargo_home = env::var_os("CARGO_HOME")
+    // Other dependencies may use different bindings. Follow the CLI's own edges.
+    let graph = metadata
+        .resolve
+        .as_ref()
+        .expect("missing Cargo dependency graph");
+    let dependency = |parent: &PackageId, name: &str| {
+        graph[parent]
+            .dependencies
+            .iter()
+            .find(|id| metadata[id].name == name)
+            .unwrap_or_else(|| panic!("{parent} has no dependency on {name}"))
+    };
+    let cli = graph.root.as_ref().expect("missing nominal-cli package");
+    let api = dependency(cli, "nominal-api");
+    bindings.map(|name| {
+        let path = &metadata[dependency(api, name)].manifest_path;
+        path.parent().unwrap().as_std_path().to_owned()
+    })
+}
+
+// pkgid reads the lock without resolving unpublished crates and rejects ambiguous versions.
+fn locked_registry_root(name: &str) -> PathBuf {
+    let output = Command::new(env::var_os("CARGO").unwrap())
+        .args(["pkgid", "--frozen", "-p", name])
+        .output()
+        .expect("failed to run cargo pkgid");
+    assert!(
+        output.status.success(),
+        "cannot identify locked {name}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let id = String::from_utf8(output.stdout).unwrap();
+    let (_, version) = id
+        .trim()
+        .strip_prefix("registry+")
+        .and_then(|id| id.rsplit_once('@'))
+        .unwrap_or_else(|| panic!("expected a locked registry package, got {id}"));
+    let package = format!("{name}-{version}");
+    let src = env::var_os("CARGO_HOME")
+        .filter(|home| !home.is_empty())
         .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))
-        .expect("neither CARGO_HOME nor HOME is set");
-
-    let registry_src = cargo_home.join("registry/src");
-    let version = locked_crate_version(crate_name);
-    let mut candidates = Vec::new();
-
-    for registry in fs::read_dir(&registry_src).unwrap_or_else(|e| {
-        panic!(
-            "failed to read cargo registry source directory {}: {e}",
-            registry_src.display()
-        )
-    }) {
-        let registry = registry.expect("failed to read cargo registry entry");
-        let path = registry.path();
-        if !path.is_dir() {
-            continue;
-        }
-
-        for package in fs::read_dir(&path).unwrap_or_else(|e| {
-            panic!(
-                "failed to read cargo registry package directory {}: {e}",
-                path.display()
-            )
-        }) {
-            let package = package.expect("failed to read cargo registry package entry");
-            let package_path = package.path();
-            let Some(name) = package_path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-
-            if name == format!("{crate_name}-{version}")
-                && package_path.join(definitions_marker).exists()
-            {
-                candidates.push(package_path);
-            }
-        }
-    }
-
-    candidates.sort();
-    candidates
-        .pop()
-        .unwrap_or_else(|| panic!("{crate_name} crate source not found in cargo registry"))
+        .or_else(|| env::home_dir().map(|home| home.join(".cargo")))
+        .expect("cannot determine Cargo home")
+        .join("registry/src");
+    let mut roots = fs::read_dir(&src)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", src.display()))
+        .map(|registry| registry.unwrap().path().join(&package))
+        .filter(|root| root.is_dir());
+    let root = roots
+        .next()
+        .unwrap_or_else(|| panic!("{package} not found under {}", src.display()));
+    assert!(
+        roots.next().is_none(),
+        "multiple registries contain {package}"
+    );
+    root
 }
 
 fn lockfile_path() -> Option<PathBuf> {
@@ -102,34 +114,6 @@ fn lockfile_path() -> Option<PathBuf> {
         .ancestors()
         .map(|dir| dir.join("Cargo.lock"))
         .find(|path| path.is_file())
-}
-
-fn locked_crate_version(crate_name: &str) -> String {
-    let lockfile = lockfile_path().expect("Cargo.lock not found near the CLI manifest");
-    let raw = fs::read_to_string(&lockfile)
-        .unwrap_or_else(|e| panic!("failed to read {}: {e}", lockfile.display()));
-
-    let mut in_package = false;
-    for line in raw.lines() {
-        let line = line.trim();
-        if line == "[[package]]" {
-            in_package = false;
-            continue;
-        }
-        if line == format!("name = \"{crate_name}\"") {
-            in_package = true;
-            continue;
-        }
-        if in_package
-            && let Some(version) = line
-                .strip_prefix("version = \"")
-                .and_then(|rest| rest.strip_suffix('"'))
-        {
-            return version.to_owned();
-        }
-    }
-
-    panic!("{crate_name} package not found in {}", lockfile.display());
 }
 
 fn generate_conjure_endpoints(json_path: &Path, out_dir: &Path) {
