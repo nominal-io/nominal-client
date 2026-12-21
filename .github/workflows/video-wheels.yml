@@ -3,26 +3,18 @@ name: Video wheel rehearsal
 on:
   workflow_dispatch:
   pull_request:
-    paths:
-      - .github/workflows/video-wheels.yml
-      - video/packaging/**
+    branches: [main]
+    paths: [.github/workflows/video-wheels.yml]
 
 permissions:
   contents: read
-
-concurrency:
-  group: video-wheels-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   UV_PYTHON: "3.11"
 
 jobs:
-  fork-check:
-    uses: ./.github/workflows/fork-check.yml
-
   linux-wheel:
-    needs: fork-check
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     strategy:
       fail-fast: false
       matrix:
@@ -76,7 +68,7 @@ jobs:
           cd "$RUNNER_TEMP"
           uv run --project "$repo" --no-sync python -I -m pytest -c "$repo/video/pyproject.toml" -rs "$repo/video/tests"
           uv run --project "$repo" --no-sync python -I -m pytest -s --no-cov --import-mode=importlib \
-            "$repo/python/tests/experimental/test_video_stream.py" "$repo/video/packaging/check_wheel.py"
+            "$repo/python/tests/experimental/test_video_stream.py" "$repo/video/tests/check_wheel.py"
       - &upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -85,7 +77,7 @@ jobs:
           if-no-files-found: error
 
   desktop-wheel:
-    needs: fork-check
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     strategy:
       fail-fast: false
       matrix:
@@ -144,6 +136,8 @@ jobs:
             tag: manylinux_2_35_aarch64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
+    env:
+      NV_TEST_REQUIRE_MEDIA: "1"
     services:
       mediamtx:
         image: bluenviron/mediamtx:1.22.1
@@ -162,8 +156,4 @@ jobs:
         with:
           name: video-${{ matrix.tag }}
           path: video/dist
-      - name: Check WHIP and RTSP before the installed-wheel tests
-        run: |
-          curl -fsS -X OPTIONS http://127.0.0.1:8889/mystream/whip
-          python3 -c 'import socket; socket.create_connection(("127.0.0.1", 8554), timeout=5).close()'
       - *test
