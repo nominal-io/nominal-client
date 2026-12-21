@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use prost_reflect::{DescriptorPool, DynamicMessage, MethodDescriptor};
+
 fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
@@ -26,8 +28,8 @@ fn main() {
     println!("cargo:rerun-if-changed={}", includes_dir.display());
 
     generate_conjure_endpoints(conjure_json.as_path(), &out_dir);
-    generate_grpc_http_endpoints(protos_dir.as_path(), &out_dir);
-    generate_proto_descriptor(protos_dir.as_path(), includes_dir.as_path(), &out_dir);
+    let pool = generate_proto_descriptor(protos_dir.as_path(), includes_dir.as_path(), &out_dir);
+    generate_grpc_http_endpoints(&pool, &out_dir);
 }
 
 fn find_api_crate_root(crate_name: &str, definitions_marker: &str) -> PathBuf {
@@ -242,17 +244,23 @@ fn conjure_type_to_rust(ty: &serde_json::Value) -> Result<String, String> {
     }
 }
 
-fn generate_grpc_http_endpoints(protos_dir: &Path, out_dir: &Path) {
+fn generate_grpc_http_endpoints(pool: &DescriptorPool, out_dir: &Path) {
     let mut entries = String::new();
-
-    // Walk every .proto file and parse google.api.http annotations
-    let proto_files = collect_proto_files(protos_dir);
-    for proto_file in &proto_files {
-        let content = match fs::read_to_string(proto_file) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-        parse_grpc_http_endpoints(&content, &mut entries);
+    let http = pool
+        .get_extension_by_name("google.api.http")
+        .expect("missing google.api.http extension");
+    for service in pool.services() {
+        for rpc in service.methods() {
+            let options = rpc.options();
+            if options.has_extension(&http) {
+                let rule = options.get_extension(&http);
+                write_http_rule(
+                    &mut entries,
+                    &rpc,
+                    rule.as_message().expect("expected HttpRule"),
+                );
+            }
+        }
     }
 
     let src = format!(
@@ -288,156 +296,39 @@ fn collect_proto_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Very lightweight proto parser – only extracts google.api.http annotations.
-/// No full proto grammar; relies on the consistent formatting in nominal-api protos.
-fn parse_grpc_http_endpoints(content: &str, out: &mut String) {
-    // Grab the service name from `package nominal.xxx.v1;` – we'll use it as the
-    // gRPC service prefix so we know which package each RPC belongs to.
-    let package = content
-        .lines()
-        .find_map(|l| {
-            l.trim()
-                .strip_prefix("package ")
-                .map(|rest| rest.trim_end_matches(';').trim().to_owned())
-        })
-        .unwrap_or_default();
-
-    // Find the service name(s) declared in this file
-    let service_name = content
-        .lines()
-        .find_map(|l| {
-            l.trim()
-                .strip_prefix("service ")
-                .map(|rest| rest.split('{').next().unwrap_or("").trim().to_owned())
-        })
-        .unwrap_or_default();
-
-    let full_service = if package.is_empty() {
-        service_name.clone()
-    } else {
-        format!("{package}.{service_name}")
+fn write_http_rule(out: &mut String, rpc: &MethodDescriptor, rule: &DynamicMessage) {
+    let field = |name: &str| {
+        rule.get_field_by_name(name)?
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
     };
+    let (method, path) = ["get", "post", "put", "delete", "patch"]
+        .into_iter()
+        .find_map(|verb| field(verb).map(|path| (verb.to_ascii_uppercase(), path)))
+        .unwrap_or_else(|| panic!("unsupported HTTP binding on {}", rpc.full_name()));
+    writeln!(
+        out,
+        "    GrpcHttpEndpoint {{ service: {:?}, rpc: {:?}, method: {method:?}, \
+         path_template: {path:?}, body: {:?}, response_body: {:?} }},",
+        rpc.parent_service().full_name(),
+        rpc.name(),
+        field("body"),
+        field("response_body"),
+    )
+    .unwrap();
 
-    // State machine: scan for `rpc Name(Req) returns (Resp)` then
-    // look for the http option block inside its body.
-    let lines: Vec<&str> = content.lines().collect();
-    let mut i = 0;
-    while i < lines.len() {
-        let l = lines[i].trim();
-
-        if let Some(rpc_name) = parse_rpc_name(l) {
-            // Scan ahead for the http option block (within ~20 lines)
-            let window = &lines[i..std::cmp::min(i + 30, lines.len())];
-            if let Some(binding) = parse_http_binding(window) {
-                writeln!(
-                    out,
-                    "    GrpcHttpEndpoint {{ service: {full_service:?}, rpc: {rpc_name:?}, \
-                    method: {:?}, path_template: {:?}, body: {:?}, response_body: {:?} }},",
-                    binding.method,
-                    binding.path,
-                    binding.body.as_deref(),
-                    binding.response_body.as_deref(),
-                )
-                .unwrap();
-            }
-        }
-
-        i += 1;
+    let additional = rule.get_field_by_name("additional_bindings").unwrap();
+    for binding in additional.as_list().unwrap() {
+        write_http_rule(out, rpc, binding.as_message().expect("expected HttpRule"));
     }
 }
 
-fn parse_rpc_name(line: &str) -> Option<String> {
-    let line = line.trim();
-    if !line.starts_with("rpc ") {
-        return None;
-    }
-    // `rpc FooBar(FooBarRequest) returns (FooBarResponse) {`
-    let after = line.strip_prefix("rpc ")?.trim();
-    let name = after.split('(').next()?.trim().to_owned();
-    if name.is_empty() { None } else { Some(name) }
-}
-
-struct HttpBinding {
-    method: String,
-    path: String,
-    body: Option<String>,
-    response_body: Option<String>,
-}
-
-fn parse_http_binding(lines: &[&str]) -> Option<HttpBinding> {
-    // Find `option (google.api.http) = {` or `option (google.api.http) = {get: "..."};`
-    let start = lines.iter().position(|l| l.contains("google.api.http"))?;
-
-    // Collect only lines belonging to this option block, stopping at the closing `};`
-    // which ends both the block form and the single-line form.
-    let mut block_lines: Vec<&str> = Vec::new();
-    for line in &lines[start..] {
-        block_lines.push(line);
-        if line.contains("};") {
-            break;
-        }
-    }
-    let snippet = block_lines.join(" ");
-
-    let method_path = ["get", "post", "put", "delete", "patch"]
-        .iter()
-        .find_map(|&m| {
-            let pattern = format!("{m}:");
-            if let Some(pos) = snippet.find(&pattern) {
-                let after = snippet[pos + pattern.len()..].trim_start();
-                let path = after
-                    .trim_start_matches('"')
-                    .split('"')
-                    .next()
-                    .unwrap_or("")
-                    .to_owned();
-                if !path.is_empty() {
-                    return Some((m.to_uppercase(), path));
-                }
-            }
-            None
-        })?;
-
-    let body = extract_field_value(&snippet, "body");
-    let response_body = extract_field_value(&snippet, "response_body");
-
-    Some(HttpBinding {
-        method: method_path.0,
-        path: method_path.1,
-        body,
-        response_body,
-    })
-}
-
-/// Extract `field: "value"` from a snippet, returning `Some("value")`.
-/// Requires the match to be at a word boundary (preceded by whitespace or `{`).
-fn extract_field_value(snippet: &str, field: &str) -> Option<String> {
-    let pattern = format!("{field}:");
-    let mut search = snippet;
-    loop {
-        let pos = search.find(&pattern)?;
-        // Verify word boundary: char before must be whitespace, '{', or start-of-string
-        let boundary_ok = pos == 0
-            || search[..pos]
-                .chars()
-                .last()
-                .is_none_or(|c| c.is_whitespace() || c == '{');
-        let after = &search[pos + pattern.len()..];
-        if boundary_ok {
-            let after = after.trim_start();
-            if after.starts_with('"') {
-                let val = after.trim_start_matches('"').split('"').next()?;
-                if !val.is_empty() {
-                    return Some(val.to_owned());
-                }
-            }
-        }
-        // Advance past this occurrence and keep searching
-        search = after;
-    }
-}
-
-fn generate_proto_descriptor(protos_dir: &Path, includes_dir: &Path, out_dir: &Path) {
+fn generate_proto_descriptor(
+    protos_dir: &Path,
+    includes_dir: &Path,
+    out_dir: &Path,
+) -> DescriptorPool {
     let descriptor_path = out_dir.join("nominal_descriptor.bin");
 
     // Paths relative to `protos_dir` keep the protoc command line under the
@@ -463,7 +354,11 @@ fn generate_proto_descriptor(protos_dir: &Path, includes_dir: &Path, out_dir: &P
         protoc_bin_vendored::protoc_bin_path().expect("failed to locate the bundled protoc binary");
     prost_build::Config::new()
         .protoc_executable(protoc)
-        .file_descriptor_set_path(descriptor_path)
+        .file_descriptor_set_path(&descriptor_path)
         .load_fds(&proto_file_paths, &[protos_dir, includes_dir])
         .expect("failed to compile proto descriptors");
+
+    // Decode the original bytes to retain custom method options such as google.api.http.
+    let bytes = fs::read(descriptor_path).expect("failed to read proto descriptor");
+    DescriptorPool::decode(bytes.as_slice()).expect("failed to decode proto descriptor")
 }

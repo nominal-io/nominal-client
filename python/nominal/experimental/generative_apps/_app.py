@@ -38,11 +38,11 @@ class GenerativeAppVersionTrust(Enum):
     """Unset, or a trust level a newer server sent that this SDK doesn't know."""
 
     @classmethod
-    def _from_proto(cls, value: app_version_pb2.AppVersionTrust.ValueType) -> GenerativeAppVersionTrust:
+    def _from_proto(cls, value: app_pb2.AppVersionTrust.ValueType) -> GenerativeAppVersionTrust:
         match value:
-            case app_version_pb2.APP_VERSION_TRUST_SIGNED:
+            case app_pb2.APP_VERSION_TRUST_SIGNED:
                 return cls.SIGNED
-            case app_version_pb2.APP_VERSION_TRUST_SANDBOXED:
+            case app_pb2.APP_VERSION_TRUST_SANDBOXED:
                 return cls.SANDBOXED
             case _:
                 return cls.UNKNOWN

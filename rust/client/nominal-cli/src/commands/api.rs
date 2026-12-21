@@ -336,6 +336,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn spatial_version_requests_use_their_own_service() {
+        let endpoint = find_grpc_http("/spatial/v2/spatial-versions/list", "POST").unwrap();
+        assert_eq!(endpoint.service, "nominal.spatial.v2.SpatialVersionService");
+        validate_grpc_http_body(endpoint, r#"{"spatialRid":"ri.example.spatial"}"#).unwrap();
+    }
+
+    #[test]
+    fn download_url_bindings_keep_their_own_request_bodies() {
+        let get = find_grpc_http("/file-store/v1/file-revisions/rev/download-url", "GET").unwrap();
+        let post = find_grpc_http("/file-store/v1/file-revisions/download-url", "POST").unwrap();
+        assert_eq!(get.rpc, "GetDownloadUrl");
+        assert_eq!(post.rpc, get.rpc);
+        assert_eq!(get.body, None);
+        assert_eq!(post.body, Some("*"));
+        validate_grpc_http_body(post, r#"{"fileRevisionRid":"rev"}"#).unwrap();
+    }
+
+    #[test]
     fn only_a_dotted_service_name_selects_grpc() {
         assert!(is_grpc_method("pkg.Service/Method"));
         assert!(!is_grpc_method("https://example.org/api/items"));
