@@ -166,6 +166,18 @@ jobs:
           RECIPE: ${{ contains(fromJSON(needs.select.outputs.lint).crates, 'nominal') && 'rust::test' || 'rust::test-cli' }}
         shell: bash
         run: just "$RECIPE"
+      - name: Check the SDK and CLI with their minimum Rust version
+        if: matrix.os == 'Linux'
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/msrv
+        shell: bash
+        run: |
+          minimum=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "nominal") | .rust_version')
+          # Test the first patch release even when rustup has a newer one.
+          if [[ $minimum != *.*.* ]]; then minimum+=.0; fi
+          rustup toolchain install "$minimum" --profile minimal --no-self-update
+          rustup run "$minimum" cargo check --locked -p nominal -p nominal-cli
       # Linux has a dedicated parallel job. Reuse the SDK build on macOS and Windows.
       - if: matrix.os != 'Linux' && contains(fromJSON(needs.select.outputs.jobs), 'streaming')
         run: just streaming::rust::test-core
