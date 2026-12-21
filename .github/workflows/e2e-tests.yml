@@ -22,11 +22,11 @@ on:
 permissions:
   contents: read
 
-# The caller cancels superseded PRs. Keep every pending merge on the same
-# ref so a third push cannot displace the second while staging is busy.
+# Finish active staging and keep only the latest pending run per ref.
+# The caller still cancels superseded PR runs.
 concurrency:
   group: e2e-tests-${{ github.ref }}
-  queue: max
+  cancel-in-progress: false
 
 jobs:
   e2e-tests:
