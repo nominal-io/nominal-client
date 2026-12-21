@@ -21,6 +21,13 @@ class VideoResolution:
     allow_upscaling: bool = False
     """If true, allow upscaling beyond original resolution (e.g. 1080p -> 4k)"""
 
+    match_orientation: bool = False
+    """If true and both limits are set, the larger limit bounds the frame's long side and the smaller limit its
+    short side, so portrait and landscape videos keep the same resolution (e.g. a 1080x1920 video fits a
+    1920x1080 bound unchanged). Otherwise the width limit always bounds the width. The standard presets set this.
+    Rotation metadata is applied before scaling, so the bound applies to the frame as displayed.
+    """
+
     def __post_init__(self) -> None:
         """Validate that provided resolution is valid"""
         if self.resolution_height is not None:
@@ -43,7 +50,12 @@ class VideoResolution:
         # distortion. Width is measured in display pixels (iw*sar) so anamorphic sources keep their aspect ratio.
         factor = "1"
         if self.resolution_width is not None and self.resolution_height is not None:
-            factor = f"min({self.resolution_width}/(iw*sar),{self.resolution_height}/ih)"
+            if self.match_orientation:
+                long_side = max(self.resolution_width, self.resolution_height)
+                short_side = min(self.resolution_width, self.resolution_height)
+                factor = f"min({long_side}/max(iw*sar,ih),{short_side}/min(iw*sar,ih))"
+            else:
+                factor = f"min({self.resolution_width}/(iw*sar),{self.resolution_height}/ih)"
         elif self.resolution_width is not None:
             factor = f"{self.resolution_width}/(iw*sar)"
         elif self.resolution_height is not None:
@@ -61,11 +73,11 @@ class VideoResolution:
         return f"scale={width_str}:{height_str},setsar=1/1"
 
 
-STANDARD_DEFINITION = VideoResolution(resolution_height=480, resolution_width=640)
-HIGH_DEFINITION = VideoResolution(resolution_height=720, resolution_width=1280)
-FULL_HD = VideoResolution(resolution_height=1080, resolution_width=1920)
-QUAD_HD = VideoResolution(resolution_height=1440, resolution_width=2560)
-ULTRA_HD = VideoResolution(resolution_height=2160, resolution_width=3840)
+STANDARD_DEFINITION = VideoResolution(resolution_height=480, resolution_width=640, match_orientation=True)
+HIGH_DEFINITION = VideoResolution(resolution_height=720, resolution_width=1280, match_orientation=True)
+FULL_HD = VideoResolution(resolution_height=1080, resolution_width=1920, match_orientation=True)
+QUAD_HD = VideoResolution(resolution_height=1440, resolution_width=2560, match_orientation=True)
+ULTRA_HD = VideoResolution(resolution_height=2160, resolution_width=3840, match_orientation=True)
 
 ResolutionSpecifier: TypeAlias = Literal[
     "480p",

@@ -31,7 +31,24 @@ _GEOMETRY_CASES = [
         (640, 480),
         id="small-source-upscaled",
     ),
-    pytest.param((1080, 1920, "1"), "480p", (270, 480), id="portrait-to-480p"),
+    # Presets bound the long and short sides, so portrait sources keep the same resolution as landscape ones.
+    pytest.param((1080, 1920, "1"), "480p", (360, 640), id="portrait-to-480p"),
+    pytest.param((1080, 1920, "1"), "720p", (720, 1280), id="portrait-to-720p"),
+    pytest.param((1080, 1920, "1"), "1080p", (1080, 1920), id="portrait-at-1080p-unchanged"),
+    pytest.param((1080, 1080, "1"), "720p", (720, 720), id="square-to-720p"),
+    pytest.param((4096, 2160, "1"), "2160p", (3840, 2024), id="dci-4k-to-2160p"),
+    pytest.param(
+        (1080, 1920, "1"),
+        VideoResolution(resolution_width=640, resolution_height=480),
+        (270, 480),
+        id="custom-bound-keeps-width-limit-for-portrait",
+    ),
+    pytest.param(
+        (1080, 1920, "1"),
+        VideoResolution(resolution_width=640, resolution_height=480, match_orientation=True),
+        (360, 640),
+        id="custom-bound-matching-orientation",
+    ),
     pytest.param((1920, 1080, "1"), VideoResolution(resolution_height=720), (1280, 720), id="height-only"),
     pytest.param((1920, 1080, "1"), VideoResolution(resolution_width=1280), (1280, 720), id="width-only"),
     pytest.param((1920, 1080, "1"), VideoResolution(allow_upscaling=True), (1920, 1080), id="no-bounds-is-identity"),
@@ -45,7 +62,7 @@ _GEOMETRY_CASES = [
     pytest.param((1080, 1920, "1"), VideoResolution(resolution_height=2), (2, 2), id="clamp-tiny-height"),
     pytest.param((720, 480, "32/27"), VideoResolution(resolution_width=2), (2, 2), id="clamp-anamorphic"),
     pytest.param((2000, 2, "1"), "480p", (640, 2), id="clamp-extreme-landscape"),
-    pytest.param((2, 2000, "1"), "480p", (2, 480), id="clamp-extreme-portrait"),
+    pytest.param((2, 2000, "1"), "480p", (2, 640), id="clamp-extreme-portrait"),
 ]
 
 _FILTER_PATTERN = re.compile(r"^scale='(?P<width>[^']+)':'(?P<height>[^']+)',setsar=1/1$")
@@ -79,6 +96,15 @@ def test_scale_filter_fits_within_bounds_uniformly(
 ) -> None:
     """The generated filter scales uniformly to fit within the requested bounds, with even dimensions."""
     assert _evaluate_filter(resolution, source) == expected
+
+
+def test_preset_filter_matches_server() -> None:
+    """The 480p preset emits the same filter as the server's segmenter, so both normalize videos identically."""
+    expected_factor = "min(min(640/max(iw*sar,ih),480/min(iw*sar,ih)),1)"
+    assert scale_factor_from_resolution("480p") == (
+        f"scale='max(2,trunc(iw*sar*({expected_factor})/2+0.01)*2)':"
+        f"'max(2,trunc(ih*({expected_factor})/2+0.01)*2)',setsar=1/1"
+    )
 
 
 @pytest.mark.parametrize("kwargs", [{"resolution_width": 641}, {"resolution_height": 0}, {"resolution_height": -2}])
