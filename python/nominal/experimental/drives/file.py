@@ -144,8 +144,9 @@ class DriveFileRevision(HasRid):
         def drive_files(self) -> files_pb2_grpc.FilesServiceStub: ...
 
     @classmethod
-    def _from_proto(cls, clients: _Clients, drive_rid: str, msg: file_store_pb2.ManagedFileRevision) -> Self:
-        created_at, created_by_rid = _attribution(msg.created)
+    def _from_proto(cls, clients: _Clients, drive_rid: str, msg: file_store_pb2.FileRevision) -> Self:
+        # Older servers send the creation attribution at wire field 5, now named observed.
+        created_at, created_by_rid = _attribution(msg.created if msg.HasField("created") else msg.observed)
         # `ref` and `identity` replace the plain rid fields, which servers predating them send instead.
         return cls(
             rid=msg.ref.managed.file_revision_rid if msg.HasField("ref") else msg.file_revision_rid,
