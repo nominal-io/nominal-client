@@ -74,9 +74,9 @@ jobs:
           uv pip install video/dist/*.whl
           repo="$PWD"
           cd "$RUNNER_TEMP"
-          uv run --project "$repo" --no-sync python -I "$repo/video/packaging/check_wheel.py" "$PLATFORM_TAG"
           uv run --project "$repo" --no-sync python -I -m pytest -c "$repo/video/pyproject.toml" -rs "$repo/video/tests"
-          uv run --project "$repo" --no-sync python -I -m pytest --no-cov "$repo/python/tests/experimental/test_video_stream.py"
+          uv run --project "$repo" --no-sync python -I -m pytest -s --no-cov --import-mode=importlib \
+            "$repo/python/tests/experimental/test_video_stream.py" "$repo/video/packaging/check_wheel.py"
       - &upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

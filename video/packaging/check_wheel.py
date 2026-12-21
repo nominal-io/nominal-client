@@ -1,19 +1,30 @@
-"""Verify the installed candidate outside the checkout before running the video suites."""
+"""Run in the same pytest process as the SDK adapter tests."""
 
 import hashlib
-import sys
+import inspect
+import os
+import sysconfig
 import tomllib
 from importlib.metadata import distribution
 from pathlib import Path
 from zipfile import ZipFile
 
+from nominal.experimental.video import VideoStream
 from nominal.video import _video
 
 
-def check_wheel(platform_tag: str) -> None:
+def test_installed_wheel() -> None:
+    """The SDK and native module must load from the install and match the candidate."""
+    adapter = Path(inspect.getfile(VideoStream)).resolve()
+    extension = Path(_video.__file__).resolve()
+    assert adapter.is_relative_to(Path(sysconfig.get_path("purelib")).resolve()), adapter
+    assert extension.is_relative_to(Path(sysconfig.get_path("platlib")).resolve()), extension
+    print(f"SDK adapter: {adapter}")
+    print(f"Native extension: {extension}")
+
     video = Path(__file__).resolve().parents[1]
     version = tomllib.loads((video / "Cargo.toml").read_text())["package"]["version"]
-    tag = f"cp311-abi3-{platform_tag}"
+    tag = f"cp311-abi3-{os.environ['PLATFORM_TAG']}"
     (wheel,) = (video / "dist").glob("*.whl")
     assert wheel.name == f"nominal_video-{version}-{tag}.whl", wheel.name
 
@@ -22,8 +33,6 @@ def check_wheel(platform_tag: str) -> None:
     assert installed.metadata["License-Expression"] == "Apache-2.0"
     assert installed.metadata["Requires-Python"] == ">=3.11"
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
-    extension = Path(_video.__file__).resolve()
-    assert extension.is_relative_to(Path(sys.prefix).resolve())
 
     with ZipFile(wheel) as archive:
         assert archive.read(f"nominal/video/{extension.name}") == extension.read_bytes()
@@ -36,8 +45,4 @@ def check_wheel(platform_tag: str) -> None:
             if path.suffix in {".py", ".pyi"} or path.name == "py.typed":
                 assert archive.read(path.relative_to(source).as_posix()) == path.read_bytes(), path
 
-    print(f"{wheel.name} sha256={digest} loaded from {_video.__file__}")
-
-
-if __name__ == "__main__":
-    check_wheel(sys.argv[1])
+    print(f"{wheel.name} sha256={digest}")
