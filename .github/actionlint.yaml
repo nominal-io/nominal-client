@@ -11,3 +11,9 @@ self-hosted-runner:
     - depot-ubuntu-24.04-4
     - depot-macos-latest
     - depot-windows-2025-4
+
+# Remove when actionlint supports concurrency.queue (rhysd/actionlint#657).
+paths:
+  .github/workflows/e2e-tests.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'
