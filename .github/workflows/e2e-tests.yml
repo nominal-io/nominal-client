@@ -22,11 +22,11 @@ on:
 permissions:
   contents: read
 
-# Serialize e2e runs per-ref so we don't overwhelm staging with concurrent
-# test suites from the same branch.  A new push cancels the in-flight run.
+# Finish active staging and keep only the latest pending run per ref.
+# The caller still cancels superseded PR runs.
 concurrency:
   group: e2e-tests-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   e2e-tests:
