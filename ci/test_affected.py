@@ -27,6 +27,7 @@ class VerificationTests(unittest.TestCase):
             verification_jobs({"python/packages/new/nominal/new/api.py"}), {"python", "build-packages", "docs"}
         )
         self.assertEqual(verification_jobs({"python/tests/core/test_run.py"}), {"python"})
+        self.assertEqual(verification_jobs({"streaming/nominal-streaming/tests/fixtures/ai_agent.json"}), {"python"})
         self.assertEqual(verification_jobs({"python/tests/conftest.py"}), {"python", "staging"})
         self.assertEqual(verification_jobs({"python/docs/src/guide.md"}), {"docs"})
         self.assertEqual(verification_jobs({"README.md"}), {"build-packages", "docs"})

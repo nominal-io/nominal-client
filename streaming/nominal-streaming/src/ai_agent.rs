@@ -14,32 +14,24 @@ pub const AI_AGENT_HEADER: &str = "x-nominal-ai-agent";
 /// [`AI_AGENT_HEADER`] value when no agent marks the process.
 pub const NO_AI_AGENT: &str = "none";
 
-/// Variables AI coding agents set in the commands they run, with the agent each names. Drawn from
-/// @vercel/detect-agent, laravel/agent-detector, and each agent's own source; Cursor's and
-/// Codex's were checked against current releases. Kilo also sets `OPENCODE`, so it comes first.
+// Match the Python SDK's marker order. Only use variables set for agent commands,
+// since user settings and IDE terminals can also appear in a human's shell.
 const AGENT_ENV_VARS: &[(&str, &str)] = &[
-    ("KILO_PID", "kilo-code"),
-    ("CLAUDECODE", "claude-code"),
-    ("CLAUDE_CODE", "claude-code"),
+    ("KILO_PID", "kilo-code"), // Kilo also sets OPENCODE.
+    ("CLAUDE_CODE_CHILD_SESSION", "claude-code"),
     ("CODEX_THREAD_ID", "codex"),
     ("CODEX_SANDBOX", "codex"),
     ("CODEX_CI", "codex"),
     ("CURSOR_AGENT", "cursor"),
     ("GEMINI_CLI", "gemini"),
-    ("COPILOT_ALLOW_ALL", "github-copilot"),
     ("OPENCODE", "opencode"),
-    ("OPENCODE_CLIENT", "opencode"),
     ("CLINE_ACTIVE", "cline"),
     ("ROO_ACTIVE", "roo-code"),
     ("PI_CODING_AGENT", "pi"),
     ("GOOSE_TERMINAL", "goose"),
     ("QWEN_CODE", "qwen-code"),
     ("CRUSH", "crush"),
-    ("AMP_CURRENT_THREAD_ID", "amp"),
-    ("KIRO_SESSION_ID", "kiro"),
     ("JUNIE_SHIM_PATH", "junie"),
-    ("ANTIGRAVITY_AGENT", "antigravity"),
-    ("AUGMENT_AGENT", "augment"),
 ];
 
 const FALSE_VALUES: &[&str] = &["0", "false", "no", "off"];
@@ -117,127 +109,14 @@ mod tests {
 
     use super::*;
 
-    /// Environment variables as name and value pairs.
-    type Vars<'a> = &'a [(&'a str, &'a str)];
-
-    fn detected(vars: Vars) -> Option<String> {
-        let env: HashMap<&str, OsString> = vars
-            .iter()
-            .map(|(name, value)| (*name, OsString::from(value)))
-            .collect();
-        detect_ai_agent_in(|name| env.get(name).cloned())
-    }
-
-    /// The Python client's cases.
     #[test]
     fn matches_python_client() {
-        let cases: &[(Vars, Option<&str>)] = &[
-            (&[], None),
-            (
-                &[("AI_AGENT", "claude-code_2-1-326_agent")],
-                Some("claude-code_2-1-326_agent"),
-            ),
-            (
-                &[("AI_AGENT", "devin@1"), ("CLAUDECODE", "1")],
-                Some("devin@1"),
-            ),
-            (&[("AI_AGENT", "0"), ("CLAUDECODE", "1")], None),
-            (
-                &[("AI_AGENT", "  "), ("CLAUDECODE", "1")],
-                Some("claude-code"),
-            ),
-            (&[("CODEX_THREAD_ID", "019a")], Some("codex")),
-            (
-                &[("KILO_PID", "4242"), ("OPENCODE", "1"), ("AGENT", "1")],
-                Some("kilo-code"),
-            ),
-            (&[("AGENT", "goose")], Some("goose")),
-            (&[("AGENT", "1")], Some("unknown")),
-            (&[("AGENT", "false")], None),
-            (&[("CLAUDECODE", "")], None),
-            (&[("CURSOR_AGENT", "1")], Some("cursor")),
-            (
-                &[("CURSOR_TRACE_ID", "abc"), ("TERM_PROGRAM", "vscode")],
-                None,
-            ),
-        ];
-        for (vars, expected) in cases {
-            assert_eq!(detected(vars).as_deref(), *expected, "{vars:?}");
+        let cases: Vec<(HashMap<String, String>, Option<String>)> =
+            serde_json::from_str(include_str!("../tests/fixtures/ai_agent.json")).unwrap();
+        for (env, expected) in cases {
+            let agent = detect_ai_agent_in(|name| env.get(name).map(OsString::from));
+            assert_eq!(agent, expected, "{env:?}");
         }
-    }
-
-    #[test]
-    fn each_agent_variable_names_its_agent() {
-        for (var, agent) in AGENT_ENV_VARS {
-            assert_eq!(detected(&[(var, "1")]).as_deref(), Some(*agent), "{var}");
-        }
-    }
-
-    /// Environments recorded on a developer machine with current releases of each tool.
-    #[test]
-    fn recorded_environments() {
-        let cases: &[(&str, Vars, Option<&str>)] = &[
-            (
-                "Claude Code agent",
-                &[
-                    ("AI_AGENT", "claude-code_2-1-326_agent"),
-                    ("CLAUDECODE", "1"),
-                    ("CLAUDE_CODE_ENTRYPOINT", "x"),
-                ],
-                Some("claude-code_2-1-326_agent"),
-            ),
-            (
-                "Cursor agent",
-                &[
-                    ("CURSOR_AGENT", "1"),
-                    ("CURSOR_CONVERSATION_ID", "x"),
-                    ("VSCODE_PID", "1"),
-                ],
-                Some("cursor"),
-            ),
-            (
-                "Codex agent",
-                &[
-                    ("CODEX_CI", "1"),
-                    ("CODEX_THREAD_ID", "x"),
-                    ("CODEX_SANDBOX_NETWORK_DISABLED", "1"),
-                ],
-                Some("codex"),
-            ),
-            (
-                "Cursor terminal a person types in",
-                &[("TERM_PROGRAM", "vscode"), ("VSCODE_INJECTION", "1")],
-                None,
-            ),
-            (
-                "Claude desktop terminal a person types in",
-                &[("TERM_PROGRAM", "claude-desktop")],
-                None,
-            ),
-        ];
-        for (label, vars, expected) in cases {
-            assert_eq!(detected(vars).as_deref(), *expected, "{label}");
-        }
-    }
-
-    #[test]
-    fn opt_out_and_flags_ignore_case_and_whitespace() {
-        assert_eq!(
-            detected(&[("AI_AGENT", " OFF "), ("CLAUDECODE", "1")]),
-            None
-        );
-        assert_eq!(detected(&[("AI_AGENT", "No")]), None);
-        assert_eq!(detected(&[("AGENT", " TRUE ")]).as_deref(), Some("unknown"));
-        assert_eq!(detected(&[("AGENT", "Off")]), None);
-        assert_eq!(detected(&[("AGENT", "  ")]), None);
-    }
-
-    #[test]
-    fn agent_variable_beats_a_false_generic_agent() {
-        assert_eq!(
-            detected(&[("AGENT", "0"), ("CODEX_CI", "1")]).as_deref(),
-            Some("codex")
-        );
     }
 
     #[cfg(unix)]
