@@ -111,6 +111,7 @@ Asset types <guides/assets/asset-types>
 Workbooks <guides/workbooks>
 Events <guides/events>
 Analyst skills <guides/skills>
+Glossary <guides/glossary>
 ```
 
 ```{toctree}

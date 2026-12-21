@@ -36,6 +36,7 @@ extensions = [
     "examples",
     "video",
     "reference_presentation",
+    "glossary_tips",
     "nominal_sphinx_theme",
     "nominal_sphinx_theme.docstring_fences",
 ]
