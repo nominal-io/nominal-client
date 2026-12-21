@@ -14,8 +14,15 @@ tags:
 
 # Reviewing Python SDK API version bumps
 
-For a Cargo-only upgrade, follow the [Rust guide](../../../rust/AGENTS.md). The three
-Python package pins move together independently of the Rust crates.
+The [daily updater](../../../.github/workflows/bump-api.yml) opens a single draft for
+both SDKs. Apply compatibility fixes on that branch. The updater waits while the PR
+is open. To reproduce the update from a clean checkout, run `python3 ci/bump_api.py`
+with Python 3.11+, uv and Cargo. It selects the newest stable version available for
+all three Python packages and the Rust crates `nominal-api`, `nominal-api-conjure`
+and `nominal-api-proto`. Keep both root manifests and both locks together.
+
+The scan below covers Python. Also follow the [Rust guide](../../../rust/AGENTS.md)
+to check the SDK and CLI against the same release.
 
 Compare two published versions of the generated Nominal bindings and report what changed
 and what it costs `nominal-client` to migrate. Works for both transports:
@@ -32,9 +39,7 @@ the same content is also written as markdown.
 
 ## When to use
 
-- Updating any of the three package pins in `pyproject.toml`. Check that all three publish the target
-  version before editing. Update both core pins and the platform-marked `compute` extra together,
-  then regenerate `uv.lock` with `uv lock`. If a release is missing, report which package blocks the bump.
+- Reviewing the two core pins and the platform-marked `compute` extra in `pyproject.toml`.
 - Answering "what changed between 0.1282.0 and 0.1286.0?" or "is this bump safe to take?"
 - Deciding what migration work a dependency upgrade implies before doing it.
 

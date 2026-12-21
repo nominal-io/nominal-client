@@ -1,0 +1,88 @@
+name: Bump generated API
+
+on:
+  schedule:
+    - cron: "27 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: bump-generated-api
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    if: github.repository == 'nominal-io/nominal-client' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # Leave any compatibility fixes on the pending PR alone, even if a newer version ships.
+      - name: Check for an existing upgrade
+        id: pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pending=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" \
+            --jq '.[] | select(.head.repo.full_name == .base.repo.full_name) |
+              select((.head.ref | startswith("chore/bump-nominal-api-")) or
+                     (.title | test("(bump|upgrade|update).*nominal-(api|compute)"; "i"))) | .html_url')
+          if [[ -n "$pending" ]]; then
+            echo "Pending generated API upgrade: $pending"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.pending.outputs.found != 'true'
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        if: steps.pending.outputs.found != 'true'
+        with:
+          version: "0.13.4"
+          python-version: "3.13"
+          enable-cache: false
+      - name: Resolve both SDKs
+        if: steps.pending.outputs.found != 'true'
+        id: api
+        run: python3 ci/bump_api.py >> "$GITHUB_OUTPUT"
+
+      # Use NomBot so opening the draft triggers the normal SDK checks.
+      - name: Get a NomBot token
+        if: steps.api.outputs.new != ''
+        id: app-token
+        uses: nominal-io/workflow-application-token-action@d8644a5aa546f763f73b94c762b092e088486db7 # 0.0.1
+        with:
+          application_id: ${{ secrets.NOMBOT_APP_ID }}
+          application_private_key: ${{ secrets.NOMBOT_PRIVATE_KEY }}
+          permissions: "contents:write, pull_requests:write"
+          revoke_token: true
+
+      - name: Open one draft for Python and Rust
+        if: steps.api.outputs.new != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          OLD: ${{ steps.api.outputs.old }}
+          NEW: ${{ steps.api.outputs.new }}
+        run: |
+          branch="chore/bump-nominal-api-$NEW"
+          title="chore(deps): bump nominal-api from $OLD to $NEW"
+          git add -- pyproject.toml uv.lock Cargo.toml Cargo.lock
+          git -c user.name=NomBot -c user.email=117409387+nominal-bot@users.noreply.github.com commit -m "$title"
+          gh auth setup-git
+          git push origin "HEAD:refs/heads/$branch"
+          gh pr create --base main --head "$branch" --draft --title "$title" --body-file - <<EOF
+          ## What and why
+
+          Update the Python API, protobuf and compute packages and the Rust API crates together from $OLD to $NEW.
+
+          ## Validation
+
+          Both manifests and locks agree. Follow the [API review guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/.agents/skills/reviewing-nominal-api-bumps/SKILL.md)
+          and fix SDK failures on this branch before marking it ready. The updater pauses while this PR is open.
+
+          [Updater run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+          EOF
