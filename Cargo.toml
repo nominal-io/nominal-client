@@ -52,7 +52,7 @@ parking_lot = "0.12"
 prost = "0.13"
 # nomctl only needs protobuf descriptors, so skip the generated Rust code formatter.
 prost-build = { version = "0.14.6", default-features = false }
-prost-reflect = "0.15.3"
+prost-reflect = "0.16.5"
 protoc-bin-vendored = "3.2"
 pyo3 = "0.30"
 pyo3-log = "0.13.5"
