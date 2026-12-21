@@ -21,9 +21,7 @@ verify: check test
 
 # Install the SDK and rebuild the local extension from the root lockfiles.
 dev:
-    uv sync --project .. --locked --group bindings
-    # The SDK needs the released streaming wheel. Leave the video extra to Maturin.
-    {{run}} uv pip install --only-binary :all: --no-sources -r ../pyproject.toml
+    uv sync --project .. --locked --no-group sdk --group bindings --no-install-package nominal-video
     {{run}} maturin develop --uv --locked --profile dev
 
 # Build and verify the Rust archive without uploading it.

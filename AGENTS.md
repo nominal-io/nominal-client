@@ -75,9 +75,9 @@ which behavior is intended; do not silently skip the policy or claim full confor
 These instructions guide implementation and local review as well as CI review. Start with
 `CONTRIBUTING.md` and `just --list` for setup and commands; do not maintain a second set of
 build commands here. The root uv workspace owns the Python SDK and its extensions.
-Use `just install` for the SDK. A bare `uv sync` resolves the virtual binding
-members but removes their wheels. Native recipes use separate environments.
-The Rust SDK, CLI, streaming crates and video crate share the root Cargo workspace.
+Its lockfile also pins binding tools. Each local binding has its own environment
+so the SDK can keep using the released wheels. The Rust SDK, CLI, streaming crates
+and video crate share the root Cargo workspace.
 
 1. Before editing, inspect the working tree, relevant callers/tests, and a neighboring
    implementation. Identify the existing owner of the behavior and any public contract

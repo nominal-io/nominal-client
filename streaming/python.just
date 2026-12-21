@@ -19,7 +19,7 @@ build:
 
 # Rebuild native code incrementally and install the local binding.
 dev profile="dev":
-    uv sync --project .. --locked --group streaming
+    uv sync --project .. --locked --no-group sdk --group streaming --no-install-package nominal-streaming
     {{run}} maturin develop --uv --locked --profile {{quote(profile)}} --manifest-path py-nominal-streaming/Cargo.toml
 
 # Start Python with the local SDK and native binding.

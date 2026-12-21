@@ -13,10 +13,9 @@ mod video 'video/justfile'
 default:
     @just --list
 
-# Install the SDK with published bindings, or pass wheels matching the SDK pins.
-install *wheels:
+# Install the Python SDK and extensions.
+install:
     uv sync --all-packages --all-extras
-    uv run --no-sync uv pip install --only-binary :all: --no-sources --all-extras -r pyproject.toml "$@"
 
 # Run the Python CLI (nom).
 cli *args='--help':
@@ -41,7 +40,9 @@ test-wheels +wheels:
     scratch=$(mktemp -d)
     trap 'rm -rf "$scratch"' EXIT
     export UV_PROJECT_ENVIRONMENT="$scratch/venv"
-    uv sync --locked --all-packages --all-extras --no-install-workspace
+    # Install locked third-party dependencies. All five SDK distributions must come from the supplied wheels.
+    uv sync --locked --all-packages --all-extras --no-install-workspace \
+        --no-install-package nominal-streaming --no-install-package nominal-video
     uv pip install --python "$UV_PROJECT_ENVIRONMENT" --no-index --only-binary :all: 'nominal[ibis,tdms,video]' "$@"
     uv run --no-sync python -I -m pytest --import-mode=importlib --no-cov
 

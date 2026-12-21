@@ -63,14 +63,18 @@ Documentation = "https://docs.nominal.io"
 Repository = "https://github.com/nominal-io/nominal-client"
 
 [tool.uv]
-default-groups = ["dev"]
+default-groups = ["dev", "sdk"]
 # Prefer a single version across workspace members and Python versions where possible.
 fork-strategy = "fewest"
 
 [tool.uv.workspace]
-members = ["python/packages/*", "streaming/py-nominal-streaming", "video"]
+members = ["python/packages/*"]
+# The SDK uses published wheels. Build the local bindings separately with Maturin.
+exclude = ["streaming/py-nominal-streaming", "video"]
 
 [dependency-groups]
+# Keep the SDK extras installed on a plain sync. Tool-only jobs use --only-group dev.
+sdk = ["nominal[compute,ibis,mis,tdms,video]"]
 dev = [
     "coverage[toml]>=7.0.0",
     "mypy>=2.4.0,<3",
@@ -140,8 +144,6 @@ sphinx-rustdoc = { git = "https://github.com/nominal-io/sphinx-rustdoc" }
 nominal = { workspace = true }
 nominal-ibis = { workspace = true }
 nominal-tdms = { workspace = true }
-nominal-streaming = { workspace = true }
-nominal-video = { workspace = true }
 
 [project.optional-dependencies]
 mis = ["openpyxl>=3.1.0"]

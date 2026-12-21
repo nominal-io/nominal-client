@@ -57,33 +57,22 @@ The Pages workflow builds the Python docs on main.
 
 ## Python
 
-Run `just install` from the root, then use `uv run` or `just test`. You can work on
-the SDK without Rust or GStreamer. Running video streams requires the
-[GStreamer runtime](https://github.com/nominal-io/nominal-client/blob/main/video/README.md#prerequisites-gstreamer).
+Run `uv sync` or `just install` at the root. The default `sdk` group includes
+the SDK extras, so a second sync keeps the published streaming and video wheels
+on supported platforms. You can work on the SDK without Rust or GStreamer.
+Running video streams requires the [GStreamer runtime](https://github.com/nominal-io/nominal-client/blob/main/video/README.md#prerequisites-gstreamer).
 
-The uv workspace includes the SDK, the extensions in `python/packages/`, and both
-native bindings. The bindings are [virtual dependencies](https://docs.astral.sh/uv/concepts/projects/dependencies/#virtual-dependencies).
-uv locks their Python dependencies without building Rust. **A bare `uv sync` removes
-the installed binding wheels.** Run `just install` to restore the versions pinned
-in the SDK's `pyproject.toml` on supported platforms.
+The root package is `nominal`. Extension distributions live in `python/packages/`.
+Use `uv add dep` for an SDK dependency, `uv add --dev dep` for a development tool,
+or `uv add --package PACKAGE dep` for a workspace member.
 
-To test a binding before publication, pass its wheel to `just install`, then run
-`just test`. You can pass both wheels together. Each version must match the SDK
-pin. Run `just install` again to return to the published wheels.
-
-To test the packaged SDK, put one compatible wheel per distribution in a clean
-directory and run `just test-wheels path/to/wheels/*.whl`. Include the SDK,
-Ibis, TDMS, streaming, and video wheels on supported platforms. The recipe
-installs them in a temporary environment without fetching missing wheels
-from PyPI. Install the GStreamer runtime to exercise video tests.
-
-For native development, the [streaming](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md#python-bindings)
+The root `uv.lock` also pins the native binding and Rust documentation tools.
+Both bindings share Maturin through the `bindings` group. Use
+`uv add --group streaming PACKAGE` for a streaming-only test dependency.
+The [streaming](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md#python-bindings)
 and [video](https://github.com/nominal-io/nominal-client/blob/main/video/CONTRIBUTING.md#python)
-recipes build each binding in a separate environment.
-
-Use `uv add --package PACKAGE dep` for a runtime dependency and `uv add --dev dep`
-for a development tool. The root `uv.lock` also pins the Rust documentation tools
-and Maturin. Use `uv add --group streaming PACKAGE` for streaming-only test tools.
+environments install local extensions separately so `uv sync` and `just verify`
+can use released wheels without compiling Rust.
 
 uv prefers one version of each dependency across the workspace. For tools used by
 multiple groups, declare the requirement once and reuse it with `include-group`.
@@ -96,6 +85,12 @@ We use `ruff` for formatting and imports, `mypy` for static typing, and `pytest`
 `just verify` runs Python checks and unit tests with the published streaming and
 video wheels on supported platforms. It does not compile Rust. To include live tests, use
 `just verify-e2e <profile>` (Nominal developers only).
+
+To test a packaged release, put the SDK, Ibis, TDMS, and compatible native wheels
+for your platform in a clean directory. Run `just test-wheels path/to/wheels/*.whl`.
+The recipe installs locked third-party dependencies in a temporary environment,
+then resolves the SDK extras from the supplied wheels with registry access disabled.
+It leaves the root environment unchanged.
 
 As a rule, all tools should be configured via pyproject.toml, and should prefer configuration over parameters for project information. For example, `uv run mypy` should work without having to run `uv run mypy nominal`.
 
