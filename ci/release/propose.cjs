@@ -18,17 +18,18 @@ function history(releases) {
   const positions = releases.map(release => ancestry.indexOf(release.sha));
   if (positions.includes(-1)) throw Error("Missing release history. Fetch full history and tags before planning.");
 
-  // NUL separates the SHA, message and paths, including for multiline commit messages.
-  const fields = git("log", "--first-parent", "--diff-merges=first-parent", "--no-renames",
-    "--name-only", "--format=%x00%H%x00%B%x00", "-n", String(Math.max(...positions) + 1), "HEAD").split("\0");
+  // -z keeps paths literal. Git otherwise quotes non-ASCII paths, hiding the package prefix.
+  // A second NUL starts each commit. The extra newline keeps even an empty message nonempty.
+  const log = git("log", "--first-parent", "--diff-merges=first-parent", "--no-renames",
+    "--name-only", "-z", "--format=%x00%H%x00%B%n", "-n", String(Math.max(...positions) + 1), "HEAD");
   const commits = [];
-  for (let i = 1; i < fields.length; i += 3) {
-    const sha = fields[i];
+  for (const record of log.slice(1).split("\0\0")) {
+    const [sha, message, ...paths] = record.split("\0");
+    if (paths.length) paths[0] = paths[0].replace(/^\n/, ""); // Git prefixes the diff with LF.
+    const files = paths.filter(file => file && !["Cargo.lock", "Cargo.toml", "uv.lock"].includes(file));
     // Empty commits count for every package in Release Please. Preserve release boundaries
     // without attributing a shared lockfile or the Cargo workspace to the root Python SDK.
-    const files = fields[i + 2].trim().split("\n").filter(file =>
-      file && !["Cargo.lock", "Cargo.toml", "uv.lock"].includes(file));
-    if (files.length) commits.push({ sha, message: fields[i + 1], files });
+    if (files.length) commits.push({ sha, message, files });
     else if (releases.some(release => release.sha === sha)) commits.push({ sha, message: "chore: baseline", files: [] });
   }
   return commits;

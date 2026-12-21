@@ -16,7 +16,7 @@ class ReleasePlanTests(unittest.TestCase):
             "crates.io/nominal": Package("0.8.2", {("crates.io/nominal-streaming", "^0.12.1")}),
             "crates.io/nominal-cli": Package("0.8.2", {("crates.io/nominal", "^0.8.2")}),
             "crates.io/nominal_video": Package("0.2.3", set()),
-            "pypi/nominal-streaming": Package("0.12.1", set(), "0.12.1"),
+            "pypi/nominal-streaming": Package("0.12.1", {("crates.io/nominal-streaming", "^0.12.1")}, "0.12.1"),
             "pypi/nominal-video": Package("0.2.3", set(), "0.2.2"),
             "pypi/nominal": Package(
                 "1.192.1",
@@ -119,6 +119,11 @@ class ReleasePlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "needs crates.io/nominal-streaming"):
             plan(self.packages, {"crates.io/nominal": "0.8.3", "crates.io/nominal-streaming": "0.13.0"})
 
+    def test_wheel_build_requirement(self) -> None:
+        """The binding must build against the proposed local crate even without a Rust SDK release."""
+        with self.assertRaisesRegex(ValueError, r"pypi/nominal-streaming needs crates.io/nominal-streaming"):
+            plan(self.packages, {"crates.io/nominal-streaming": "0.13.0", "pypi/nominal-streaming": "0.13.0"})
+
     def test_release_please_history(self) -> None:
         """Let Release Please choose versions from real tags, including mixed and maintenance commits."""
 
@@ -163,7 +168,7 @@ class ReleasePlanTests(unittest.TestCase):
                 self.assertEqual(proposals(self.packages), {})
                 commit("fix: writer retries", "streaming/lib.rs", "Cargo.lock")
                 commit("feat: select fields", "python/packages/nominal-ibis/adapter.py")
-                commit("fix: sender", "video/src/lib.rs", "rust/client/nominal/src/lib.rs")
+                commit("fix: sender", "video/tests/café.json", "rust/client/nominal/src/lib.rs")
                 selected = proposals(self.packages)
             self.assertEqual(
                 selected,

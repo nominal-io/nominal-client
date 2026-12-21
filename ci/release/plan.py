@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -65,21 +66,21 @@ def workspace() -> dict[str, Package]:
     for crate in cargo["packages"]:
         path = Path(crate["manifest_path"]).parent
         name = "crates.io/" + crate["name"]
+        cargo_requires = {
+            ("crates.io/" + dep["name"], dep["req"])
+            for dep in crate["dependencies"]
+            if dep.get("path") and dep["kind"] != "dev"
+        }
         if crate["name"] != "py-nominal-streaming":
             if name not in NATIVE or crate["publish"] is not None:
                 raise ValueError(f"Review unclassified or restricted crate {name}")
-            requires = {
-                ("crates.io/" + dep["name"], dep["req"])
-                for dep in crate["dependencies"]
-                if dep.get("path") and dep["kind"] != "dev"
-            }
-            packages[name] = Package(crate["version"], requires)
+            packages[name] = Package(crate["version"], cargo_requires)
         if (path / "pyproject.toml").exists():
             wheel, requires = python_requirements(path)
             versions = [p["version"] for p in lock["package"] if "pypi/" + p["name"] == wheel]
             if wheel in packages or wheel not in NATIVE or len(versions) != 1:
                 raise ValueError(f"Review binding and locked versions for {wheel}")
-            packages[wheel] = Package(crate["version"], requires, versions[0])
+            packages[wheel] = Package(crate["version"], requires | cargo_requires, versions[0])
 
     for group, baseline in GROUPS.items():
         for name in baseline["packages"]:
@@ -112,9 +113,12 @@ def accepts(name: str, requirement: str, version: str) -> bool:
 
 
 def proposals(packages: dict[str, Package]) -> dict[str, str]:
+    npx = shutil.which("npx")
+    if not npx:
+        raise ValueError("Release planning requires Node.js with npx on PATH")
     output = subprocess.check_output(
         [
-            "npx",
+            npx,
             "--yes",
             "--ignore-scripts",
             "--prefer-offline",
@@ -124,7 +128,7 @@ def proposals(packages: dict[str, Package]) -> dict[str, str]:
             Path(__file__).with_name("propose.cjs"),
         ],
         input=json.dumps(GROUPS),
-        text=True,
+        encoding="utf-8",
     )
     selected = {}
     for group, version, notes in json.loads(output):
@@ -163,8 +167,9 @@ def plan(packages: dict[str, Package], selected: dict[str, str]) -> list[str]:
         return ["No releases proposed."]
 
     pending = []
-    needs: dict[str, list[str]] = {name: [] for name in sorted(selected)}
-    for name, providers in needs.items():
+    needs = {}
+    for name in sorted(selected):
+        providers = set()
         for provider, requirement in sorted(packages[name].requires):
             if provider not in packages:
                 continue
@@ -176,14 +181,17 @@ def plan(packages: dict[str, Package], selected: dict[str, str]) -> list[str]:
                     pending.append(f"PENDING {name} needs {provider} {requirement} -> =={version} and uv.lock")
                 else:
                     raise ValueError(f"{name} needs {provider} {requirement}, found {version}")
+            # A wheel compiles its local Rust dependencies but installs without crates.io.
+            if name.startswith("pypi/") and provider.startswith("crates.io/"):
+                continue
             # Joint native releases request adoption even if today's Cargo range also accepts the old crate.
             if provider in selected and (provider in NATIVE or not accepts(provider, requirement, baseline)):
-                if provider not in providers:
-                    providers.append(provider)
+                providers.add(provider)
                 if provider.startswith("crates.io/") and accepts(provider, requirement, baseline):
                     pending.append(
                         f"PENDING {name} still allows {provider} {baseline}. Review the minimum for {version}."
                     )
+        needs[name] = sorted(providers)
 
     try:
         order = list(TopologicalSorter(needs).static_order())
