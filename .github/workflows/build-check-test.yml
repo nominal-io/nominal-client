@@ -170,6 +170,26 @@ jobs:
       - if: matrix.os != 'Linux' && contains(fromJSON(needs.select.outputs.jobs), 'streaming')
         run: just streaming::rust::test-core
 
+  rust-compat:
+    name: Rust / Check SDK & CLI (${{ matrix.toolchain }})
+    needs: select
+    if: fromJSON(needs.select.outputs.matrices).rust-compat
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ${{ fromJSON(needs.select.outputs.matrices).rust-compat }}
+    steps:
+      - *checkout
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          rustflags: "-D warnings"
+          cache: false
+      - *rust-cache
+      - run: cargo check --locked -p nominal -p nominal-cli
+
   native-docs:
     name: Docs
     needs: select
@@ -381,6 +401,7 @@ jobs:
       - lint-rust
       - lint-config
       - rust
+      - rust-compat
       - native-docs
       - streaming-linux
       - wheel

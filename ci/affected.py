@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -14,6 +15,7 @@ from changes import changed_paths
 LINT_JOBS = {"lint-python", "lint-rust", "lint-config"}
 NATIVE_JOBS = {
     "rust",
+    "rust-compat",
     "rust-docs",
     "streaming",
     "bindings",
@@ -249,7 +251,7 @@ def selected_jobs(paths: set[str] | None, checks: Checks, *, main_push: bool, sk
     paths = paths or set()
     jobs = checks.lint_jobs() | verification
     if {"nominal", "nominal-cli"}.intersection(checks.crates):
-        jobs.add("rust")
+        jobs.update({"rust", "rust-compat"})
     if "nominal-streaming" in checks.crates:
         jobs.add("streaming")
     if "py-nominal-streaming" in checks.crates:
@@ -381,6 +383,10 @@ def main() -> None:
             print("lint=" + json.dumps(asdict(checks) | {"machete": checks.machete}), file=stream)
             print("jobs=" + json.dumps(sorted(jobs)), file=stream)
             matrices = {job: targets for job, targets in workflow_jobs(jobs).items() if targets}
+            if "rust-compat" in jobs:
+                minimum = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["rust-version"]
+                # A two-part version asks rustup for the latest patch, not the first supported one.
+                matrices["rust-compat"] = [f"{minimum}.0" if minimum.count(".") == 1 else minimum]
             print("matrices=" + json.dumps(matrices), file=stream)
     if not args.explain:
         lint(checks, install_tools=args.install_tools)
