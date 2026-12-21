@@ -42,7 +42,9 @@ jobs:
             *) echo "Unknown documentation project: $PROJECT" >&2; exit 1 ;;
           esac
           test -s "$SITE_DIR/index.html"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      # Only the hub producers retain site artifacts. PRs validate the build above.
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ inputs.project == 'client' && 'sdk-docs-rust-client' || 'sdk-docs-streaming' }}
           path: ${{ env.SITE_DIR }}

@@ -120,6 +120,49 @@ jobs:
       - if: fromJSON(needs.select.outputs.lint).machete
         run: just _lint-dependencies
 
+  rust:
+    name: Rust / Test ${{ contains(fromJSON(needs.select.outputs.lint).crates, 'nominal') && 'SDK & CLI' || 'CLI' }} (${{ matrix.os }})
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'rust')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: Linux
+            runner: depot-ubuntu-24.04-4
+          - os: macOS
+            runner: depot-macos-latest
+          - os: Windows
+            runner: depot-windows-2025-4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: stable
+          rustflags: "-D warnings"
+          cache: false
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          cache-bin: false
+      - uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3.1.0
+      - name: Run selected Rust tests
+        env:
+          RECIPE: ${{ contains(fromJSON(needs.select.outputs.lint).crates, 'nominal') && 'rust::test' || 'rust::test-cli' }}
+        shell: bash
+        run: just "$RECIPE"
+
+  rust-docs:
+    name: Docs
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'rust-docs')
+    uses: ./.github/workflows/rust-docs.yml
+    with:
+      project: client
+
   python:
     name: Python / Types & tests (${{ matrix.python-version }})
     needs: select
@@ -233,6 +276,8 @@ jobs:
       - lint-python
       - lint-rust
       - lint-config
+      - rust
+      - rust-docs
       - python
       - docs
       - staging

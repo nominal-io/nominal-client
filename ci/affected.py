@@ -12,6 +12,14 @@ from pathlib import Path
 from changes import changed_paths
 
 LINT_JOBS = {"lint-python", "lint-rust", "lint-config"}
+NATIVE_JOBS = {"rust", "rust-docs"}
+RUST_DOC_INPUTS = {
+    "native-docs.just",
+    "rust/client/README.md",
+    "rust/client/nominal-cli/README.md",
+    ".github/workflows/rust-client-site.yml",
+    ".github/workflows/rust-docs.yml",
+}
 VERIFICATION = {"python", "docs", "staging", "build-packages", "validate-release-config"}
 
 
@@ -83,7 +91,11 @@ def select(paths: set[str] | None) -> Checks:
         file = Path(path)
         if path.startswith("streaming/") and file.suffix == ".toml":
             toml = True
-        if path.startswith(("streaming/docs/", "rust/client/docs/")) or file.suffix in {".md", ".rst"}:
+        if (
+            path == "native-docs.just"
+            or path.startswith(("streaming/docs/", "rust/client/docs/"))
+            or file.suffix in {".md", ".rst"}
+        ):
             continue
         if path in {"pyproject.toml", "uv.lock", ".python-version"}:
             binding = video = True
@@ -161,6 +173,8 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
             ".github/workflows/release-please.yml",
         }:
             jobs.add("validate-release-config")
+        elif path in RUST_DOC_INPUTS:
+            continue
         elif path.endswith(("/justfile", ".just")):
             # The root justfile imports the native modules too.
             return VERIFICATION
@@ -183,6 +197,17 @@ def selected_jobs(paths: set[str] | None, checks: Checks, *, main_push: bool, sk
     # Every merge runs the Python baseline. The Pages workflow owns docs on main.
     verification = VERIFICATION - {"docs"} if main_push else verification_jobs(paths)
     jobs = checks.lint_jobs() | verification
+    if {"nominal", "nominal-cli"}.intersection(checks.crates):
+        jobs.add("rust")
+    # The docs hub builds its own artifacts on main.
+    if not main_push and (
+        "rust" in jobs
+        or any(
+            path.startswith("rust/client/docs/") or path in RUST_DOC_INPUTS or path in {"pyproject.toml", "uv.lock"}
+            for path in paths or ()
+        )
+    ):
+        jobs.add("rust-docs")
     if skip_staging:
         jobs.discard("staging")
     return jobs
@@ -192,7 +217,7 @@ def gate_errors(selected: set[str], needs: Mapping[str, Mapping[str, object]]) -
     """Require a success for every selected job and an explicit skip for every other job."""
     errors = []
     required = {"fork-check", "select"}
-    jobs = LINT_JOBS | VERIFICATION
+    jobs = LINT_JOBS | VERIFICATION | NATIVE_JOBS
     if not selected <= jobs or set(needs) != jobs | required:
         errors.append("Selector and required-job inventory disagree")
     for job in sorted(jobs | required):

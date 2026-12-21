@@ -3,7 +3,6 @@
 //! `add_journal_json` imports one channel per file, so files cannot be shared across channels.
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
-use std::fs::File;
 use std::fs::OpenOptions;
 use std::fs::{self};
 use std::io::Write;
@@ -95,7 +94,7 @@ impl Journal {
         metadata.write_all(b"\n")?;
         metadata.sync_all()?;
         #[cfg(unix)]
-        File::open(&self.directory)?.sync_all()?;
+        fs::File::open(&self.directory)?.sync_all()?;
         tracing::debug!(file = %name, channel, "Created log journal");
         Ok(path)
     }
