@@ -83,12 +83,14 @@ def test_redirect_preserves_valid_request_encoding(
     session: requests.Session, transport: MagicMock, status: int
 ) -> None:
     """Redirected uploads remain decodable, and redirected GETs carry no body encoding."""
+    original = session.prepare_request(requests.Request("POST", "https://example.com", data=b"payload"))
     redirect = requests.Response()
+    redirect.request = original
     redirect.status_code = status
     redirect.headers["Location"] = "https://example.com/redirected"
     redirect._content = b""
     transport.side_effect = [redirect, transport.return_value]
-    session.post("https://example.com", data=b"payload")
+    session.send(original)
     request = transport.call_args.args[0]
     if status == 307:
         assert request.method == "POST"
