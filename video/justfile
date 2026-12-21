@@ -33,8 +33,15 @@ build:
 build-linux-wheel:
     uv run --project .. --locked --isolated --only-group bindings bash packaging/build-linux-wheel.sh
 
-# Run Rust, Python binding and SDK adapter tests against this checkout.
-test: dev
+# Exercise the release wheel in dist with a non-editable SDK in a temporary environment.
+test-wheel tag:
+    uv run --project .. --python 3.11 --locked --isolated --no-editable bash tests/check-wheel.sh {{quote(tag)}}
+
+# Run the video crate tests without installing Python.
+test-rust:
     cargo test --locked -p nominal_video
+
+# Run Rust, Python binding and SDK adapter tests against this checkout.
+test: dev test-rust
     {{run}} python -m pytest -c pyproject.toml -rs tests
     {{run}} python -m pytest --no-cov ../python/tests/experimental/test_video_stream.py

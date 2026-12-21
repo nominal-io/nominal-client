@@ -2,6 +2,12 @@ name: Video wheel rehearsal
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      full:
+        description: Also build ARM Linux and desktop wheels
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,13 +19,11 @@ jobs:
   linux-wheel:
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - runner: depot-ubuntu-22.04-8
-            tag: manylinux_2_35_x86_64
-          - runner: depot-ubuntu-22.04-arm-8
-            tag: manylinux_2_35_aarch64
-    runs-on: ${{ matrix.runner }}
+      matrix: &linux
+        arch: ${{ fromJSON((github.event_name == 'workflow_dispatch' || inputs.full) && '["x86_64","aarch64"]' || '["x86_64"]') }}
+    runs-on: ${{ matrix.arch == 'aarch64' && 'depot-ubuntu-22.04-arm-8' || 'depot-ubuntu-22.04-8' }}
+    env:
+      PLATFORM_TAG: manylinux_2_35_${{ matrix.arch }}
     timeout-minutes: 35
     steps:
       - &checkout
@@ -55,24 +59,16 @@ jobs:
       - &test
         name: Test the installed wheel and SDK outside the checkout
         shell: bash
-        env:
-          PLATFORM_TAG: ${{ matrix.tag }}
-        run: |
-          uv sync --locked --no-editable --no-install-package nominal-video
-          uv pip install video/dist/*.whl
-          repo="$PWD"
-          cd "$RUNNER_TEMP"
-          uv run --project "$repo" --no-sync python -I -m pytest -c "$repo/video/pyproject.toml" -rs "$repo/video/tests"
-          uv run --project "$repo" --no-sync python -I -m pytest -s --no-cov --import-mode=importlib \
-            "$repo/python/tests/experimental/test_video_stream.py" "$repo/video/tests/check_wheel.py"
+        run: just video::test-wheel "$PLATFORM_TAG"
       - &upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: video-${{ matrix.tag }}
+          name: video-${{ env.PLATFORM_TAG }}
           path: video/dist/*.whl
           if-no-files-found: error
 
   desktop-wheel:
+    if: github.event_name == 'workflow_dispatch' || inputs.full
     strategy:
       fail-fast: false
       matrix:
@@ -82,6 +78,8 @@ jobs:
           - runner: depot-windows-2022-8
             tag: win_amd64
     runs-on: ${{ matrix.runner }}
+    env:
+      PLATFORM_TAG: ${{ matrix.tag }}
     timeout-minutes: 35
     steps:
       - *checkout
@@ -123,15 +121,11 @@ jobs:
     needs: linux-wheel
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - runner: depot-ubuntu-24.04-8
-            tag: manylinux_2_35_x86_64
-          - runner: depot-ubuntu-24.04-arm-8
-            tag: manylinux_2_35_aarch64
-    runs-on: ${{ matrix.runner }}
+      matrix: *linux
+    runs-on: ${{ matrix.arch == 'aarch64' && 'depot-ubuntu-24.04-arm-8' || 'depot-ubuntu-24.04-8' }}
     timeout-minutes: 15
     env:
+      PLATFORM_TAG: manylinux_2_35_${{ matrix.arch }}
       NV_TEST_REQUIRE_MEDIA: "1"
     services:
       mediamtx:
@@ -146,9 +140,10 @@ jobs:
     steps:
       - *checkout
       - *uv
+      - *just
       - *runtime
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: video-${{ matrix.tag }}
+          name: video-${{ env.PLATFORM_TAG }}
           path: video/dist
       - *test

@@ -62,6 +62,23 @@ With Maturin already on `PATH`, you can also run
 `bash video/packaging/build-linux-wheel.sh` from the repository root or
 `bash packaging/build-linux-wheel.sh` from `video/`.
 
+### Candidate checks
+
+On pull requests to main and pushes to main, SDK checks select a single Linux
+x86-64 wheel for changes to video, the SDK video adapter or shared build
+inputs. Changes affecting the Rust crate also run `just video::test-rust` in
+parallel. The released SDK dependency stays pinned in the ordinary Python jobs.
+
+The build job tests the installed wheel on Ubuntu 22.04. Ubuntu 24.04 downloads
+the same artifact and requires a working WHIP publisher and RTSP reader.
+Physical camera tests still need a runner with `/dev/video0`.
+
+To check a local build, keep exactly one wheel in `video/dist/` and run
+`just video::test-wheel manylinux_2_35_x86_64` with its platform tag.
+The recipe uses Bash and a temporary Python 3.11 environment. It checks
+the installed SDK adapter and native extension outside the checkout.
+Set `NV_TEST_REQUIRE_MEDIA=1` to require both endpoints described above.
+
 ### Rehearsing the four wheels
 
 In GitHub Actions, select **Video wheel rehearsal** and run it on the branch
