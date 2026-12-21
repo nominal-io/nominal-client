@@ -27,8 +27,6 @@ Run `just video::package-crate` from a clean checkout to build the Rust archive.
 Cargo resolves the package without workspace paths and compiles the archive
 under `target/package/`. To also rehearse the registry checks without uploading,
 run `cargo publish --dry-run --locked --registry crates-io -p nominal_video`.
-The [release plan](RELEASING.md) describes how
-the crate and wheels will be verified together before switching publishers.
 
 ## Python
 
