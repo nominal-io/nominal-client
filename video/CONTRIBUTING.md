@@ -112,3 +112,21 @@ The desktop builds use `just video::build-desktop-wheel` with the locked
 Maturin and Cargo dependencies. Check all build and test jobs before using
 the four Actions artifacts for validation.
 The rehearsal does not publish packages or create releases.
+
+### Staging for a coordinated release
+
+The shared coordinator can call [video-package.yml](../.github/workflows/video-package.yml)
+with its full main commit and planned Cargo version. The workflow checks the
+five `video-input-*` artifacts and returns a single `video-packages-<sha>`
+bundle. It contains the crate, four wheels and `manifest.json`. The outputs
+are `artifact-id`, `artifact-name`, `manifest` and `manifest-sha256`.
+
+Each producer records its checkout SHA and package digest. Both Linux test
+jobs verify the record before installing a wheel. The collector checks all
+five records against the planned revision and downloaded files.
+The inline manifest and `manifest.json` contain identical UTF-8 bytes with
+no trailing newline. Verify those bytes against `manifest-sha256` and check
+each filename, size and digest before installation.
+
+For promotion retries, download the original bundle by artifact ID. The
+coordinator owns staged dependency installation, approval and publishing.

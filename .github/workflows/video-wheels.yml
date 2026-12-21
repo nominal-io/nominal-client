@@ -3,19 +3,25 @@ name: Video wheel rehearsal
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      full:
+        description: Build all platforms and record producer digests for the release coordinator
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 env:
   UV_PYTHON: "3.11"
+  ARTIFACT_PREFIX: ${{ inputs.full && 'video-input' || 'video' }}
 
 jobs:
   linux-wheel:
     strategy:
       fail-fast: false
       matrix: &linux
-        arch: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["x86_64","aarch64"]' || '["x86_64"]') }}
+        arch: ${{ fromJSON((github.event_name == 'workflow_dispatch' || inputs.full) && '["x86_64","aarch64"]' || '["x86_64"]') }}
     runs-on: ${{ matrix.arch == 'aarch64' && 'depot-ubuntu-22.04-arm-8' || 'depot-ubuntu-22.04-8' }}
     env:
       PLATFORM_TAG: manylinux_2_35_${{ matrix.arch }}
@@ -46,15 +52,22 @@ jobs:
           sudo apt-get install -y --no-install-recommends pkg-config libunwind-dev libssl-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
       - run: just video::build-linux-wheel
+      - &record
+        name: Record the wheel for release staging
+        if: inputs.full
+        shell: bash
+        run: uv run --no-project --python 3.11 python ci/video_package.py record video/dist/*.whl
       - &upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: video-${{ env.PLATFORM_TAG }}
-          path: video/dist/*.whl
+          name: ${{ env.ARTIFACT_PREFIX }}-${{ env.PLATFORM_TAG }}
+          path: |
+            video/dist/*.whl
+            video/dist/source.json
           if-no-files-found: error
 
   desktop-wheel:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || inputs.full
     strategy:
       fail-fast: false
       matrix:
@@ -103,6 +116,7 @@ jobs:
       - name: Test the installed wheel and SDK outside the checkout
         shell: bash
         run: just video::test-wheel "$PLATFORM_TAG"
+      - *record
       - *upload
 
   ubuntu-22:
@@ -126,8 +140,11 @@ jobs:
             gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-nice gstreamer1.0-x
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: video-${{ env.PLATFORM_TAG }}
+          name: ${{ env.ARTIFACT_PREFIX }}-${{ env.PLATFORM_TAG }}
           path: video/dist
+      - name: Verify the staged wheel before installation
+        if: inputs.full
+        run: uv run --no-project --python 3.11 python ci/video_package.py verify video/dist/*.whl
       - run: just video::test-wheel "$PLATFORM_TAG" "$VIDEO_SUITE"
 
   ubuntu-24:

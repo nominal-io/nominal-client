@@ -23,8 +23,12 @@ NATIVE_JOBS = {
     "video",
     "video-rust",
 }
-VIDEO_CI_INPUTS = {".github/workflows/video-wheels.yml", "video/justfile"}
-VIDEO_WHEEL_INPUTS = VIDEO_CI_INPUTS | {
+VIDEO_WHEEL_WORKFLOW = ".github/workflows/video-wheels.yml"
+VIDEO_PACKAGE_WORKFLOW = ".github/workflows/video-package.yml"
+VIDEO_PACKAGE_TOOLS = {"ci/video_package.py", "ci/test_video_package.py"}
+VIDEO_CI_INPUTS = VIDEO_PACKAGE_TOOLS | {VIDEO_PACKAGE_WORKFLOW, VIDEO_WHEEL_WORKFLOW, "video/justfile"}
+VIDEO_WHEEL_INPUTS = {
+    VIDEO_WHEEL_WORKFLOW,
     "video/CHANGELOG.md",
     "python/nominal/core/video.py",
     "python/nominal/exceptions/__init__.py",
@@ -140,7 +144,7 @@ def select(paths: set[str] | None) -> Checks:
             file.suffix in {".py", ".pyi", ".sh"} or file.name in {"pyproject.toml", "py.typed"}
         ):
             video = True
-        elif path.startswith("python/"):
+        elif path.startswith("python/") or path in VIDEO_PACKAGE_TOOLS:
             python = True
         elif path.startswith("streaming/") and (
             file.suffix in {".py", ".pyi"}
@@ -228,7 +232,7 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
 
 def video_jobs(paths: set[str], checks: Checks) -> set[str]:
     """Native changes need both suites. SDK adapter edits need only the installed wheel."""
-    if "nominal_video" in checks.crates:
+    if "nominal_video" in checks.crates or VIDEO_PACKAGE_WORKFLOW in paths:
         return {"video-rust", "video"}
     if (
         checks.video
