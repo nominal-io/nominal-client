@@ -177,7 +177,7 @@ src = ["python"]
 line-length = 120
 # The native bindings run Ruff separately.
 extend-exclude = ["rust", "streaming", "video"]
-include = ["ci/**/*.py", "python/nominal/**/*.py", "python/packages/**/*.py", "python/tests/**/*.py", "python/docs/src/examples/**/*.py", "python/docs/src/guides/_snippets/code/**/*.py", "python/docs/conf.py", "python/docs/_ext/*.py", "python/docs/_tests/*.py"]
+include = ["ci/**/*.py", "integration/**/*.py", "python/nominal/**/*.py", "python/packages/**/*.py", "python/tests/**/*.py", "python/docs/src/examples/**/*.py", "python/docs/src/guides/_snippets/code/**/*.py", "python/docs/conf.py", "python/docs/_ext/*.py", "python/docs/_tests/*.py"]
 
 [tool.ruff.lint.isort]
 # Group every nominal.* import as first party, including those from other distributions.

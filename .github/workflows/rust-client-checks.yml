@@ -1,0 +1,63 @@
+name: Rust SDK and CLI checks
+
+on:
+  workflow_call:
+    inputs:
+      sdk:
+        description: Include the Rust SDK test targets alongside its CLI consumer.
+        type: boolean
+        required: true
+      streaming:
+        description: Exercise streaming crate tests on macOS and Windows. The streaming job covers Linux.
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  CLIENT_PACKAGES: ${{ inputs.sdk && '-p nominal -p nominal-cli' || '-p nominal-cli' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: ${{ inputs.sdk && 'SDK and CLI' || 'CLI' }} tests (${{ matrix.os }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            runner: depot-ubuntu-24.04-4
+          - os: macos-latest
+            runner: depot-macos-latest
+          - os: windows-latest
+            runner: depot-windows-2025-4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v1
+        with:
+          toolchain: stable
+          cache: false
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          cache-bin: false
+      - uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: echo "::add-matcher::.github/rust.json"
+      - name: Test
+        env:
+          TEST_STREAMING: ${{ inputs.streaming && matrix.os != 'ubuntu-latest' }}
+        run: |
+          read -ra packages <<< "$CLIENT_PACKAGES"
+          if [[ "$TEST_STREAMING" == true ]]; then packages+=(-p nominal-streaming); fi
+          cargo test --locked "${packages[@]}" --all-targets
+      - name: SDK documentation tests
+        if: inputs.sdk && runner.os == 'Linux'
+        run: cargo test --locked -p nominal --doc

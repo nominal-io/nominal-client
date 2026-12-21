@@ -6,30 +6,29 @@
 name: E2E Tests (Staging)
 
 on:
-  push:
-    branches: ["main"]
-  pull_request:
-    types: [opened, reopened, synchronize]
-    branches: ["main"]
-  workflow_dispatch:
+  workflow_call:
+    secrets:
+      E2E_NOMINAL_STAGING_API_KEY:
+        required: true
+      E2E_NOMINAL_STAGING_WORKSPACE_RID:
+        required: true
+      E2E_NOMINAL_PRODUCTION_API_KEY:
+        required: true
+      E2E_NOMINAL_PRODUCTION_WORKSPACE_RID:
+        required: true
+      E2E_NOMINAL_AZURE_STAGING_API_KEY:
+        required: true
+      E2E_NOMINAL_AZURE_STAGING_WORKSPACE_RID:
+        required: true
+      E2E_IMPERSONATION_DEST_USER_RID:
+        required: true
 
-# Serialize e2e runs per-ref so we don't overwhelm staging with concurrent
-# test suites from the same branch.  A new push cancels the in-flight run.
-concurrency:
-  group: e2e-tests-${{ github.ref }}
-  cancel-in-progress: true
-
+# The caller owns per-PR concurrency and rejects forks before selecting tests.
 jobs:
-  fork-check:
-    uses: ./.github/workflows/fork-check.yml
-
   e2e-tests:
-    name: E2E Tests
+    name: Python SDK on staging
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
-
-    # Fork PRs don't have access to secrets; the fork check stops them here.
-    needs: fork-check
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -79,12 +78,9 @@ jobs:
             -v
 
   migration-e2e-tests:
-    name: Migration E2E Tests
+    name: Migrations to staging
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
-
-    # Fork PRs don't have access to secrets; the fork check stops them here.
-    needs: fork-check
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -158,12 +154,9 @@ jobs:
   # exercised directly. Scope is intentionally narrow — Azure staging's broader e2e suite is flaky
   # (unrelated failures), so only these tests run here; broaden later if that changes.
   file-upload-e2e:
-    name: File Upload E2E (${{ matrix.env.name }})
+    name: File uploads (${{ matrix.env.name }})
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
-
-    # Fork PRs don't have access to secrets; the fork check stops them here.
-    needs: fork-check
 
     strategy:
       fail-fast: false
