@@ -123,6 +123,29 @@ For a shared dependency or feature change with unclear scope, run the workspace 
 
 See the [streaming contributor guide](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md) for the Python wheel and streaming-only checks.
 
+### Check packaged Rust dependencies
+
+Before releasing the Rust SDK, CLI or streaming crates, check the archives from the
+release build. Cargo replaces workspace paths with registry requirements when it
+packages a crate. A consumer packaged alone can pull in an older generated API
+through a published dependency even when the workspace resolves one version.
+
+For example, check a combined release in a fresh target directory with Bash.
+This quick check skips compilation. Build and test the crates separately.
+
+```sh
+stage=$(mktemp -d)
+cargo package --locked --no-verify --target-dir "$stage" \
+    -p nominal-streaming -p py-nominal-streaming -p nominal -p nominal-cli
+just rust::check-packaged-api "$stage"/package/*.crate
+```
+
+Select only the packages shipping together. The check compares each archive's locked
+`nominal-api`, `nominal-api-conjure` and `nominal-api-proto` package IDs with the workspace
+and rejects missing or ambiguous versions. A passing lock can still allow older
+dependencies in a downstream project. Raise the consumer's minimum version when
+it needs a new dependency release. Verify fresh registry installs after publication.
+
 ## Video
 
 Run `just video::test` to test the Rust crate, Python binding and SDK adapter together.

@@ -25,6 +25,28 @@ check:
 # Check and test the Rust SDK and CLI.
 verify: check test
 
+# Check the generated API in staged Rust SDK, CLI and streaming archives.
+[no-cd, positional-arguments]
+check-packaged-api +archives:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    for archive in "$@"; do
+        echo "Checking $archive"
+        crate=$(mktemp -d "$scratch/crate.XXXXXXXX")
+        tar -xzf "$archive" -C "$crate" --strip-components=1
+        # An unqualified pkgid fails if the archive locks more than one version.
+        for package in nominal-api nominal-api-conjure nominal-api-proto; do
+            expected=$(cargo pkgid --frozen -p "$package")
+            actual=$(cargo pkgid --frozen --manifest-path "$crate/Cargo.toml" -p "$package")
+            if [[ "$actual" != "$expected" ]]; then
+                echo "Expected $expected, found $actual" >&2
+                exit 1
+            fi
+        done
+    done
+
 docs-group := 'rust-docs'
 docs-watch := '--watch nominal/src --watch nominal-cli/src'
 
