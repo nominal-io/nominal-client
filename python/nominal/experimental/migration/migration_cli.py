@@ -647,7 +647,7 @@ def migrate_cmd() -> None:
     default=1,
     show_default=True,
     type=click.IntRange(min=1),
-    help="Maximum number of top-level asset/template/checklist/dataset/video migrations to run concurrently.",
+    help="Maximum concurrent copies of top-level resources and, after they succeed, deferred workbooks.",
 )
 @click.option(
     "--video-ingest-timeout-seconds",

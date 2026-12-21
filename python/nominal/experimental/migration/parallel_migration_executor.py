@@ -6,7 +6,7 @@ import concurrent.futures
 import logging
 import os
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Iterable
 
 from nominal.experimental.migration.utils.retry_utils import retry_transient
 
@@ -84,3 +84,22 @@ def run_concurrent(
     if errors:
         error_summary = "; ".join(str(e) for e in errors)
         raise RuntimeError(f"Parallel migration had {len(errors)} failure(s): {error_summary}")
+
+
+def run_bounded(
+    executor: concurrent.futures.ThreadPoolExecutor,
+    max_in_flight: int,
+    tasks: Iterable[Callable[[], None]],
+) -> None:
+    """Run self-contained copies with bounded submission, refilling as any worker finishes."""
+    if max_in_flight < 1:
+        raise ValueError("max_in_flight must be positive")
+    pending: set[concurrent.futures.Future[None]] = set()
+    for task in tasks:
+        pending.add(executor.submit(task))
+        if len(pending) == max_in_flight:
+            done, pending = concurrent.futures.wait(pending, return_when=concurrent.futures.FIRST_COMPLETED)
+            for future in done:
+                future.result()
+    for future in concurrent.futures.as_completed(pending):
+        future.result()
