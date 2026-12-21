@@ -50,7 +50,8 @@ once_cell = "1"
 parking_lot = "0.12"
 # Match the Message trait used by nominal-api-proto and tonic.
 prost = "0.13"
-prost-build = "0.14.6"
+# nomctl only needs protobuf descriptors, so skip the generated Rust code formatter.
+prost-build = { version = "0.14.6", default-features = false }
 prost-reflect = "0.15.3"
 protoc-bin-vendored = "3.2"
 pyo3 = "0.30"
