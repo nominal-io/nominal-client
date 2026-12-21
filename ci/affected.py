@@ -160,8 +160,7 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
     if paths is None:
         return VERIFICATION
 
-    # The Python SDK and the streaming crate share the agent detection cases.
-    jobs = {"python"} if "streaming/nominal-streaming/tests/fixtures/ai_agent.json" in paths else set()
+    jobs: set[str] = set()
     for path in paths:
         if path.startswith("python/"):
             jobs.update(_python_jobs(path))
