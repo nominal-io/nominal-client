@@ -1,4 +1,24 @@
-Developer workflows are run with [`just`](https://github.com/casey/just). You can use `just -l` to list commands, and view the `justfile` for the commands.
+Run [`just`](https://github.com/casey/just) at the repository root to list commands.
+Explore a module with `just --list rust`, `just --list streaming` or `just --list video`.
+
+| Working on | Build | Test | Check and test |
+| --- | --- | --- | --- |
+| Python SDK and extensions | `just build` | `just test` | `just verify` |
+| Rust SDK and nomctl | `just rust::build` | `just rust::test` | `just rust::verify` |
+| Streaming library and Python binding | `just streaming::build` | `just streaming::test` | `just streaming::verify` |
+| Video library and Python binding | `just video::build` | `just video::test` | `just video::verify` |
+
+With [uv](https://docs.astral.sh/uv/) and just installed, run `just verify` for Python
+alone. Add the Rust SDK and CLI with `just verify rust::verify`. For changes to the
+streaming crate, run `just rust::verify streaming::verify` to check its Rust consumers too.
+
+For native checks, use [Rustup](https://rustup.rs/) with Clippy and rustfmt. Make sure
+Rustup manages `cargo` so it can select the pinned nightly formatter. Run
+`just streaming::install` once for the streaming tools. For [video](#video), install
+the GStreamer prerequisites and run `just _install-rust-lint` once.
+
+Run `just cli` for the Python CLI or `just nomctl` for the Rust CLI. Both show help
+by default and forward any arguments you supply.
 
 ## Linting
 
@@ -8,10 +28,11 @@ including local edits and new files. Use `--base origin/<branch>` for a stacked 
 
 Cargo supplies the dependency graph. Changing the CLI checks the CLI alone. Changing
 the streaming crate also checks the Rust SDK, CLI, Python binding and its SDK consumers.
-The SDK and extensions share a Ruff configuration. The streaming and video bindings
-run Ruff separately. A root lock or manifest change checks all three. Rust lint for
-`nominal_video`, including `--all`, needs the [GStreamer headers](#rust).
+Video changes check the video binding and SDK consumer. Python-only video edits
+skip Rust. The SDK and extensions share a Ruff configuration. Each native binding
+uses its own package settings. A root lock or manifest change checks all three.
 
+Before linting native video code or the full workspace, install the [video prerequisites](#video).
 For a first run, `just lint --all --install-tools` installs the pinned Rust formatter,
 cargo-machete and Taplo alongside Clippy. It also uses Go to run actionlint. For subsequent
 workflow checks, install actionlint or keep passing `--install-tools`. Python tools use the root `uv.lock`.
@@ -39,9 +60,9 @@ pins. Use `uv tree --locked --all-groups --invert --package numpy` to trace a sh
 
 We use `ruff` for formatting and imports, `mypy` for static typing, and `pytest` for testing.
 
-To run all tests and checks: `just verify`. To include e2e tests (for Nominal developers): `just verify-e2e`.
-
-Use `just build` to build all workspace distributions.
+`just verify` runs Python checks and unit tests with the published streaming and
+video wheels on supported platforms. It does not compile Rust. To include live tests, use
+`just verify-e2e <profile>` (Nominal developers only).
 
 As a rule, all tools should be configured via pyproject.toml, and should prefer configuration over parameters for project information. For example, `uv run mypy` should work without having to run `uv run mypy nominal`.
 
@@ -90,6 +111,7 @@ See the [streaming contributor guide](https://github.com/nominal-io/nominal-clie
 ## Video
 
 Run `just video::test` to test the Rust crate, Python binding and SDK adapter together.
+Use `just video::check-python` for a fast Ruff check without GStreamer or a native build.
 See the [video contributor guide](https://github.com/nominal-io/nominal-client/blob/main/video/CONTRIBUTING.md)
 for prerequisites and local builds. The SDK's `video` extra installs the published wheel.
 

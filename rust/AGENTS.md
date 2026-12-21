@@ -1,9 +1,9 @@
-# Rust SDK, CLI and streaming
+# Rust workspace
 
 Use the [root Cargo workspace](../Cargo.toml). Start at the changed entry point
-in the [SDK](client/nominal/src/lib.rs), [nomctl](client/nominal-cli/src/main.rs)
-or [streaming library](../streaming/nominal-streaming/src/lib.rs). Follow the call
-to the crate that owns the behavior and check the affected callers.
+in the [SDK](client/nominal/src/lib.rs), [nomctl](client/nominal-cli/src/main.rs),
+[streaming library](../streaming/nominal-streaming/src/lib.rs) or [video crate](../video/src/lib.rs).
+Follow the call to the crate that owns the behavior and check the affected callers.
 
 - Check dependency features on each consumer. Before consolidating versions, inspect
   the public types and transport behavior each crate relies on. For example, the

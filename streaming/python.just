@@ -6,7 +6,7 @@ run := "uv run --project .. --no-sync"
 tools := "uv run --directory py-nominal-streaming --project ../.. --only-group dev --locked"
 mypy := tools + " --only-group streaming mypy"
 
-# List the Python binding recipes.
+[private]
 default:
     @just --list python
 
@@ -63,6 +63,10 @@ fix: fix-format fix-imports
 # Run the binding suite against a fresh build of this checkout.
 test: dev
     {{run}} python -m unittest discover -s py-nominal-streaming/tests -v
+
+# Test the SDK stream adapter with this checkout's extension.
+test-sdk: dev
+    {{run}} python -m pytest --no-cov ../python/tests/test_write_stream.py ../python/tests/core/test_write_stream_implementation.py
 
 # Clear only cached builds of the binding.
 clean:
