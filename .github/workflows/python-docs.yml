@@ -5,7 +5,7 @@ on:
 
 jobs:
   build:
-    name: Build & test Python SDK
+    name: Python SDK
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 20
     steps:

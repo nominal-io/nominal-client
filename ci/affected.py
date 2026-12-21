@@ -21,6 +21,13 @@ RUST_DOC_INPUTS = NATIVE_DOC_INPUTS | {
     ".github/workflows/rust-client-site.yml",
 }
 VERIFICATION = {"python", "docs", "staging", "build-packages", "validate-release-config"}
+ALL_CHECKS = LINT_JOBS | NATIVE_JOBS | VERIFICATION
+MATRIX_TARGETS = {
+    "rust-docs": ("native-docs", "client"),
+    "streaming-docs": ("native-docs", "streaming"),
+    "streaming": ("streaming-linux", "core"),
+    "bindings": ("streaming-linux", "binding"),
+}
 
 
 @dataclass
@@ -228,15 +235,28 @@ def selected_jobs(paths: set[str] | None, checks: Checks, *, main_push: bool, sk
     return jobs
 
 
+def workflow_jobs(checks: set[str]) -> dict[str, list[str]]:
+    """Group selected checks by Actions job ID. A matrix reports one result to the gate."""
+    jobs: dict[str, list[str]] = {}
+    for check in sorted(checks):
+        if check in MATRIX_TARGETS:
+            job, target = MATRIX_TARGETS[check]
+            jobs.setdefault(job, []).append(target)
+        else:
+            jobs[check] = []
+    return jobs
+
+
 def gate_errors(selected: set[str], needs: Mapping[str, Mapping[str, object]]) -> list[str]:
     """Require a success for every selected job and an explicit skip for every other job."""
     errors = []
     required = {"fork-check", "select"}
-    jobs = LINT_JOBS | VERIFICATION | NATIVE_JOBS
-    if not selected <= jobs or set(needs) != jobs | required:
+    jobs = set(workflow_jobs(ALL_CHECKS)) | required
+    expected_jobs = set(workflow_jobs(selected)) | required
+    if not selected <= ALL_CHECKS or set(needs) != jobs:
         errors.append("Selector and required-job inventory disagree")
-    for job in sorted(jobs | required):
-        expected = "success" if job in selected or job in required else "skipped"
+    for job in sorted(jobs):
+        expected = "success" if job in expected_jobs else "skipped"
         result = needs.get(job, {}).get("result")
         if result != expected:
             errors.append(f"{job}: expected {expected}, got {result}")
@@ -296,18 +316,27 @@ def main() -> None:
     paths = None if args.all else changed_paths(args.base, args.head, direct=args.direct)
     checks = select(paths)
     print("Lint:", checks)
-    jobs = selected_jobs(
-        paths,
-        checks,
-        main_push=os.environ.get("GITHUB_EVENT_NAME") == "push",
-        skip_staging=os.environ.get("SKIP_STAGING") == "true",
-    )
+    main_push = os.environ.get("GITHUB_EVENT_NAME") == "push"
+    skip_staging = os.environ.get("SKIP_STAGING") == "true"
+    jobs = selected_jobs(paths, checks, main_push=main_push, skip_staging=skip_staging)
     if args.explain:
         print("Selected jobs:", ", ".join(sorted(jobs)) or "none")
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        scope = "comparison unavailable, checking all packages" if paths is None else f"files changed: {len(paths)}"
+        with Path(summary).open("a") as stream:
+            print(f"### CI plan ({scope})", file=stream)
+            for label, names in (("Run", jobs), ("Skip", ALL_CHECKS - jobs), ("Affected crates", checks.crates)):
+                print(f"- **{label}**", " ".join(f"`{name}`" for name in sorted(names)) or "None", file=stream)
+            if main_push:
+                print("- Main runs the Python baseline. The docs hub builds the sites.", file=stream)
+            if skip_staging:
+                print("- Dependabot skips staging because it needs secrets.", file=stream)
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a") as stream:
             print("lint=" + json.dumps(asdict(checks) | {"machete": checks.machete}), file=stream)
             print("jobs=" + json.dumps(sorted(jobs)), file=stream)
+            matrices = {job: targets for job, targets in workflow_jobs(jobs).items() if targets}
+            print("matrices=" + json.dumps(matrices), file=stream)
     if not args.explain:
         lint(checks, install_tools=args.install_tools)
 

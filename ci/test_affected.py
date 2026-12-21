@@ -3,7 +3,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from affected import LINT_JOBS, NATIVE_JOBS, VERIFICATION, Checks, gate_errors, select, selected_jobs, verification_jobs
+from affected import (
+    LINT_JOBS,
+    NATIVE_JOBS,
+    VERIFICATION,
+    Checks,
+    gate_errors,
+    select,
+    selected_jobs,
+    verification_jobs,
+    workflow_jobs,
+)
 from changes import changed_paths
 
 
@@ -181,17 +191,27 @@ class LintTests(unittest.TestCase):
 
 
 class ApprovalTests(unittest.TestCase):
+    def test_matrix_targets(self) -> None:
+        """A narrow change starts just its own leg. Shared inputs keep both legs in parallel."""
+        self.assertEqual(workflow_jobs({"rust-docs"}), {"native-docs": ["client"]})
+        self.assertEqual(workflow_jobs({"bindings"}), {"streaming-linux": ["binding"]})
+        self.assertEqual(
+            workflow_jobs({"rust-docs", "streaming-docs", "streaming", "bindings"}),
+            {"native-docs": ["client", "streaming"], "streaming-linux": ["binding", "core"]},
+        )
+
     def test_required_check(self) -> None:
         """Only planned skips pass. Missing, failed or cancelled jobs block approval."""
-        selected = {"lint-python", "python", "docs", "staging", "rust", "rust-docs"}
-        results = {job: {"result": "skipped"} for job in LINT_JOBS | VERIFICATION | NATIVE_JOBS}
+        selected = {"lint-python", "python", "docs", "staging", "rust", "rust-docs", "bindings"}
+        results = {job: {"result": "skipped"} for job in workflow_jobs(LINT_JOBS | VERIFICATION | NATIVE_JOBS)}
         results["fork-check"] = {"result": "success"}
         results["select"] = {"result": "success"}
         self.assertEqual(gate_errors(set(), results), [])
-        for job in selected:
+        required = {"lint-python", "python", "docs", "staging", "rust", "native-docs", "streaming-linux"}
+        for job in required:
             results[job] = {"result": "success"}
         self.assertEqual(gate_errors(selected, results), [])
-        for job in selected | {"select", "fork-check"}:
+        for job in required | {"select", "fork-check"}:
             for result in ["failure", "cancelled", "skipped"]:
                 with self.subTest(job=job, result=result):
                     self.assertTrue(gate_errors(selected, {**results, job: {"result": result}}))
