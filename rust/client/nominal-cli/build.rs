@@ -88,7 +88,12 @@ fn locked_registry_root(name: &str) -> PathBuf {
         .and_then(|id| id.rsplit_once('@'))
         .unwrap_or_else(|| panic!("expected a locked registry package, got {id}"));
     let package = format!("{name}-{version}");
-    let src = PathBuf::from(env::var_os("CARGO_HOME").unwrap()).join("registry/src");
+    let src = env::var_os("CARGO_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().map(|home| home.join(".cargo")))
+        .expect("cannot determine Cargo home")
+        .join("registry/src");
     let mut roots = fs::read_dir(&src)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", src.display()))
         .map(|registry| registry.unwrap().path().join(&package))
