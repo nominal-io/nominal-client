@@ -61,6 +61,7 @@ class VerificationTests(unittest.TestCase):
         binding_checks = {"wheel", "wheel-tests"}
         self.assertEqual(jobs("streaming/py-nominal-streaming/src/lib.rs"), LINT_JOBS | binding_checks | {"bindings"})
         self.assertEqual(jobs("streaming/py-nominal-streaming/tests/test.py"), {"lint-python"} | binding_checks)
+        self.assertEqual(jobs("streaming/README.md"), {"streaming-docs"})
         self.assertEqual(jobs("streaming/py-nominal-streaming/README.md"), binding_checks)
         self.assertEqual(
             jobs("streaming/py-nominal-streaming/python/nominal_streaming/__init__.py"),

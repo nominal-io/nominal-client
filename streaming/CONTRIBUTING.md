@@ -77,21 +77,7 @@ just streaming::python::build-wheel
 just streaming::python::test-wheel WHEEL 3.11
 ```
 
-Each run checks the installed module without NumPy, adds the locked test dependencies
-and runs the binding tests and type checks in a temporary environment. It leaves both
-development environments alone.
-
-### Smoke-test a release wheel
-
-For packaging changes, use the wheel from the build recipe above. Replace `WHEEL`
-with the exact path under `streaming/dist/` and `VENV` with a fresh environment path.
-Run the check before installing NumPy.
-
-```sh
-uv venv --python 3.11 VENV
-uv pip install --python VENV WHEEL
-uv run --no-project --python VENV python -I streaming/py-nominal-streaming/tests/check_wheel.py
-```
-
-The check verifies the import comes from the installed wheel and writes points
-using both integer and string timestamps.
+Each run creates a temporary environment and checks that the module loads from
+the installed wheel. Before installing NumPy, it writes points with integer and
+string timestamps. It then adds the locked test dependencies and runs the binding
+tests and type checks. Both development environments stay untouched.

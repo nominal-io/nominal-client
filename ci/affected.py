@@ -204,7 +204,7 @@ def selected_jobs(paths: set[str] | None, checks: Checks, *, main_push: bool, sk
         jobs.add("streaming")
     if "py-nominal-streaming" in checks.crates:
         jobs.add("bindings")
-    if checks.binding or paths & {"streaming/README.md", "streaming/py-nominal-streaming/README.md"}:
+    if checks.binding or "streaming/py-nominal-streaming/README.md" in paths:
         jobs.update({"wheel", "wheel-tests"})
 
     # The docs hub builds its own artifacts on main.
