@@ -1,4 +1,4 @@
-"""Lint changed packages and their consumers from the repository root."""
+"""Select CI checks and lint changed packages and their consumers from the repository root."""
 
 import argparse
 import json
@@ -11,7 +11,8 @@ from pathlib import Path
 
 from changes import changed_paths
 
-ALL = {"lint-python", "lint-rust", "lint-config"}
+LINT_JOBS = {"lint-python", "lint-rust", "lint-config"}
+VERIFICATION = {"docs", "staging", "build-packages", "validate-release-config"}
 
 
 @dataclass
@@ -118,13 +119,61 @@ def select(paths: set[str] | None) -> Checks:
     )
 
 
+def verification_jobs(paths: set[str] | None) -> set[str]:
+    """Select optional PR jobs. The required Python matrix always runs."""
+    if paths is None:
+        return VERIFICATION
+
+    jobs: set[str] = set()
+    for path in paths:
+        if path.startswith("python/nominal/"):
+            jobs.update({"build-packages", "docs", "staging"})
+        elif path.startswith("python/packages/") or path in {"README.md", "CHANGELOG.md", "LICENSE", "NOTICE"}:
+            # Staging installs the whole workspace but does not exercise extension code.
+            if path.endswith("/pyproject.toml"):
+                return VERIFICATION
+            jobs.update({"build-packages", "docs"})
+            if Path(path).name == "CHANGELOG.md":
+                jobs.add("validate-release-config")
+        elif path.startswith("python/docs/") or path in {
+            "CONTRIBUTING.md",
+            ".github/workflows/python-docs.yml",
+            ".github/workflows/build-deploy-docs.yml",
+        }:
+            jobs.add("docs")
+        elif path.startswith("python/tests/e2e/") or path in {
+            "python/tests/__init__.py",
+            "python/tests/conftest.py",
+            ".github/workflows/e2e-tests.yml",
+        }:
+            jobs.add("staging")
+        elif path in {
+            ".release-please-manifest.json",
+            "release-please-config.json",
+            ".github/workflows/release-please.yml",
+        }:
+            jobs.add("validate-release-config")
+        elif path.endswith(("/justfile", ".just")):
+            # The root justfile imports the native modules too.
+            return VERIFICATION
+        elif path.startswith(
+            ("python/tests/", "rust/", "streaming/", "video/", ".cargo/", ".agents/", ".claude/")
+        ) or path in {"Cargo.lock", "Cargo.toml", "AGENTS.md", "CLAUDE.md"}:
+            # These Python jobs use released wheels, so native sources cannot affect them.
+            continue
+        else:
+            # Shared configuration, the caller workflow and unknown inputs run everything.
+            return VERIFICATION
+    return jobs
+
+
 def gate_errors(selected: set[str], needs: Mapping[str, Mapping[str, object]]) -> list[str]:
     """Require a success for every selected job and an explicit skip for every other job."""
     errors = []
     required = {"fork-check", "select"}
-    if not selected <= ALL or set(needs) != ALL | required:
+    if not selected <= LINT_JOBS or set(needs) != LINT_JOBS | required:
         errors.append("Selector and required-job inventory disagree")
-    for job in sorted(ALL | required):
+    for job in sorted(LINT_JOBS | required):
         expected = "success" if job in selected or job in required else "skipped"
         result = needs.get(job, {}).get("result")
         if result != expected:
@@ -182,10 +231,14 @@ def main() -> None:
     paths = None if args.all else changed_paths(args.base, args.head, direct=args.direct)
     checks = select(paths)
     print("Lint:", checks)
+    verification = verification_jobs(paths)
+    if args.explain:
+        print("Optional PR jobs:", ", ".join(sorted(verification)) or "none")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a") as stream:
             print("lint=" + json.dumps(asdict(checks) | {"machete": checks.machete}), file=stream)
             print("jobs=" + json.dumps(sorted(checks.lint_jobs())), file=stream)
+            print("verification=" + json.dumps(sorted(verification)), file=stream)
     if not args.explain:
         lint(checks, install_tools=args.install_tools)
 
