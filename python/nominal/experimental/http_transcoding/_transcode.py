@@ -405,9 +405,10 @@ class HttpTranscodeChannel(grpc.Channel):
         auth_header: str,
         header_provider: HeaderProvider | None = None,
         no_retry_methods: tuple[tuple[str, str], ...] = (),
+        allow_insecure_http: bool = False,
         supports_nested_query_params: bool = False,
     ) -> None:
-        validate_api_base_url(api_base_url)
+        validate_api_base_url(api_base_url, allow_insecure_http=allow_insecure_http)
         self.supports_nested_query_params = supports_nested_query_params
         self._base_url = api_base_url.rstrip("/")
         self._pool = descriptor_pool.Default()  # type: ignore[no-untyped-call]
