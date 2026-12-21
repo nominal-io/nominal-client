@@ -24,6 +24,9 @@ updates:
         update-types: [version-update:semver-major, version-update:semver-minor]
       - dependency-name: tonic
         update-types: [version-update:semver-major, version-update:semver-minor]
+      # Upgrade the GStreamer bindings together because nominal_video exposes their Rust types.
+      - dependency-name: "gstreamer*"
+        update-types: [version-update:semver-major, version-update:semver-minor]
 
   - package-ecosystem: github-actions
     directory: "/"
