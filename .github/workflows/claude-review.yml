@@ -36,7 +36,7 @@ jobs:
       actions: read # token scope for reading CI results; paired with additional_permissions below
     steps:
       - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
         with:
           # Full history so the granted git tools (git diff/log/show) can diff against the PR
           # base ref; a depth-1 shallow checkout only contains the head commit. `gh pr diff`
