@@ -45,7 +45,7 @@ def _app() -> tuple[GenerativeApp, MagicMock]:
         app_version=app_version_pb2.AppVersion(
             rid="ri.nova.main.app-version.3",
             tag=request.app_version.tag,
-            trust=app_version_pb2.APP_VERSION_TRUST_SANDBOXED,
+            trust=app_pb2.APP_VERSION_TRUST_SANDBOXED,
         )
     )
     app = GenerativeApp._from_proto(clients, app_pb2.App(rid=_APP, workspace_rid=_WORKSPACE, name="a", title="A"))
@@ -124,15 +124,13 @@ def test_list_versions_reads_every_page_and_converts_each_version() -> None:
     created = Timestamp(seconds=1, nanos=5)
     clients.app_version.SearchAppVersions.side_effect = [
         app_version_pb2.SearchAppVersionsResponse(
-            app_versions=[
-                app_version_pb2.AppVersion(rid="v2", tag="b", trust=app_version_pb2.APP_VERSION_TRUST_SANDBOXED)
-            ],
+            app_versions=[app_version_pb2.AppVersion(rid="v2", tag="b", trust=app_pb2.APP_VERSION_TRUST_SANDBOXED)],
             next_page_token="next",
         ),
         app_version_pb2.SearchAppVersionsResponse(
             app_versions=[
                 app_version_pb2.AppVersion(
-                    rid="v1", tag="a", trust=app_version_pb2.APP_VERSION_TRUST_SIGNED, created_at=created
+                    rid="v1", tag="a", trust=app_pb2.APP_VERSION_TRUST_SIGNED, created_at=created
                 ),
                 app_version_pb2.AppVersion(rid="v0", tag="0"),
             ]
