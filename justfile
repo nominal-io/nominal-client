@@ -51,19 +51,26 @@ test-e2e-migration source-profile dest-profile:
         --dest-profile {{ dest-profile }} \
         --no-cov -v
 
-# Check SDK types.
+# Check the SDK and every extension in the nominal namespace.
 [group('Python checks')]
-check-types:
-    uv run mypy
+check-types *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shopt -s nullglob
+    for init in python/packages/*/nominal/*/__init__.py; do
+        package=${init%/__init__.py}
+        set -- "$@" -p "nominal.${package##*/}"
+    done
+    uv run --all-packages mypy -p nominal "$@"
 
 # Check all supported Python versions.
 [group('Python checks')]
 check-types-all:
-    uv run mypy --python-version 3.15
-    uv run mypy --python-version 3.14
-    uv run mypy --python-version 3.13
-    uv run mypy --python-version 3.12
-    uv run mypy --python-version 3.11
+    just check-types --python-version 3.15
+    just check-types --python-version 3.14
+    just check-types --python-version 3.13
+    just check-types --python-version 3.12
+    just check-types --python-version 3.11
 
 # Check formatting.
 [group('Python checks')]

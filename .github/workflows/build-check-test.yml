@@ -26,7 +26,6 @@ jobs:
     outputs:
       lint: ${{ steps.plan.outputs.lint }}
       jobs: ${{ steps.plan.outputs.jobs }}
-      verification: ${{ steps.plan.outputs.verification }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -35,6 +34,7 @@ jobs:
       - run: python3 -m unittest discover -b -s ci
       - id: plan
         env:
+          SKIP_STAGING: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -120,25 +120,10 @@ jobs:
       - if: fromJSON(needs.select.outputs.lint).machete
         run: just _lint-dependencies
 
-  lint:
-    name: Lint
-    needs: [fork-check, select, lint-python, lint-rust, lint-config]
-    if: always() && needs.fork-check.result == 'success'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Require all selected checks
-        env:
-          SELECTED: ${{ needs.select.outputs.jobs }}
-          NEEDS: ${{ toJSON(needs) }}
-        run: python3 ci/affected.py --gate
-
-  # Keep all five required contexts running in parallel with selection.
-  check-and-test:
-    needs: fork-check
+  python:
+    name: Python / Types & tests (${{ matrix.python-version }})
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'python')
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -174,7 +159,7 @@ jobs:
   docs:
     name: Docs
     needs: select
-    if: github.event_name == 'pull_request' && contains(fromJSON(needs.select.outputs.verification), 'docs')
+    if: contains(fromJSON(needs.select.outputs.jobs), 'docs')
     permissions:
       contents: read
       statuses: write
@@ -183,10 +168,7 @@ jobs:
   staging:
     name: Staging
     needs: select
-    if: >-
-      github.event_name == 'push' ||
-      (github.event.pull_request.user.login != 'dependabot[bot]' &&
-       contains(fromJSON(needs.select.outputs.verification), 'staging'))
+    if: contains(fromJSON(needs.select.outputs.jobs), 'staging')
     uses: ./.github/workflows/e2e-tests.yml
     secrets:
       E2E_NOMINAL_STAGING_API_KEY: ${{ secrets.E2E_NOMINAL_STAGING_API_KEY }}
@@ -200,7 +182,7 @@ jobs:
   build-packages:
     name: Python / Build packages
     needs: select
-    if: github.event_name == 'push' || contains(fromJSON(needs.select.outputs.verification), 'build-packages')
+    if: contains(fromJSON(needs.select.outputs.jobs), 'build-packages')
     runs-on: depot-ubuntu-24.04-small
     timeout-minutes: 10
     steps:
@@ -217,7 +199,7 @@ jobs:
   validate-release-config:
     name: Release / Check packages & config
     needs: select
-    if: github.event_name == 'push' || contains(fromJSON(needs.select.outputs.verification), 'validate-release-config')
+    if: contains(fromJSON(needs.select.outputs.jobs), 'validate-release-config')
     runs-on: depot-ubuntu-24.04-small
     timeout-minutes: 10
     steps:
@@ -242,3 +224,32 @@ jobs:
             --manifest-file .release-please-manifest.json \
             --target-branch "$GITHUB_SHA" \
             --token ${{ github.token }}
+
+  approval:
+    name: CI approval gate
+    needs:
+      - fork-check
+      - select
+      - lint-python
+      - lint-rust
+      - lint-config
+      - python
+      - docs
+      - staging
+      - build-packages
+      - validate-release-config
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Stop before checkout if PR validation or selection failed
+        if: needs.fork-check.result != 'success' || needs.select.result != 'success'
+        run: exit 1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Require all selected checks
+        env:
+          SELECTED: ${{ needs.select.outputs.jobs }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 ci/affected.py --gate
