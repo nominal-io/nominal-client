@@ -4,6 +4,7 @@ import struct
 import threading
 import zlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import NoReturn
 from urllib.parse import urlsplit
 
 import nominal.video as nv
@@ -16,6 +17,13 @@ WHIP_ENDPOINT = os.environ.get("NV_TEST_WHIP_ENDPOINT", "http://127.0.0.1:8889/m
 )
 
 
+def _media_unavailable(reason: str) -> NoReturn:
+    """Fail when the runner provides MediaMTX, but allow local tests without a server."""
+    if os.environ.get("NV_TEST_REQUIRE_MEDIA") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
 def _port_open(host, port, timeout=0.5):
     try:
         with socket.create_connection((host, port), timeout=timeout):
@@ -26,12 +34,11 @@ def _port_open(host, port, timeout=0.5):
 
 @pytest.fixture(scope="session")
 def rtsp_url(whip_endpoint):
-    """Publish a test stream via WHIP so the RTSP URL is available, then yield the URL.
-    Skips if no media server (mediamtx) is running."""
+    """Publish a test stream via WHIP so the RTSP URL is available, then yield the URL."""
     import time
     rtsp = urlsplit(RTSP_URL)
     if not _port_open(rtsp.hostname, rtsp.port or 554):
-        pytest.skip(f"no RTSP server at {rtsp.netloc}")
+        _media_unavailable(f"no RTSP server at {rtsp.netloc}")
     if worker := os.environ.get("PYTEST_XDIST_WORKER"):
         rtsp = rtsp._replace(path=f"{rtsp.path.rstrip('/')}-{worker}")
     # Keep the session publisher on the RTSP input path so WHIP outputs cannot displace it.
@@ -47,7 +54,7 @@ def rtsp_url(whip_endpoint):
     try:
         sender.open()
     except RuntimeError as e:
-        pytest.skip(f"could not publish test stream via WHIP: {e}")
+        _media_unavailable(f"could not publish test stream via WHIP: {e}")
     time.sleep(2)  # let mediamtx register the stream
     yield rtsp.geturl()
     try:
@@ -58,11 +65,11 @@ def rtsp_url(whip_endpoint):
 
 @pytest.fixture(scope="session")
 def whip_endpoint():
-    """Skip the test if no WHIP server is reachable at the configured endpoint."""
+    """Return the configured WHIP endpoint after checking reachability."""
     parsed = urlsplit(WHIP_ENDPOINT)
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     if not _port_open(parsed.hostname, port):
-        pytest.skip(f"no WHIP server at {parsed.hostname}:{port}")
+        _media_unavailable(f"no WHIP server at {parsed.hostname}:{port}")
     return WHIP_ENDPOINT
 
 

@@ -42,7 +42,8 @@ The [test fixtures](tests/conftest.py) use a local media server such as MediaMTX
 for WHIP and RTSP tests. They default to `http://127.0.0.1:8889/mystream/whip` and
 `rtsp://127.0.0.1:8554/rtsp-source`. Set `NV_TEST_WHIP_ENDPOINT` and
 `NV_TEST_RTSP_URL` to override them. Check the skip summary for missing servers,
-plugins, or camera hardware.
+plugins, or camera hardware. Set `NV_TEST_REQUIRE_MEDIA=1` to fail if the
+media server is unavailable or the RTSP source cannot start.
 
 ## Building wheels
 
@@ -60,3 +61,15 @@ so the wheel does not require a newer glibc than its tag promises.
 With Maturin already on `PATH`, you can also run
 `bash video/packaging/build-linux-wheel.sh` from the repository root or
 `bash packaging/build-linux-wheel.sh` from `video/`.
+
+### Rehearsing the four wheels
+
+In GitHub Actions, select **Video wheel rehearsal** and run it on the branch
+you want to test. From the repository root, the equivalent command is
+`gh workflow run video-wheels.yml --ref BRANCH`.
+
+The manual run tests the installed SDK and wheel on Python 3.11 for Linux
+x86-64 and ARM64, macOS ARM64 and Windows x86-64. Ubuntu 24.04 downloads the
+wheels built on 22.04 and exercises WHIP and RTSP with a local MediaMTX server.
+Check all six jobs before using the four Actions artifacts for validation.
+The rehearsal does not publish packages or create releases.
