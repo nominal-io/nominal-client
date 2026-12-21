@@ -4,18 +4,23 @@ on:
   push:
     branches: ["main"]
   pull_request:
-    types: [opened, reopened, synchronize]
+    types: [opened, reopened, synchronize, edited]
     branches: ["main"]
 
 permissions:
   contents: read
 
 concurrency:
-  group: check-and-test-${{ github.event.pull_request.number || github.run_id }}
+  # Retargeting a stacked PR is an edit. Give title and body edits their own
+  # group so they never cancel checks already running for the PR.
+  group: >-
+    check-and-test-${{ (github.event.action != 'edited' || github.event.changes.base)
+    && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   fork-check:
+    if: github.event.action != 'edited' || github.event.changes.base
     uses: ./.github/workflows/fork-check.yml
 
   select:
@@ -365,7 +370,10 @@ jobs:
             --token ${{ github.token }}
 
   approval:
-    name: CI approval gate
+    # GitHub accepts skipped checks and currently shows the raw name expression
+    # when it skips this job. Keep metadata edits under a different name even
+    # if GitHub starts evaluating names for skipped jobs.
+    name: ${{ (github.event.action != 'edited' || github.event.changes.base) && 'CI approval gate' || 'PR metadata edit' }}
     needs:
       - fork-check
       - select
@@ -384,7 +392,7 @@ jobs:
       - staging
       - build-packages
       - validate-release-config
-    if: always()
+    if: always() && (github.event.action != 'edited' || github.event.changes.base)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
