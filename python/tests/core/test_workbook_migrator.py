@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
 from nominal_api import api as nominal_api
+from nominal_api import scout_notebook_api, scout_workbookcommon_api
 
 from nominal.experimental.migration.migration_state import MigrationState
 from nominal.experimental.migration.migrator.context import MigrationContext
@@ -13,6 +15,7 @@ from nominal.experimental.migration.migrator.workbook_migrator import (
     ATTACHMENT_RID_PATTERN,
     WorkbookMigrator,
 )
+from tests.core._workbook_fixtures import notebook_metadata, notebook_response
 
 # ---------------------------------------------------------------------------
 # ATTACHMENT_RID_PATTERN tests
@@ -230,3 +233,39 @@ class TestMigratePreviewImage:
         preview_arg = meta_call[0][1].preview_image
         assert preview_arg.light == new_rid
         assert preview_arg.dark == new_rid
+
+
+# ---------------------------------------------------------------------------
+# _copy_workbook tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("notebook_type", "variant"),
+    [
+        (scout_notebook_api.NotebookType.WORKBOOK, "workbook"),
+        (scout_notebook_api.NotebookType.REPORT, "report_workbook"),
+        (scout_notebook_api.NotebookType.REPORT, "workbook"),
+    ],
+)
+def test_copy_workbook_preserves_notebook_type_and_content_variant(
+    notebook_type: scout_notebook_api.NotebookType, variant: str
+) -> None:
+    """A copied notebook keeps its source's type, with its content in the variant it came from."""
+    ctx = _make_context()
+    source = _stub_source_workbook()
+    content = scout_workbookcommon_api.WorkbookContent(channel_variables={}, charts={})
+    raw_notebook = notebook_response(
+        notebook_metadata(notebook_type),
+        rid=source.rid,
+        content_v2=scout_workbookcommon_api.UnifiedWorkbookContent(**{variant: content}),
+    )
+    source._clients.notebook.get.return_value = raw_notebook
+    create = ctx.destination_client._clients.notebook.create
+    create.return_value = raw_notebook
+
+    WorkbookMigrator(ctx)._copy_workbook(source, raw_notebook, {}, raw_notebook.metadata.data_scope)
+
+    request = create.call_args.args[1]
+    assert request.notebook_type == notebook_type
+    assert getattr(request.content_v2, variant) == content
