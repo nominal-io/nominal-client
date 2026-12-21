@@ -1946,9 +1946,9 @@ requires-dist = [
     { name = "conjure-python-client", specifier = ">=3.1.0,<4" },
     { name = "ffmpeg-python", specifier = ">=0.2.0" },
     { name = "idna", specifier = ">=3.15" },
-    { name = "nominal-api", specifier = "==0.1565.0" },
-    { name = "nominal-api-protos", specifier = "==0.1565.0" },
-    { name = "nominal-compute", marker = "(platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin' and extra == 'compute') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'compute') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'compute') or (platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32' and extra == 'compute')", specifier = "==0.1565.0" },
+    { name = "nominal-api", specifier = "==0.1582.0" },
+    { name = "nominal-api-protos", specifier = "==0.1582.0" },
+    { name = "nominal-compute", marker = "(platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin' and extra == 'compute') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'compute') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'compute') or (platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32' and extra == 'compute')", specifier = "==0.1582.0" },
     { name = "nominal-ibis", marker = "extra == 'ibis'", editable = "python/packages/nominal-ibis" },
     { name = "nominal-streaming", marker = "(platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'armv7l' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'AMD64' and platform_python_implementation == 'CPython' and sys_platform == 'win32')", specifier = "==0.12.0" },
     { name = "nominal-tdms", marker = "extra == 'tdms'", editable = "python/packages/nominal-tdms" },
@@ -2045,19 +2045,19 @@ streaming-docs = [
 
 [[package]]
 name = "nominal-api"
-version = "0.1565.0"
+version = "0.1582.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "conjure-python-client" },
     { name = "requests" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fb/44/ceb913de4e88faaf50a9e6f61add70dfea5495c1e905c230dd32282c2f57/nominal_api-0.1565.0-py3-none-any.whl", hash = "sha256:4252eb1fc5e8775e738234430b7e644473ba65f8a3ae65bf726be56f403d8c09", size = 1237912, upload-time = "2026-12-03T04:14:56.918Z" },
+    { url = "https://files.pythonhosted.org/packages/3d/39/cb8c553dce5a62d91945a9ac5e77f5c550fd518174253b9f3115e8188dde/nominal_api-0.1582.0-py3-none-any.whl", hash = "sha256:144d04c1799fb38741dce5f9a6cec8214cb8eb892aa2bccb9f3a2fb601084ce3", size = 1254662, upload-time = "2026-12-11T14:03:17.913Z" },
 ]
 
 [[package]]
 name = "nominal-api-protos"
-version = "0.1565.0"
+version = "0.1582.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "googleapis-common-protos" },
@@ -2065,20 +2065,20 @@ dependencies = [
     { name = "protobuf" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/49/ec/010a7ff910dd6b2b40997ab4b983bafa7b51814f809c3d7aafd37979088f/nominal_api_protos-0.1565.0-py3-none-any.whl", hash = "sha256:7286d3fd92d33ab4719d7b7b36f3983c1fe588e1384ae39804e18cff2e882a60", size = 1782149, upload-time = "2026-12-03T04:14:59.047Z" },
+    { url = "https://files.pythonhosted.org/packages/74/2c/5c3f88196373136b111d8af809b862d0a0db62491cd3d10ea7f6222e3ae2/nominal_api_protos-0.1582.0-py3-none-any.whl", hash = "sha256:de2ff9d9e118f8b24b9c5daacb7b57e7dac5552fd2b47c9124ad0a3b7e0419ca", size = 1845409, upload-time = "2026-12-11T14:03:20.598Z" },
 ]
 
 [[package]]
 name = "nominal-compute"
-version = "0.1565.0"
+version = "0.1582.0"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7f/a3/51e752ef0e260625e09b18460e0d8fcb75fcc8d11507294051af651b8733/nominal_compute-0.1565.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:d4c35149ea6d4136ed24ee893c4f9250bc4926d1110fd37c32e1fb4903c142ea", size = 2726570, upload-time = "2026-12-03T04:18:08.25Z" },
-    { url = "https://files.pythonhosted.org/packages/7f/09/ef79aaac71345d490dbd21d93a1fc1e2f36f108823cef3e4492b79559607/nominal_compute-0.1565.0-cp311-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:0ddee7c23cdfeb48391b32d553723a65ac6708a23ecc18b3e5b0e808a8d3e934", size = 2922939, upload-time = "2026-12-03T04:18:09.889Z" },
-    { url = "https://files.pythonhosted.org/packages/d9/bf/ff1486fbfc333d0831297b36bbfe3590487237f1da288cc82bc035eb45cb/nominal_compute-0.1565.0-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:91b1b79d525a6a8bb4563f08150ed5923b4a4d9b38fb58992d0791cc77074731", size = 3018614, upload-time = "2026-12-03T04:18:12.006Z" },
-    { url = "https://files.pythonhosted.org/packages/e1/88/2e7bc7f9ae2fabcb7d04ef415b502a0a56297bd52a04b9f730259df23393/nominal_compute-0.1565.0-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:0ae5e0e26c4e447cb97674575c7729a9b58712552c6cbf615e79b0339a65f5cb", size = 3096859, upload-time = "2026-12-03T04:18:13.243Z" },
-    { url = "https://files.pythonhosted.org/packages/b2/4f/70f0a9cddddbd2e50d46982b9b16b18217cac0b40fb546c19dd23ce9bdaf/nominal_compute-0.1565.0-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:64817e903e51f18cfd44e6405cbca2b2ef2646e602822052faaae1af1f262616", size = 3183163, upload-time = "2026-12-03T04:18:15.273Z" },
-    { url = "https://files.pythonhosted.org/packages/0e/97/9f1fdf366896769074fe324d1b4e6cb907ee09d15428bbb9b07743c8585c/nominal_compute-0.1565.0-cp311-abi3-win_amd64.whl", hash = "sha256:4d4e90f1ac6a02ebf14144f7bebc66c6aca7080f30bb45cb960482642e841736", size = 2693329, upload-time = "2026-12-03T04:18:16.408Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/fe/b2dd1c766ca4602ee63b56c43a38996b327d19878ca079e4f4ef7e96720b/nominal_compute-0.1582.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:b33ff7aa70185c0812a2c188d628ac8d3dd75519dd507a16207c9959faf1701a", size = 2750119, upload-time = "2026-12-11T16:12:40.964Z" },
+    { url = "https://files.pythonhosted.org/packages/04/79/dedd327d2f9dc33d65a3392a9a71f389eb3c882da026be07b48339c9b689/nominal_compute-0.1582.0-cp311-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:b14d39cc5d3dfba2e807c38a6b65631fcd6625890a69ac106e66d053d4a6a503", size = 2946657, upload-time = "2026-12-11T16:12:42.76Z" },
+    { url = "https://files.pythonhosted.org/packages/bf/27/41e63e76534234c06404b1114ae23b8dd766d2da09bc962a27c473367686/nominal_compute-0.1582.0-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:a511aa22e1111315a9f0c55454eaa0893f69bb6c959da21d975213a32217f7ef", size = 3041830, upload-time = "2026-12-11T16:12:45.467Z" },
+    { url = "https://files.pythonhosted.org/packages/88/c3/02cf1ae8d16d44068991a56fdd7bfa95fc020dd7214dcab2750748f60404/nominal_compute-0.1582.0-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:e5c292f6f2a5b1a558c98c76855316d7463f75fc8865491fe0c050c61cb13c2c", size = 3120798, upload-time = "2026-12-11T16:12:46.747Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/ef/3699e166db17627a8c93fb44ce0e5e3930eab30a0f367a6259c002ff3aa7/nominal_compute-0.1582.0-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:0904ce88e53696373a66d7a5fd30a2371e42ad0fdf2aa3b6b451956b2efec362", size = 3203545, upload-time = "2026-12-11T16:12:49.382Z" },
+    { url = "https://files.pythonhosted.org/packages/f1/8c/5f8f561ac71e461a008112dee41d09a2d42833cc685219c61041e7d21e39/nominal_compute-0.1582.0-cp311-abi3-win_amd64.whl", hash = "sha256:1a612349298788e280d83dc367ad76e135929a236d7e5ebf877212f38705f1b7", size = 2714626, upload-time = "2026-12-11T16:12:50.742Z" },
 ]
 
 [[package]]
