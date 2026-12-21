@@ -99,9 +99,9 @@ def revision_proto(
     path: str = "data/run-001.csv",
     size_bytes: int = 2048,
     state: file_store_pb2.FileState.ValueType = file_store_pb2.FILE_STATE_ACTIVE,
-) -> file_store_pb2.ManagedFileRevision:
+) -> file_store_pb2.FileRevision:
     """Build a revision of file ``ri.drive-file.1``, identified the way current servers do."""
-    return file_store_pb2.ManagedFileRevision(
+    return file_store_pb2.FileRevision(
         ref=file_store_pb2.FileRevisionRef(managed=file_store_pb2.ManagedFileRevisionRef(file_revision_rid=rid)),
         identity=file_store_pb2.LogicalFileIdentity(
             managed=file_store_pb2.ManagedFileIdentity(file_rid="ri.drive-file.1")

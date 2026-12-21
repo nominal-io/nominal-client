@@ -49,7 +49,7 @@ def list_file_revisions_paginated(
     drive_files: files_pb2_grpc.FilesServiceStub,
     drive_rid: str,
     file_rid: str,
-) -> Iterable[file_store_pb2.ManagedFileRevision]:
+) -> Iterable[file_store_pb2.FileRevision]:
     def factory(page_token: str | None) -> files_pb2.ListFileRevisionsRequest:
         return files_pb2.ListFileRevisionsRequest(
             drive_rid=drive_rid,
