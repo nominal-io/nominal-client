@@ -14,32 +14,24 @@ pub const AI_AGENT_HEADER: &str = "x-nominal-ai-agent";
 /// [`AI_AGENT_HEADER`] value when no agent marks the process.
 pub const NO_AI_AGENT: &str = "none";
 
-/// Variables AI coding agents set in the commands they run, with the agent each names. Drawn from
-/// @vercel/detect-agent, laravel/agent-detector, and each agent's own source; Cursor's and
-/// Codex's were checked against current releases. Kilo also sets `OPENCODE`, so it comes first.
+// Match the Python SDK's marker order. Only use variables set for agent commands,
+// since user settings and IDE terminals can also appear in a human's shell.
 const AGENT_ENV_VARS: &[(&str, &str)] = &[
-    ("KILO_PID", "kilo-code"),
-    ("CLAUDECODE", "claude-code"),
-    ("CLAUDE_CODE", "claude-code"),
+    ("KILO_PID", "kilo-code"), // Kilo also sets OPENCODE.
+    ("CLAUDE_CODE_CHILD_SESSION", "claude-code"),
     ("CODEX_THREAD_ID", "codex"),
     ("CODEX_SANDBOX", "codex"),
     ("CODEX_CI", "codex"),
     ("CURSOR_AGENT", "cursor"),
     ("GEMINI_CLI", "gemini"),
-    ("COPILOT_ALLOW_ALL", "github-copilot"),
     ("OPENCODE", "opencode"),
-    ("OPENCODE_CLIENT", "opencode"),
     ("CLINE_ACTIVE", "cline"),
     ("ROO_ACTIVE", "roo-code"),
     ("PI_CODING_AGENT", "pi"),
     ("GOOSE_TERMINAL", "goose"),
     ("QWEN_CODE", "qwen-code"),
     ("CRUSH", "crush"),
-    ("AMP_CURRENT_THREAD_ID", "amp"),
-    ("KIRO_SESSION_ID", "kiro"),
     ("JUNIE_SHIM_PATH", "junie"),
-    ("ANTIGRAVITY_AGENT", "antigravity"),
-    ("AUGMENT_AGENT", "augment"),
 ];
 
 const FALSE_VALUES: &[&str] = &["0", "false", "no", "off"];
@@ -138,12 +130,15 @@ mod tests {
                 Some("claude-code_2-1-326_agent"),
             ),
             (
-                &[("AI_AGENT", "devin@1"), ("CLAUDECODE", "1")],
+                &[("AI_AGENT", "devin@1"), ("CLAUDE_CODE_CHILD_SESSION", "1")],
                 Some("devin@1"),
             ),
-            (&[("AI_AGENT", "0"), ("CLAUDECODE", "1")], None),
             (
-                &[("AI_AGENT", "  "), ("CLAUDECODE", "1")],
+                &[("AI_AGENT", "0"), ("CLAUDE_CODE_CHILD_SESSION", "1")],
+                None,
+            ),
+            (
+                &[("AI_AGENT", "  "), ("CLAUDE_CODE_CHILD_SESSION", "1")],
                 Some("claude-code"),
             ),
             (&[("CODEX_THREAD_ID", "019a")], Some("codex")),
@@ -154,12 +149,15 @@ mod tests {
             (&[("AGENT", "goose")], Some("goose")),
             (&[("AGENT", "1")], Some("unknown")),
             (&[("AGENT", "false")], None),
-            (&[("CLAUDECODE", "")], None),
+            (&[("CLAUDE_CODE_CHILD_SESSION", "")], None),
             (&[("CURSOR_AGENT", "1")], Some("cursor")),
             (
                 &[("CURSOR_TRACE_ID", "abc"), ("TERM_PROGRAM", "vscode")],
                 None,
             ),
+            (&[("CLAUDECODE", "1")], None),
+            (&[("COPILOT_ALLOW_ALL", "0")], None),
+            (&[("OPENCODE_CLIENT", "cli")], None),
         ];
         for (vars, expected) in cases {
             assert_eq!(detected(vars).as_deref(), *expected, "{vars:?}");
@@ -223,7 +221,7 @@ mod tests {
     #[test]
     fn opt_out_and_flags_ignore_case_and_whitespace() {
         assert_eq!(
-            detected(&[("AI_AGENT", " OFF "), ("CLAUDECODE", "1")]),
+            detected(&[("AI_AGENT", " OFF "), ("CLAUDE_CODE_CHILD_SESSION", "1")]),
             None
         );
         assert_eq!(detected(&[("AI_AGENT", "No")]), None);
