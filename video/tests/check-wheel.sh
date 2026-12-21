@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # Called by just video::test-wheel inside a fresh uv environment.
 set -euo pipefail
-export PLATFORM_TAG="$1"
-repo=$(cd .. && pwd)
-uv pip install --python "$VIRTUAL_ENV" --no-deps dist/*.whl
+wheels=(dist/*.whl)
+if [[ ${#wheels[@]} != 1 || ! -f "${wheels[0]}" ]]; then
+    echo "Expected exactly one candidate wheel in video/dist" >&2
+    exit 1
+fi
+# Workspace sources may provide only metadata. Install released SDK dependencies
+# without the video extra so the adapter can exercise an unreleased candidate.
+uv pip install --python "$VIRTUAL_ENV" --no-sources --only-binary :all: -r ../pyproject.toml
+uv pip install --python "$VIRTUAL_ENV" --no-deps "${wheels[0]}"
 uv pip check --python "$VIRTUAL_ENV"
-
-scratch=$(mktemp -d)
-trap 'cd "$repo" && rmdir "$scratch"' EXIT
-cd "$scratch"
-python -I -m pytest -c "$repo/video/pyproject.toml" -rs "$repo/video/tests"
-# Pytest's default import mode would put the SDK checkout ahead of site-packages.
-python -I -m pytest -s --no-cov --import-mode=importlib \
-    "$repo/python/tests/experimental/test_video_stream.py" "$repo/video/tests/check_wheel.py"
+python -I tests/run_installed.py "$1" "${wheels[0]}"

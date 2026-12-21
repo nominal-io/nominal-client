@@ -28,6 +28,10 @@ dev:
 build:
     uv build --out-dir dist .
 
+# Build the desktop wheel with the workspace Maturin and Cargo locks.
+build-desktop-wheel:
+    uv run --project .. --locked --isolated --only-group bindings maturin build --locked --out dist -i python
+
 # Build the manylinux wheel against system GStreamer on Ubuntu 22.04.
 [linux]
 build-linux-wheel:
@@ -36,6 +40,11 @@ build-linux-wheel:
 # Exercise the release wheel in dist with a non-editable SDK in a temporary environment.
 test-wheel tag:
     uv run --project .. --python 3.11 --locked --isolated --no-editable bash tests/check-wheel.sh {{quote(tag)}}
+
+# Test a wheel already installed with the SDK in the active Python environment.
+[no-cd]
+test-installed tag wheel:
+    python -I {{quote(source_directory() / "tests/run_installed.py")}} {{quote(tag)}} {{quote(wheel)}}
 
 # Run the video crate tests without installing Python.
 test-rust:

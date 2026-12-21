@@ -23,13 +23,14 @@ NATIVE_JOBS = {
     "video",
     "video-rust",
 }
-VIDEO_WORKFLOW = ".github/workflows/video-wheels.yml"
-VIDEO_WHEEL_INPUTS = {
-    VIDEO_WORKFLOW,
+VIDEO_CI_INPUTS = {".github/workflows/video-wheels.yml", "video/justfile"}
+VIDEO_WHEEL_INPUTS = VIDEO_CI_INPUTS | {
     "video/CHANGELOG.md",
     "video/README.md",
     "python/nominal/core/video.py",
     "python/tests/experimental/test_video_stream.py",
+    "python/tests/__init__.py",
+    "python/tests/conftest.py",
 }
 NATIVE_DOC_INPUTS = {"native-docs.just", ".github/workflows/rust-docs.yml"}
 STREAMING_DOC_INPUTS = NATIVE_DOC_INPUTS | {"streaming/README.md", ".github/workflows/streaming-site.yml"}
@@ -198,7 +199,7 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
             ".github/workflows/release-please.yml",
         }:
             jobs.add("validate-release-config")
-        elif path == VIDEO_WORKFLOW or path in RUST_DOC_INPUTS or path in STREAMING_DOC_INPUTS:
+        elif path in VIDEO_CI_INPUTS or path in RUST_DOC_INPUTS or path in STREAMING_DOC_INPUTS:
             continue
         elif path.endswith(("/justfile", ".just")):
             # The root justfile imports the native modules too.
@@ -218,6 +219,19 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
     return jobs
 
 
+def video_jobs(paths: set[str], checks: Checks) -> set[str]:
+    """Native changes need both suites. SDK adapter edits need only the installed wheel."""
+    if "nominal_video" in checks.crates:
+        return {"video-rust", "video"}
+    if (
+        checks.video
+        or paths & VIDEO_WHEEL_INPUTS
+        or any(path.startswith("python/nominal/experimental/video/") for path in paths)
+    ):
+        return {"video"}
+    return set()
+
+
 def selected_jobs(paths: set[str] | None, checks: Checks, *, main_push: bool, skip_staging: bool) -> set[str]:
     # Every merge runs the Python baseline. The Pages workflow owns docs on main.
     verification = VERIFICATION - {"docs"} if main_push else verification_jobs(paths)
@@ -232,14 +246,7 @@ def selected_jobs(paths: set[str] | None, checks: Checks, *, main_push: bool, sk
     if checks.binding or "streaming/py-nominal-streaming/README.md" in paths:
         jobs.update({"wheel", "wheel-tests"})
 
-    if "nominal_video" in checks.crates:
-        jobs.add("video-rust")
-    if (
-        checks.video
-        or paths & VIDEO_WHEEL_INPUTS
-        or any(path.startswith("python/nominal/experimental/video/") for path in paths)
-    ):
-        jobs.add("video")
+    jobs.update(video_jobs(paths, checks))
 
     # The docs hub builds its own artifacts on main.
     shared_docs = paths & {"pyproject.toml", "uv.lock"}

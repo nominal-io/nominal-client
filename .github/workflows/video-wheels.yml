@@ -44,22 +44,13 @@ jobs:
           rustflags: ""
           cache: false
 
-      - &runtime
-        name: Install Linux runtime plugins
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-nice gstreamer1.0-x
       - name: Install GStreamer headers
         run: |
+          sudo apt-get update
           # Request Ubuntu's libunwind explicitly so apt can replace the runner's LLVM variant.
           sudo apt-get install -y --no-install-recommends pkg-config libunwind-dev libssl-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
       - run: just video::build-linux-wheel
-      - &test
-        name: Test the installed wheel and SDK outside the checkout
-        shell: bash
-        run: just video::test-wheel "$PLATFORM_TAG"
       - &upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -113,9 +104,36 @@ jobs:
           "PKG_CONFIG_PATH=$gst\lib\pkgconfig" >> $env:GITHUB_ENV
           "$gst\bin" >> $env:GITHUB_PATH
 
-      - run: just video::build
-      - *test
+      - run: just video::build-desktop-wheel
+      - &test
+        name: Test the installed wheel and SDK outside the checkout
+        shell: bash
+        run: just video::test-wheel "$PLATFORM_TAG"
       - *upload
+
+  ubuntu-22:
+    needs: linux-wheel
+    strategy:
+      fail-fast: false
+      matrix: *linux
+    runs-on: ${{ matrix.arch == 'aarch64' && 'depot-ubuntu-22.04-arm-8' || 'depot-ubuntu-22.04-8' }}
+    timeout-minutes: 15
+    env:
+      PLATFORM_TAG: manylinux_2_35_${{ matrix.arch }}
+    steps: &linux-tests
+      - *checkout
+      - *uv
+      - *just
+      - name: Install Linux runtime plugins
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-nice gstreamer1.0-x
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: video-${{ env.PLATFORM_TAG }}
+          path: video/dist
+      - *test
 
   ubuntu-24:
     needs: linux-wheel
@@ -137,13 +155,4 @@ jobs:
           - 127.0.0.1:8889:8889
           - 127.0.0.1:8189:8189/udp
           - 127.0.0.1:8554:8554
-    steps:
-      - *checkout
-      - *uv
-      - *just
-      - *runtime
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: video-${{ env.PLATFORM_TAG }}
-          path: video/dist
-      - *test
+    steps: *linux-tests

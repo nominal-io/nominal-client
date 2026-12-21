@@ -25,7 +25,7 @@ def test_installed_wheel() -> None:
     video = Path(__file__).resolve().parents[1]
     version = tomllib.loads((video / "Cargo.toml").read_text())["package"]["version"]
     tag = f"cp311-abi3-{os.environ['PLATFORM_TAG']}"
-    (wheel,) = (video / "dist").glob("*.whl")
+    wheel = Path(os.environ["VIDEO_WHEEL"])
     assert wheel.name == f"nominal_video-{version}-{tag}.whl", wheel.name
 
     installed = distribution("nominal-video")

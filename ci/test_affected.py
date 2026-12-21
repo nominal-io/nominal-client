@@ -99,6 +99,7 @@ class VerificationTests(unittest.TestCase):
                 ({"video/src/lib.rs"}, native),
                 ({"video/tests/sender_recovery.rs"}, native),
                 ({"video/Cargo.toml"}, native),
+                ({"video/justfile"}, native),
                 ({"Cargo.lock"}, native),
                 ({"new/shared-input"}, native),
                 ({"video/python/nominal/video/__init__.py"}, {"video"}),
@@ -109,6 +110,8 @@ class VerificationTests(unittest.TestCase):
                 ({"video/tests/test_imports.py", "rust/client/nominal/src/lib.rs"}, {"video"}),
                 ({"python/nominal/experimental/video/_video_stream.py"}, {"video"}),
                 ({"python/tests/experimental/test_video_stream.py"}, {"video"}),
+                ({"python/tests/conftest.py"}, {"video"}),
+                ({"python/tests/__init__.py"}, {"video"}),
                 ({"python/nominal/core/video.py"}, {"video"}),
                 ({"uv.lock"}, {"video"}),
                 ({"pyproject.toml"}, {"video"}),
@@ -119,6 +122,13 @@ class VerificationTests(unittest.TestCase):
                 with self.subTest(paths=paths, push=push):
                     jobs = selected_jobs(paths, select(paths), main_push=push, skip_staging=False)
                     self.assertEqual(jobs & native, expected)
+
+    def test_video_ci_scope(self) -> None:
+        """Shared recipes retain full coverage, but the video module only tests its own consumers."""
+        paths = {"video/justfile", ".github/workflows/video-wheels.yml"}
+        jobs = selected_jobs(paths, select(paths), main_push=False, skip_staging=False)
+        self.assertEqual(jobs, LINT_JOBS | {"video", "video-rust"})
+        self.assertEqual(verification_jobs(paths | {"python/tests/conftest.py"}), {"python", "staging"})
 
     def test_event_plan(self) -> None:
         """Pushes retain baseline checks and Dependabot PRs skip only secret-dependent staging."""

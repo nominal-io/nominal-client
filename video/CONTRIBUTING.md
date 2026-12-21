@@ -69,8 +69,8 @@ x86-64 wheel for changes to video, the SDK video adapter or shared build
 inputs. Changes affecting the Rust crate also run `just video::test-rust` in
 parallel. The released SDK dependency stays pinned in the ordinary Python jobs.
 
-The build job tests the installed wheel on Ubuntu 22.04. Ubuntu 24.04 downloads
-the same artifact and requires a working WHIP publisher and RTSP reader.
+Ubuntu 22.04 and 24.04 download the same wheel and run their tests in parallel.
+Ubuntu 24.04 requires a working WHIP publisher and RTSP reader.
 Physical camera tests still need a runner with `/dev/video0`.
 
 To check a local build, keep exactly one wheel in `video/dist/` and run
@@ -78,6 +78,13 @@ To check a local build, keep exactly one wheel in `video/dist/` and run
 The recipe uses Bash and a temporary Python 3.11 environment. It checks
 the installed SDK adapter and native extension outside the checkout.
 Set `NV_TEST_REQUIRE_MEDIA=1` to require both endpoints described above.
+
+For coordinated releases, first install the staged SDK with its video extra
+and the staged wheels using normal dependency resolution. Activate that test
+environment with pytest and pytest-cov available. From the root, run
+`just video::test-installed PLATFORM_TAG WHEEL_PATH` to test the installed
+packages without modifying the environment. The ordinary candidate checks
+allow an unreleased video version ahead of the SDK pin.
 
 ### Rehearsing the four wheels
 
@@ -88,5 +95,7 @@ you want to test. From the repository root, the equivalent command is
 The manual run tests the installed SDK and wheel on Python 3.11 for Linux
 x86-64 and ARM64, macOS ARM64 and Windows x86-64. Ubuntu 24.04 downloads the
 wheels built on 22.04 and exercises WHIP and RTSP with a local MediaMTX server.
-Check all six jobs before using the four Actions artifacts for validation.
+The desktop builds use `just video::build-desktop-wheel` with the locked
+Maturin and Cargo dependencies. Check all build and test jobs before using
+the four Actions artifacts for validation.
 The rehearsal does not publish packages or create releases.
