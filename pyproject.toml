@@ -73,8 +73,8 @@ members = ["python/packages/*"]
 exclude = ["streaming/py-nominal-streaming", "video"]
 
 [dependency-groups]
-# Video wheels require newer macOS and glibc versions than the SDK.
-sdk = ["nominal[compute,ibis,mis,tdms]"]
+# Keep the published wheels installed when contributors sync after `just install`.
+sdk = ["nominal[compute,ibis,mis,tdms,video]"]
 dev = [
     "coverage[toml]>=7.0.0",
     "mypy>=2.4.0,<3",

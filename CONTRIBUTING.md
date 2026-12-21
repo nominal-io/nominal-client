@@ -57,14 +57,15 @@ The Pages workflow builds the Python docs on main.
 
 ## Python
 
-Run `uv sync` at the root to work on the SDK without Rust or GStreamer.
-This installs the published streaming wheel on supported platforms and includes
-the compute, Ibis, MIS and TDMS extras.
-
-For video, use `just install` or `uv sync --extra video` each time you sync.
-A plain `uv sync` removes video. The published video wheels require macOS 15+
-on Apple Silicon, glibc 2.35+ on Linux x86-64 or ARM64, or Windows x64.
+Run `uv sync` or `just install` at the root. Both install the SDK extras and
+keep the published streaming and video wheels installed across syncs.
+You can work on the Python SDK without installing Rust or GStreamer.
 Running video streams requires the [GStreamer runtime](https://github.com/nominal-io/nominal-client/blob/main/video/README.md#prerequisites-gstreamer).
+
+The full Python development environment supports macOS 15+ on Apple Silicon,
+Ubuntu 22.04+ on x86-64 or ARM64, and Windows x64. The Linux video wheels
+require glibc 2.35 or newer. Video remains optional for users installing
+`nominal` from PyPI.
 
 The root package is `nominal`. Extension distributions live in `python/packages/`.
 Use `uv add dep` for an SDK dependency, `uv add --dev dep` for a development tool,
