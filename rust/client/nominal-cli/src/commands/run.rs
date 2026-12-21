@@ -343,7 +343,7 @@ fn build_run_query(
     let mut filters: Vec<RunQuery> = Vec::new();
     filters.extend(substrings.into_iter().map(RunQuery::substring_match));
     filters.extend(labels.into_iter().map(RunQuery::label));
-    if properties.len() % 2 != 0 {
+    if !properties.len().is_multiple_of(2) {
         anyhow::bail!("--property requires KEY VALUE pairs");
     }
     filters.extend(

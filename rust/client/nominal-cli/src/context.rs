@@ -29,12 +29,11 @@ pub fn display_config_path(path: &Path) -> String {
 }
 
 fn display_config_path_with(path: &Path, home: Option<std::path::PathBuf>) -> String {
-    if cfg!(unix) {
-        if let Some(home) = home {
-            if path.starts_with(&home) {
-                return format!("~/{}", path.strip_prefix(&home).unwrap().display());
-            }
-        }
+    if cfg!(unix)
+        && let Some(home) = home
+        && let Ok(relative) = path.strip_prefix(home)
+    {
+        return format!("~/{}", relative.display());
     }
     path.display().to_string()
 }

@@ -310,7 +310,7 @@ fn build_asset_query(
     let mut filters: Vec<AssetQuery> = Vec::new();
     filters.extend(substrings.into_iter().map(AssetQuery::substring_match));
     filters.extend(labels.into_iter().map(AssetQuery::label));
-    if properties.len() % 2 != 0 {
+    if !properties.len().is_multiple_of(2) {
         anyhow::bail!("--property requires KEY VALUE pairs");
     }
     filters.extend(
