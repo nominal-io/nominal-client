@@ -12,13 +12,13 @@ from pathlib import Path
 from changes import changed_paths
 
 LINT_JOBS = {"lint-python", "lint-rust", "lint-config"}
-NATIVE_JOBS = {"rust", "rust-docs"}
-RUST_DOC_INPUTS = {
-    "native-docs.just",
+NATIVE_JOBS = {"rust", "rust-docs", "streaming", "bindings", "wheel", "wheel-tests", "streaming-docs"}
+NATIVE_DOC_INPUTS = {"native-docs.just", ".github/workflows/rust-docs.yml"}
+STREAMING_DOC_INPUTS = NATIVE_DOC_INPUTS | {"streaming/README.md", ".github/workflows/streaming-site.yml"}
+RUST_DOC_INPUTS = NATIVE_DOC_INPUTS | {
     "rust/client/README.md",
     "rust/client/nominal-cli/README.md",
     ".github/workflows/rust-client-site.yml",
-    ".github/workflows/rust-docs.yml",
 }
 VERIFICATION = {"python", "docs", "staging", "build-packages", "validate-release-config"}
 
@@ -173,7 +173,7 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
             ".github/workflows/release-please.yml",
         }:
             jobs.add("validate-release-config")
-        elif path in RUST_DOC_INPUTS:
+        elif path in RUST_DOC_INPUTS or path in STREAMING_DOC_INPUTS:
             continue
         elif path.endswith(("/justfile", ".just")):
             # The root justfile imports the native modules too.
@@ -196,16 +196,31 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
 def selected_jobs(paths: set[str] | None, checks: Checks, *, main_push: bool, skip_staging: bool) -> set[str]:
     # Every merge runs the Python baseline. The Pages workflow owns docs on main.
     verification = VERIFICATION - {"docs"} if main_push else verification_jobs(paths)
+    paths = paths or set()
     jobs = checks.lint_jobs() | verification
     if {"nominal", "nominal-cli"}.intersection(checks.crates):
         jobs.add("rust")
+    if "nominal-streaming" in checks.crates:
+        jobs.add("streaming")
+    if "py-nominal-streaming" in checks.crates:
+        jobs.add("bindings")
+    if checks.binding or "streaming/py-nominal-streaming/README.md" in paths:
+        jobs.update({"wheel", "wheel-tests"})
+
     # The docs hub builds its own artifacts on main.
+    shared_docs = paths & {"pyproject.toml", "uv.lock"}
     if not main_push and (
-        "rust" in jobs
-        or any(
-            path.startswith("rust/client/docs/") or path in RUST_DOC_INPUTS or path in {"pyproject.toml", "uv.lock"}
-            for path in paths or ()
-        )
+        shared_docs
+        or "streaming" in jobs
+        or paths & STREAMING_DOC_INPUTS
+        or any(path.startswith(("streaming/docs/", "streaming/py-nominal-streaming/python/")) for path in paths)
+    ):
+        jobs.add("streaming-docs")
+    if not main_push and (
+        shared_docs
+        or "rust" in jobs
+        or paths & RUST_DOC_INPUTS
+        or any(path.startswith("rust/client/docs/") for path in paths)
     ):
         jobs.add("rust-docs")
     if skip_staging:

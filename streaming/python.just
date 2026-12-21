@@ -71,3 +71,28 @@ test-sdk: dev
 # Clear only cached builds of the binding.
 clean:
     uv cache clean nominal-streaming
+
+# Build a candidate stable-ABI wheel using the workspace's locked Maturin.
+build-wheel output="dist":
+    uv run --isolated --project .. --locked --only-group bindings --python 3.11 maturin build \
+        --release --locked --out {{quote(output)}} --manifest-path py-nominal-streaming/Cargo.toml -i python
+
+# Exercise an exact wheel without using the editable development binding.
+[no-cd, positional-arguments]
+test-wheel wheel version="3.11":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    export UV_PROJECT_ENVIRONMENT="$scratch/venv"
+    python="$UV_PROJECT_ENVIRONMENT/bin/python"
+    uv venv --python "$2" "$UV_PROJECT_ENVIRONMENT"
+    uv pip install --python "$python" "$1"
+    cd {{quote(source_directory())}}/py-nominal-streaming
+    "$python" -I tests/check_wheel.py
+
+    # Add the locked test tools without replacing the installed wheel.
+    uv sync --project ../.. --locked --inexact --only-group dev --only-group streaming --python "$2"
+    "$python" -I -m unittest discover -s tests -v
+    "$python" -I -m mypy
+    "$python" -I -m mypy --strict tests/typing/batch_inputs.py

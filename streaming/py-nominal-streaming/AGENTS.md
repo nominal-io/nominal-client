@@ -12,6 +12,6 @@ whose ownership changes.
 
 The extension targets the CPython 3.11 stable ABI. Exercise changes to the SDK
 adapter with the [local binding](../CONTRIBUTING.md#check-the-sdk-with-the-local-binding).
-For packaging changes, [check the wheel](../CONTRIBUTING.md#check-a-release-wheel)
+For packaging changes, [check the wheel](../CONTRIBUTING.md#test-an-installed-wheel)
 and inspect its contents for the stub, `py.typed`, wrappers and compiled module.
 A checkout import can hide missing files.
