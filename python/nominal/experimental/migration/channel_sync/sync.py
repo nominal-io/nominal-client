@@ -56,7 +56,9 @@ from nominal.experimental.migration.channel_sync.detect import (
     DEFAULT_DETECT_CHANNELS_PER_REQUEST,
     DEFAULT_DETECT_WORKERS,
     ChannelBucketCounts,
+    _iter_bucket_starts,
     count_channels,
+    halving_midpoint,
     merge_bucket_ranges,
     shortfall_buckets,
 )
@@ -249,11 +251,10 @@ def _run_stream_phase(  # noqa: PLR0915 - linear stream pipeline: scan, gate, sn
             options = replace(options, tags=loaded_tags)
             logger.info("Loaded tags from %s: %s", tags_file, loaded_tags)
 
-    # Channels and window come from the files themselves: names from the CSV headers, the bucket
-    # grid anchor and end from the range-stamped file names (every range is bucket-aligned to the
-    # download run's detection grid).
+    # Channels and window come from the files themselves: names from the CSV headers, and the window
+    # from the range-stamped file names.
     file_names: set[str] = set()
-    anchor: int | None = None
+    window_start: int | None = None
     window_end: int | None = None
     for path in sorted(output_dir.glob("sync_*.csv.gz")):
         parts = path.name.split("_")
@@ -261,7 +262,7 @@ def _run_stream_phase(  # noqa: PLR0915 - linear stream pipeline: scan, gate, sn
             file_start, file_end = int(parts[1]), int(parts[2])
         except (IndexError, ValueError):
             continue
-        anchor = file_start if anchor is None else min(anchor, file_start)
+        window_start = file_start if window_start is None else min(window_start, file_start)
         window_end = file_end if window_end is None else max(window_end, file_end)
         try:
             with gzip.open(path, "rt") as fh:
@@ -287,14 +288,14 @@ def _run_stream_phase(  # noqa: PLR0915 - linear stream pipeline: scan, gate, sn
     canonical_tags = {k: v for k, v in (options.tags or {}).items() if not k.startswith("_nominal_")} or None
 
     dest_counts: dict[str, Mapping[int, int]] | None = None
-    if options.stream_skip_covered_buckets and in_scope and anchor is not None and window_end is not None:
+    if options.stream_skip_covered_buckets and in_scope and window_start is not None and window_end is not None:
         logger.info(
             "Stream gate: counting destination coverage for %d channel(s) to skip already-covered buckets",
             len(in_scope),
         )
         counted = count_channels(
             in_scope,
-            anchor,
+            window_start,
             window_end,
             options.bucket,
             canonical_tags,
@@ -310,21 +311,19 @@ def _run_stream_phase(  # noqa: PLR0915 - linear stream pipeline: scan, gate, sn
     # Snapshot the destination's ingest-session RIDs before streaming so the sessions created BY
     # this stream can be identified afterwards (the write API never returns them client-side).
     rids_before = (
-        _ingest_rid_snapshot(in_scope, anchor, window_end)
-        if in_scope and anchor is not None and window_end is not None
+        _ingest_rid_snapshot(in_scope, window_start, window_end)
+        if in_scope and window_start is not None and window_end is not None
         else {}
     )
 
     logger.info("Streaming pre-downloaded files from %s into the destination", output_dir)
-    points = _stream_from_dir(
-        destination_dataset, output_dir, type_by_name, options, dest_counts=dest_counts, grid_anchor=anchor or 0
-    )
+    points = _stream_from_dir(destination_dataset, output_dir, type_by_name, options, dest_counts=dest_counts)
 
-    if in_scope and anchor is not None and window_end is not None:
+    if in_scope and window_start is not None and window_end is not None:
         if options.settle_seconds > 0:
             # Session tags surface with ingestion; give it a moment before the after-snapshot.
             time.sleep(options.settle_seconds)
-        rids_after = _ingest_rid_snapshot(in_scope, anchor, window_end)
+        rids_after = _ingest_rid_snapshot(in_scope, window_start, window_end)
         new_by_channel = {
             name: sorted(rids_after.get(name, set()) - rids_before.get(name, set()))
             for name in rids_after
@@ -332,7 +331,7 @@ def _run_stream_phase(  # noqa: PLR0915 - linear stream pipeline: scan, gate, sn
         }
         new_union = sorted({rid for rids in new_by_channel.values() for rid in rids})
         record = {
-            "window": [anchor, window_end],
+            "window": [window_start, window_end],
             "streamed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "points_streamed": points,
             "new_ingest_rids": new_union,
@@ -627,13 +626,18 @@ def _detect_missing(
         dest = dest_counts.get(name) or ChannelBucketCounts(name, {}, src.precise)
         short = shortfall_buckets(src, dest)
         if short:
-            missing[name] = merge_bucket_ranges(short, options.bucket)
+            missing[name] = _clip_ranges(merge_bucket_ranges(short, options.bucket), start, end)
     return missing
 
 
 def _buckets_in_range(range_start: int, range_end: int, bucket: IntegralNanosecondsUTC) -> int:
-    """Number of ``bucket``-wide buckets in the (bucket-aligned) ``[range_start, range_end)``."""
-    return (range_end - range_start) // int(bucket)
+    """Number of buckets that ``[range_start, range_end)`` touches."""
+    return len(_iter_bucket_starts(range_start, range_end, bucket))
+
+
+def _clip_ranges(ranges: Sequence[tuple[int, int]], start: int, end: int) -> list[tuple[int, int]]:
+    """Trim bucket-aligned ranges to the sync window, whose edges can fall inside a bucket."""
+    return [(max(range_start, start), min(range_end, end)) for range_start, range_end in ranges]
 
 
 def _stream_missing(
@@ -824,7 +828,7 @@ def _reconcile_downloaded_files(
         uncovered: list[int] = []
         idx = 0
         for range_start, range_end in sorted(ranges):
-            for b in range(range_start, range_end, bucket):
+            for b in _iter_bucket_starts(range_start, range_end, bucket):
                 # Spans and buckets are both sorted: walk the span pointer forward past spans that
                 # end at or before this bucket, then check the current span for overlap.
                 while idx < len(spans) and spans[idx][1] <= b:
@@ -887,7 +891,7 @@ def _export_and_stream(
         paths = handler.export_to_files(
             channels,
             range_start,
-            range_end,
+            range_end - 1,  # the exporter includes samples at the end of its range
             out_dir,
             tags=options.tags,
             timestamp_type=_TIMESTAMP_TYPE,
@@ -979,8 +983,7 @@ def _export_and_stream_halving(
             group_idx=group_idx,
         )
     except Exception as exc:
-        span = range_end - range_start
-        if span <= int(options.bucket):
+        if _buckets_in_range(range_start, range_end, options.bucket) == 1:
             logger.warning(
                 "%d channel(s) range [%d, %d) could not be exported even at one-bucket granularity (%s); leaving short",
                 len(channels),
@@ -1001,8 +1004,7 @@ def _export_and_stream_halving(
                     continue  # a longer group index that happens to share this prefix
                 stale.unlink(missing_ok=True)
                 logger.info("Removed partial file from failed export attempt: %s", stale.name)
-        # Split at a bucket-aligned midpoint; guarantee forward progress.
-        mid = range_start + max(1, (span // int(options.bucket)) // 2) * int(options.bucket)
+        mid = halving_midpoint(range_start, range_end, int(options.bucket))
         logger.info(
             "Export failed for %d channel(s) over [%d, %d) (%s); halving at %d and retrying",
             len(channels),
@@ -1069,7 +1071,6 @@ def _stream_from_dir(
     type_by_name: Mapping[str, ChannelDataType],
     options: ChannelSyncOptions,
     dest_counts: Mapping[str, Mapping[int, int]] | None = None,
-    grid_anchor: int = 0,
 ) -> int:
     """Stream every exported CSV already in ``output_dir`` into the destination (the ``"stream"`` phase).
 
@@ -1098,7 +1099,6 @@ def _stream_from_dir(
                     options.tags,
                     options.bucket,
                     dest_counts=dest_counts,
-                    grid_anchor=grid_anchor,
                 )
                 points += streamed
                 skipped += file_skipped
@@ -1142,7 +1142,6 @@ def _stream_file(
     tags: Mapping[str, str] | None,
     bucket: IntegralNanosecondsUTC,
     dest_counts: Mapping[str, Mapping[int, int]] | None = None,
-    grid_anchor: int = 0,
 ) -> tuple[int, int, int]:
     """Re-read one exported gzipped CSV and enqueue every non-null point into ``stream``.
 
@@ -1155,8 +1154,8 @@ def _stream_file(
     the returned point count reflects what *would* stream, and the slice count still advances the bar.
 
     When ``dest_counts`` is given (the stream-phase coverage gate), rows in buckets the destination
-    already fully covers (``dest_count >= this file's row count for the bucket``, buckets aligned to
-    ``grid_anchor``) are skipped rather than streamed -- the third returned element counts them.
+    already fully covers (``dest_count >= this file's row count for the bucket``) are skipped rather
+    than streamed -- the third returned element counts them.
 
     Returns ``(points_streamed, slices_covered, points_skipped)`` where a slice is one (channel,
     ``bucket``-wide bucket) cell that had data in this file -- used to advance the per-file progress
@@ -1210,9 +1209,7 @@ def _stream_file(
             # holds merged/deduplicated data, so per-bucket row counts are the ground truth to
             # compare the destination against (see ChannelSyncOptions.stream_skip_covered_buckets).
             channel_dest = dest_counts[channel_name]
-            bucket_expr = ((pl.col(time_col) - grid_anchor) // int(bucket) * int(bucket) + grid_anchor).alias(
-                "__bucket"
-            )
+            bucket_expr = (pl.col(time_col) // int(bucket) * int(bucket)).alias("__bucket")
             column = column.with_columns(bucket_expr)
             covered = [
                 bucket_start

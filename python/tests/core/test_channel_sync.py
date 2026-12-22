@@ -19,6 +19,7 @@ from nominal.experimental.migration.channel_sync import (
     sync_missing_channel_data,
 )
 from nominal.experimental.migration.channel_sync import sync as sync_mod
+from nominal.experimental.migration.channel_sync.detect import ChannelBucketCounts
 from nominal.thirdparty.polars.polars_export_handler import PolarsExportHandler
 
 SEC = 1_000_000_000
@@ -287,7 +288,7 @@ class HalvingFakeHandler:
         on_file_complete: Any = None,
         skip_rate_estimation: bool = False,
     ) -> list[Path]:
-        self.calls.append((start, end))
+        self.calls.append((start, end + 1))  # the exporter's end is inclusive
         if self.max_success_span is None or (end - start) > self.max_success_span:
             raise RuntimeError("export request too large")
         path = Path(out_dir) / f"{file_prefix}.csv.gz"
@@ -507,7 +508,7 @@ class _FlakyHandler:
         skip_rate_estimation: bool = False,
     ) -> list[Path]:
         """Raise for wide ranges (simulating a backend timeout); write a file otherwise."""
-        self.calls.append((start, end))
+        self.calls.append((start, end + 1))  # the exporter's end is inclusive
         if end - start > self.max_ok_span:
             raise RuntimeError("Compute:TimeoutExceeded (simulated)")
         path = Path(out_dir) / f"{file_prefix}.csv.gz"
@@ -637,7 +638,7 @@ def test_stream_file_gate_skips_covered_buckets(tmp_path: Path) -> None:
     dest_counts = {"rpm": {0: 2, SEC: 1}}
 
     points, _slices, skipped = sync_mod._stream_file(
-        stream, path, {"rpm": ChannelDataType.DOUBLE}, None, SEC, dest_counts=dest_counts, grid_anchor=0
+        stream, path, {"rpm": ChannelDataType.DOUBLE}, None, SEC, dest_counts=dest_counts
     )
 
     assert points == 2
@@ -653,34 +654,36 @@ def test_stream_file_gate_ignores_channels_without_dest_counts(tmp_path: Path) -
     stream = FakeStream()
 
     points, _slices, skipped = sync_mod._stream_file(
-        stream, path, {"rpm": ChannelDataType.DOUBLE}, None, SEC, dest_counts={"other": {0: 99}}, grid_anchor=0
+        stream, path, {"rpm": ChannelDataType.DOUBLE}, None, SEC, dest_counts={"other": {0: 99}}
     )
 
     assert points == 2
     assert skipped == 0
 
 
-def test_stream_file_gate_respects_grid_anchor(tmp_path: Path) -> None:
-    """Bucket alignment follows grid_anchor, not epoch zero: a row at anchor+0.5s lands in the
-    anchor bucket, so an anchor-keyed dest count gates it.
-    """
-    anchor = 7 * SEC  # grid offset (detection windows rarely start on epoch-aligned seconds)
-    path = tmp_path / "part.csv.gz"
-    _write_csv_gz(path, f"timestamp,rpm\n{anchor + 500000000},1\n")
-    stream = FakeStream()
+def test_missing_ranges_and_exports_stay_inside_an_unaligned_window(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The first and last buckets can reach outside the window, but the export must not."""
+    start, end = 3 * SEC, 12 * SEC
+    counts = {"c": ChannelBucketCounts("c", {0: 1, 5 * SEC: 1, 10 * SEC: 1}, True)}
+    missing = sync_mod._detect_missing(counts, None, start, end, ChannelSyncOptions(bucket=5 * SEC))
+    assert missing == {"c": [(start, end)]}
 
-    _points, _slices, skipped = sync_mod._stream_file(
-        stream,
-        path,
-        {"rpm": ChannelDataType.DOUBLE},
+    # Only one-bucket exports succeed, so the range splits on bucket edges, not at even fractions.
+    handler = HalvingFakeHandler(max_success_span=5 * SEC)
+    sync_mod._export_and_stream_channel(
+        handler,
+        FakeStream(),
+        _channel("c"),
+        start,
+        end,
+        {"c": ChannelDataType.DOUBLE},
+        ChannelSyncOptions(bucket=5 * SEC, output_dir=tmp_path),
         None,
-        SEC,
-        dest_counts={"rpm": {anchor: 1}},
-        grid_anchor=anchor,
     )
-
-    assert skipped == 1
-    assert not stream.calls
+    exported = sorted((s, e) for s, e in handler.calls if e - s <= 5 * SEC)
+    assert exported == [(start, 5 * SEC), (5 * SEC, 10 * SEC), (10 * SEC, end)]
 
 
 # --- _ingest_rid_snapshot -------------------------------------------------------------------

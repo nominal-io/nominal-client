@@ -64,19 +64,15 @@ def _iter_bucket_starts(
 ) -> list[int]:
     """Return the start (ns) of every bucket covering ``[start, end)``.
 
-    Buckets are ``bucket`` nanoseconds wide and tile forward from ``start``. The final bucket may
-    extend past ``end``; it is included as long as its start is strictly before ``end``.
+    Buckets start at multiples of ``bucket`` nanoseconds since the epoch, the same grid that compute
+    decimates on. The first bucket can start before ``start`` and the last can end after ``end``.
     """
     if bucket <= 0:
         raise ValueError(f"bucket must be positive, got {bucket}")
     if end <= start:
         raise ValueError(f"end ({end}) must be after start ({start})")
-    starts: list[int] = []
-    current = int(start)
-    while current < end:
-        starts.append(current)
-        current += int(bucket)
-    return starts
+    width = int(bucket)
+    return list(range(int(start) // width * width, int(end), width))
 
 
 def merge_bucket_ranges(bucket_starts: list[int], bucket: IntegralNanosecondsUTC) -> list[tuple[int, int]]:
@@ -114,11 +110,12 @@ def _iter_window_segments(
 ) -> list[tuple[int, int]]:
     """Split ``[start, end)`` into consecutive segments of at most ``max_buckets`` buckets each.
 
-    Segment edges land on the global bucket grid (``start + k * max_buckets * bucket``), so a bucket
-    never straddles two segments and per-segment counts merge without overlap.
+    Inner edges land on the bucket grid, so a bucket never straddles two segments and per-segment
+    counts merge without overlap.
     """
-    span = int(bucket) * max_buckets
-    edges = list(range(int(start), int(end), span)) + [int(end)]
+    width = int(bucket)
+    span = width * max_buckets
+    edges = [int(start), *range(int(start) // width * width + span, int(end), span), int(end)]
     return list(zip(edges, edges[1:]))
 
 
@@ -275,7 +272,7 @@ def count_channels(  # noqa: PLR0912 - one cohesive segment/chunk/fallback pipel
         # STRING channels usually error because the window holds more distinct values than one
         # request may summarize. Recount those one at a time over halved windows.
         for ch in [c for c in errored_by_name.values() if c.data_type == ChannelDataType.STRING]:
-            halved = _count_string_by_halving(ch, segments, start, bucket, tags, request_delay)
+            halved = _count_string_by_halving(ch, segments, bucket, tags, request_delay)
             if halved is not None:
                 results[ch.name] = ChannelBucketCounts(ch.name, halved, precise=True, high_cardinality=True)
                 del errored_by_name[ch.name]
@@ -323,7 +320,7 @@ def _count_chunk(
 ) -> tuple[dict[str, ChannelBucketCounts], list[Channel]]:
     """Run one batched compute request for a chunk of channels; return counts and any that errored."""
     outcomes = _batch_compute(
-        chunk[0]._clients, [_bucket_request(channel, tags, start, end, len(starts)) for channel in chunk]
+        chunk[0]._clients, [_bucket_request(channel, tags, start, end, bucket) for channel in chunk]
     )
 
     # The API contract is one result per requested channel. A length mismatch would otherwise let
@@ -339,7 +336,7 @@ def _count_chunk(
     counts: dict[str, ChannelBucketCounts] = {}
     errored: list[Channel] = []
     for channel, outcome in zip(chunk, outcomes):  # lengths verified equal above
-        binned = _counts_from_response(outcome.success, starts, bucket, start) if outcome.HasField("success") else None
+        binned = _counts_from_response(outcome.success, starts, bucket) if outcome.HasField("success") else None
         if binned is None:
             errored.append(channel)
         else:
@@ -350,7 +347,6 @@ def _count_chunk(
 def _count_string_by_halving(
     channel: Channel,
     segments: Sequence[tuple[int, int]],
-    start: IntegralNanosecondsUTC,
     bucket: IntegralNanosecondsUTC,
     tags: Mapping[str, str] | None,
     request_delay: float,
@@ -366,7 +362,6 @@ def _count_string_by_halving(
     Args:
         channel: The STRING channel to count.
         segments: The ``[start, end)`` segments of the full window, on the bucket grid.
-        start: Start of the full window. Bucket edges are ``start + k * bucket``.
         bucket: Bucket width (nanoseconds).
         tags: Optional datascope tag filter.
         request_delay: Seconds to sleep before every request after the first.
@@ -376,7 +371,6 @@ def _count_string_by_halving(
         a window cannot be split further, or the channel needs more than
         ``MAX_HALVING_REQUESTS_PER_CHANNEL`` requests. On None the caller uses its usual fallback.
     """
-    grid = int(start)
     width = int(bucket)
     sent = 0
 
@@ -387,14 +381,13 @@ def _count_string_by_halving(
         if request_delay > 0 and sent > 0:
             time.sleep(request_delay)
         sent += 1
-        first = grid + (lo - grid) // width * width
-        starts = list(range(first, hi, width))
+        starts = _iter_bucket_starts(lo, hi, bucket)
         counts, error_type = _count_single(channel, lo, hi, starts, bucket, tags)
         if counts is not None:
             return counts
         if error_type is None or "TooManyCategories" not in error_type or hi - lo <= 1:
             return None
-        mid = _halving_midpoint(lo, hi, grid, width)
+        mid = halving_midpoint(lo, hi, width)
         left = count_window(lo, mid)
         if left is None:
             return None
@@ -418,14 +411,18 @@ def _count_string_by_halving(
     return totals
 
 
-def _halving_midpoint(lo: int, hi: int, grid: int, width: int) -> int:
-    """Split point for ``[lo, hi)``: the bucket edge nearest the middle, else the exact middle."""
-    first_edge = grid + ((lo - grid) // width + 1) * width
-    if first_edge >= hi:
-        return lo + (hi - lo) // 2
-    last_edge = grid + ((hi - 1 - grid) // width) * width
+def halving_midpoint(lo: int, hi: int, width: int) -> int:
+    """Return where to split ``[lo, hi)``: the bucket edge nearest the middle, else the exact middle.
+
+    Warning:
+        For experimental use only. The behavior and signature can change without notice.
+    """
     middle = lo + (hi - lo) // 2
-    nearest = grid + (middle - grid + width // 2) // width * width
+    first_edge = (lo // width + 1) * width
+    if first_edge >= hi:
+        return middle
+    last_edge = (hi - 1) // width * width
+    nearest = (middle + width // 2) // width * width
     return min(max(nearest, first_edge), last_edge)
 
 
@@ -443,13 +440,13 @@ def _count_single(
         ``(counts, None)`` on success, keyed by ``starts``. ``(None, error_type)`` when the compute
         result failed, where ``error_type`` is the backend's error name (or None if absent).
     """
-    outcomes = _batch_compute(channel._clients, [_bucket_request(channel, tags, start, end, len(starts))])
+    outcomes = _batch_compute(channel._clients, [_bucket_request(channel, tags, start, end, bucket)])
     if len(outcomes) != 1:
         raise RuntimeError(f"BatchComputeWithUnits returned {len(outcomes)} result(s) for 1 requested channel")
     outcome = outcomes[0]
     if not outcome.HasField("success"):
         return None, outcome.failure.error_type if outcome.HasField("failure") else None
-    return _counts_from_response(outcome.success, starts, bucket, starts[0]), None
+    return _counts_from_response(outcome.success, starts, bucket), None
 
 
 def _batch_compute(
@@ -466,28 +463,27 @@ def _bucket_request(
     tags: Mapping[str, str] | None,
     start: IntegralNanosecondsUTC,
     end: IntegralNanosecondsUTC,
-    buckets: int,
+    bucket: IntegralNanosecondsUTC,
 ) -> execution_inputs_pb2.ExecutionInput:
-    """Build a bucketed series summary request for one channel (tag-filtered)."""
-    return channel._series_summary_input(start, end, tags, buckets=buckets)
+    """Build a summary request for one channel over ``[start, end)``, bucketed on the epoch grid.
+
+    A fixed resolution keeps compute's buckets equal to ours; a bucket count would derive a width from
+    the window. Compute includes samples at the end of the range, so the request stops 1 ns earlier.
+    """
+    return channel._series_summary_input(start, end - 1, tags, resolution=int(bucket))
 
 
 def _counts_from_response(
     response: execution_results_pb2.ComputationResult,
     starts: list[int],
     bucket: IntegralNanosecondsUTC,
-    start: IntegralNanosecondsUTC,
 ) -> dict[int, int] | None:
     """Bin a single channel's compute result into per-bucket counts, or None if untyped.
 
-    Each bucket is binned by its first sample -- a real sample inside the bucket, always within
-    ``[start, end)``. A decimated bucket's own timestamp is its **exclusive right edge**, which the
-    backend grid-aligns to the epoch (and at one bucket uses ``resolution = window + 1ns``), so it is
-    *not* ``start + (i+1)*bucket`` and cannot be shifted back by one ``bucket`` reliably -- doing so
-    underflows below ``start`` for a single bucket and drops the count entirely. Binning by the first
-    sample is independent of the backend's bucket width and grid, so it is correct for raw and
-    decimated results alike. Any other result kind is untyped for our purposes -> None, so the
-    channel falls back to a presence probe.
+    Each bucket is binned by its first sample, which works for raw and decimated results alike:
+    compute decimates on the same epoch grid as ``starts``, so one compute bucket never spans two of
+    them. Any other result kind is untyped for our purposes -> None, so the channel falls back to a
+    presence probe.
     """
     counts = dict.fromkeys(starts, 0)
     match response.WhichOneof("kind"):
@@ -496,19 +492,19 @@ def _counts_from_response(
                 statistics = numeric_bucket.statistics
                 if statistics.HasField("first"):
                     point_ns = _SecondsNanos.from_proto(statistics.first.timestamp).to_nanoseconds()
-                    _add_to_bucket(counts, starts, point_ns, bucket, start, statistics.count)
+                    _add_to_bucket(counts, point_ns, bucket, statistics.count)
         case "numeric_samples":
             for sample in response.numeric_samples.samples:
                 point_ns = _SecondsNanos.from_proto(sample.timestamp).to_nanoseconds()
-                _add_to_bucket(counts, starts, point_ns, bucket, start, 1)
+                _add_to_bucket(counts, point_ns, bucket, 1)
         case "numeric_sample":
             if response.numeric_sample.HasField("sample"):
                 point_ns = _SecondsNanos.from_proto(response.numeric_sample.sample.timestamp).to_nanoseconds()
-                _add_to_bucket(counts, starts, point_ns, bucket, start, 1)
+                _add_to_bucket(counts, point_ns, bucket, 1)
         case "categorical_buckets" | "categorical_samples":
             for enum_bucket in _enum_buckets_from_compute_response(response):
                 total = sum(enum_bucket.frequencies.values())
-                _add_to_bucket(counts, starts, enum_bucket.first_point.timestamp, bucket, start, total)
+                _add_to_bucket(counts, enum_bucket.first_point.timestamp, bucket, total)
         case _:
             return None
     return counts
@@ -565,14 +561,7 @@ def _channels_with_data(
     return with_data
 
 
-def _add_to_bucket(
-    counts: dict[int, int],
-    starts: list[int],
-    point_ns: int,
-    bucket: IntegralNanosecondsUTC,
-    start: IntegralNanosecondsUTC,
-    amount: int,
-) -> None:
-    index = (point_ns - int(start)) // int(bucket)
-    if 0 <= index < len(starts):
-        counts[starts[index]] += amount
+def _add_to_bucket(counts: dict[int, int], point_ns: int, bucket: IntegralNanosecondsUTC, amount: int) -> None:
+    bucket_start = point_ns // int(bucket) * int(bucket)
+    if bucket_start in counts:
+        counts[bucket_start] += amount

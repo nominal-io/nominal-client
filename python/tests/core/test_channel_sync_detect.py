@@ -95,6 +95,23 @@ def test_shortfall_buckets_no_shortfall_when_dest_exceeds_src() -> None:
     assert shortfall_buckets(src, dest) == []
 
 
+def test_buckets_follow_the_epoch_grid_for_an_unaligned_window(make_channel: Any) -> None:
+    """Compute decimates on epoch multiples of the resolution, so our buckets must share that grid."""
+    start, end = 3 * SEC, 12 * SEC
+    assert _iter_bucket_starts(start, end, 5 * SEC) == [0, 5 * SEC, 10 * SEC]
+    assert detect_mod._iter_window_segments(start, end, 5 * SEC, 1) == [
+        (start, 5 * SEC),
+        (5 * SEC, 10 * SEC),
+        (10 * SEC, end),
+    ]
+
+    request = detect_mod._bucket_request(make_channel("c"), None, start, end, 5 * SEC)
+
+    assert request.computation.series_summary.summarization.fixed_resolution.resolution_nanos == 5 * SEC
+    # Compute includes the end of the range; ours excludes it.
+    assert _SecondsNanos.from_proto(request.end).to_nanoseconds() == end - 1
+
+
 # --- count_channels: batching, fallback routing, threading --------------------------------
 
 
@@ -355,7 +372,7 @@ def _numeric_sample_results() -> list[Any]:
 def test_counts_from_response_numeric_bins_by_first_point(response: Any) -> None:
     # Numeric results bin by each bucket's first sample (here SEC), ignoring the bucket's own
     # (right-edge) timestamp. 7 points land in the SEC bucket regardless of the result kind.
-    assert detect_mod._counts_from_response(response, [0, SEC, 2 * SEC], SEC, 0) == {0: 0, SEC: 7, 2 * SEC: 0}
+    assert detect_mod._counts_from_response(response, [0, SEC, 2 * SEC], SEC) == {0: 0, SEC: 7, 2 * SEC: 0}
 
 
 def test_counts_from_response_single_numeric_sample() -> None:
@@ -364,7 +381,7 @@ def test_counts_from_response_single_numeric_sample() -> None:
             sample=result_common_pb2.NumericSample(timestamp=_ts(SEC))
         )
     )
-    assert detect_mod._counts_from_response(response, [0, SEC], SEC, 0) == {0: 0, SEC: 1}
+    assert detect_mod._counts_from_response(response, [0, SEC], SEC) == {0: 0, SEC: 1}
 
 
 def _categorical_results() -> list[Any]:
@@ -390,13 +407,13 @@ def _categorical_results() -> list[Any]:
 @pytest.mark.parametrize("response", _categorical_results())
 def test_counts_from_response_enum_bins_by_first_point(response: Any) -> None:
     # Enum results bin by the first sample; the count is the frequency sum.
-    assert detect_mod._counts_from_response(response, [0, SEC, 2 * SEC], SEC, 0) == {0: 0, SEC: 5, 2 * SEC: 0}
+    assert detect_mod._counts_from_response(response, [0, SEC, 2 * SEC], SEC) == {0: 0, SEC: 5, 2 * SEC: 0}
 
 
 def test_counts_from_response_unknown_type_returns_none() -> None:
     # An untyped-for-our-purposes result -> None, so the channel falls back to a presence probe.
     response = execution_results_pb2.ComputationResult(log_samples={})
-    assert detect_mod._counts_from_response(response, [0, SEC], SEC, 0) is None
+    assert detect_mod._counts_from_response(response, [0, SEC], SEC) is None
 
 
 def test_counts_from_response_single_bucket_binned_by_first_point_not_right_edge() -> None:
@@ -412,7 +429,7 @@ def test_counts_from_response_single_bucket_binned_by_first_point_not_right_edge
     response = _numeric_buckets([(0, 10)], right_edge=1000)
 
     # The 10 points must land in bucket 0 (where the data is), not be dropped to {0: 0}.
-    assert detect_mod._counts_from_response(response, [0, SEC, 2 * SEC], SEC, 0) == {0: 10, SEC: 0, 2 * SEC: 0}
+    assert detect_mod._counts_from_response(response, [0, SEC, 2 * SEC], SEC) == {0: 10, SEC: 0, 2 * SEC: 0}
 
 
 # --- count_channels: high-cardinality STRING channels counted by halving --------------------
@@ -462,7 +479,7 @@ def string_channel_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         detect_mod,
         "_bucket_request",
-        lambda channel, tags, start, end, buckets: execution_inputs_pb2.ExecutionInput(start=_ts(start), end=_ts(end)),
+        lambda channel, tags, start, end, bucket: execution_inputs_pb2.ExecutionInput(start=_ts(start), end=_ts(end)),
     )
 
 
@@ -509,14 +526,14 @@ def test_count_channels_string_halving_stops_at_request_cap(monkeypatch: pytest.
 
 
 @pytest.mark.parametrize(
-    ("lo", "hi", "grid", "expected"),
+    ("lo", "hi", "expected"),
     [
-        (0, 20 * SEC, 0, 10 * SEC),  # several buckets: the bucket edge at the middle
-        (0, 15 * SEC, 0, 10 * SEC),  # middle falls mid-bucket: the nearest bucket edge
-        (2 * SEC, 17 * SEC, 2 * SEC, 12 * SEC),  # edges follow the window's grid, not the epoch
-        (5 * SEC, 10 * SEC, 0, 7_500_000_000),  # one bucket: the exact middle
+        (0, 20 * SEC, 10 * SEC),  # several buckets: the bucket edge at the middle
+        (0, 15 * SEC, 10 * SEC),  # middle falls mid-bucket: the nearest bucket edge
+        (2 * SEC, 17 * SEC, 10 * SEC),  # edges follow the epoch grid, not the window's start
+        (5 * SEC, 10 * SEC, 7_500_000_000),  # one bucket: the exact middle
     ],
 )
-def test_halving_midpoint(lo: int, hi: int, grid: int, expected: int) -> None:
+def test_halving_midpoint(lo: int, hi: int, expected: int) -> None:
     """Halving splits on the bucket edge nearest the middle, and inside a lone bucket at its middle."""
-    assert detect_mod._halving_midpoint(lo, hi, grid, 5 * SEC) == expected
+    assert detect_mod.halving_midpoint(lo, hi, 5 * SEC) == expected
