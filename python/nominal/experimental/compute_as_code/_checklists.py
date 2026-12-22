@@ -14,7 +14,7 @@ import nominal.compute as nc
 from nominal.compute.compiler import compile_expression
 from nominal.core import Checklist, EventType, NominalClient, Priority, User, Workspace
 from nominal.core._utils.api_tools import rid_from_instance_or_string
-from nominal.experimental.checklist_utils.checklist_utils import _create_checklist_with_content
+from nominal.experimental.checklist_utils.checklist_utils import _checklist_snapshot, _create_checklist_with_content
 
 # Permanent namespace: changing this would change identities derived from published keys.
 _CHECK_KEY_NAMESPACE = UUID("52e0d79d-a67f-4d15-8cb6-a294f8c64b4e")
@@ -342,7 +342,7 @@ class ChecklistBuilder:
         if checklist.commit_id is None:
             raise ValueError("Call checklist.refresh() to load its commit_id before committing")
         clients = checklist._clients
-        response = clients.checklist.commit(
+        response = clients._legacy_checklist.commit(
             clients.auth_header,
             checklist.rid,
             scout_checks_api.CommitChecklistRequest(
@@ -352,7 +352,7 @@ class ChecklistBuilder:
                 latest_commit=checklist.commit_id,
             ),
         )
-        return checklist._refresh_from_api(response)
+        return checklist._refresh_from_api(_checklist_snapshot(response))
 
 
 def _variable_name(index: int) -> str:

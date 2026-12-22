@@ -2,17 +2,33 @@ from __future__ import annotations
 
 from typing import Mapping
 
-from nominal_api import (
-    scout_checks_api,
-)
+from nominal_api import scout_checks_api
 
 from nominal.core import NominalClient
-from nominal.core._utils.api_tools import (
-    rid_from_instance_or_string,
-)
+from nominal.core._utils.api_tools import rid_from_instance_or_string
 from nominal.core.checklist import Checklist
 from nominal.core.client import WorkspaceSearchT, WorkspaceSearchType
 from nominal.experimental.id_utils.id_utils import UUID_PATTERN
+from nominal.protos.checklists.v1 import checklists_pb2
+from nominal.protos.versioning.v1 import versioning_pb2
+
+
+def _checklist_snapshot(checklist: scout_checks_api.VersionedChecklist) -> checklists_pb2.Checklist:
+    """Project a legacy write response into the SDK fields without fetching a potentially newer commit."""
+    metadata = checklist.metadata
+    return checklists_pb2.Checklist(
+        rid=checklist.rid,
+        metadata=checklists_pb2.ChecklistMetadata(
+            title=metadata.title,
+            description=metadata.description,
+            properties=metadata.properties,
+            labels=metadata.labels,
+            author_rid=metadata.author_rid,
+            asset_type_rids=metadata.asset_type_rids,
+            is_published=metadata.is_published,
+        ),
+        commit=versioning_pb2.Commit(id=checklist.commit.id, message=checklist.commit.message),
+    )
 
 
 def _create_checklist_with_content(
@@ -42,8 +58,8 @@ def _create_checklist_with_content(
         workspace=client._workspace_rid_for_search(workspace or WorkspaceSearchType.DEFAULT),
     )
 
-    template = client._clients.checklist.create(client._clients.auth_header, request)
-    return Checklist._from_conjure(client._clients, template)
+    template = client._clients._legacy_checklist.create(client._clients.auth_header, request)
+    return Checklist._from_proto(client._clients, _checklist_snapshot(template))
 
 
 def _to_unresolved_variable_locator(

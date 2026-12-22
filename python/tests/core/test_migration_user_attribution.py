@@ -47,7 +47,7 @@ def _make_source_checklist(*, assignee_rid: str) -> MagicMock:
     api.metadata.labels = []
     api.metadata.is_published = True
     api.metadata.assignee_rid = assignee_rid
-    checklist._get_latest_api.return_value = api
+    checklist._clients._legacy_checklist.get.return_value = api
     return checklist
 
 

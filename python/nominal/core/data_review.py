@@ -6,9 +6,7 @@ from functools import partial
 from time import sleep
 from typing import TYPE_CHECKING, Iterable, Protocol, Self, Sequence
 
-from nominal_api import (
-    scout_checks_api,
-)
+from nominal_api import scout_checks_api
 from typing_extensions import deprecated
 
 from nominal.core import _display
@@ -21,7 +19,9 @@ from nominal.core._utils.pagination_tools import search_data_reviews_paginated
 from nominal.core._utils.query_tools import ArchiveStatusFilter
 from nominal.core.event import Event, _get_events
 from nominal.core.run import _get_run
+from nominal.exceptions import NominalNotFoundError
 from nominal.protos.checklistexecutions.v1 import checklist_executions_pb2_grpc
+from nominal.protos.checklists.v1 import checklists_pb2, checklists_pb2_grpc
 from nominal.protos.datareview.v2 import data_review_pb2, data_review_pb2_grpc
 from nominal.protos.event.v2 import event_pb2_grpc
 from nominal.protos.run.v1 import run_service_pb2_grpc
@@ -54,7 +54,9 @@ class DataReview(HasRid, RefreshableGrpcMixin[data_review_pb2.DataReview]):
         @property
         def datareview(self) -> data_review_pb2_grpc.DataReviewServiceStub: ...
         @property
-        def checklist(self) -> scout_checks_api.ChecklistService: ...
+        def checklist(self) -> checklists_pb2_grpc.ChecklistServiceStub: ...
+        @property
+        def _legacy_checklist(self) -> scout_checks_api.ChecklistService: ...
         @property
         def checklist_execution(self) -> checklist_executions_pb2_grpc.ChecklistExecutionServiceStub: ...
         @property
@@ -137,12 +139,25 @@ class DataReview(HasRid, RefreshableGrpcMixin[data_review_pb2.DataReview]):
         return _get_data_review(self._clients, self.rid)
 
     def get_checklist(self) -> "Checklist":
+        """Retrieve the checklist version that produced this review.
+
+        Raises:
+            NominalNotFoundError: The checklist or its recorded commit is missing or inaccessible.
+            NominalChecklistNotPublishedError: The recorded version is a draft.
+            NominalError: The retrieval request fails.
+        """
         from nominal.core.checklist import Checklist
 
-        return Checklist._from_conjure(
-            self._clients,
-            self._clients.checklist.get(self._clients.auth_header, self.checklist_rid, commit=self.checklist_commit),
-        )
+        # BatchGet carries the pin in the request body, even on HTTP transports without nested query parameters.
+        ref = checklists_pb2.PinnedChecklistRef(checklist_rid=self.checklist_rid, commit_id=self.checklist_commit)
+        request = checklists_pb2.BatchGetChecklistsRequest(checklist_refs=[ref])
+        with translate_grpc_errors():
+            checklists = self._clients.checklist.BatchGetChecklists(request).checklists
+        if not checklists:
+            raise NominalNotFoundError(
+                f"Checklist {self.checklist_rid!r} at commit {self.checklist_commit!r} not found"
+            )
+        return Checklist._from_proto(self._clients, checklists[0])
 
     def get_events(self) -> Sequence[Event]:
         """Retrieves the list of events for the data review."""

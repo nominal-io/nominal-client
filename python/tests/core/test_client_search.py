@@ -1,7 +1,6 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
-from nominal_api import scout_checks_api, scout_versioning_api
 
 from nominal.core import Asset, AssetType, Dataset, Priority
 from nominal.core._utils.query_tools import (
@@ -13,10 +12,13 @@ from nominal.core.ingestion_job import IngestionJobStatus
 from nominal.core.user import User
 from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.authentication.users.v1 import users_pb2
+from nominal.protos.checklists.v1 import checklists_pb2
 from nominal.protos.datasets.v1 import datasets_pb2
 from nominal.protos.event.v2 import event_pb2
 from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2
 from nominal.protos.run.v1 import run_service_pb2
+from nominal.protos.types import common_pb2
+from nominal.protos.versioning.v1 import versioning_pb2
 
 
 @pytest.mark.parametrize("use_object", [False, True])
@@ -54,7 +56,7 @@ def test_empty_type_selection_matches_no_runs_or_checklists() -> None:
     assert client.search_runs(asset_types=[]) == []
     assert client.search_checklists(asset_types=[]) == []
     clients.run.SearchRuns.assert_not_called()
-    clients.checklist.search.assert_not_called()
+    clients.checklist.SearchChecklists.assert_not_called()
 
 
 def test_search_runs_with_multiple_asset_types() -> None:
@@ -88,46 +90,64 @@ def test_search_runs_treats_a_single_type_rid_as_one_filter_value() -> None:
 def test_search_checklists_with_multiple_asset_types() -> None:
     """Keep published and label constraints when searching for checklists applicable to both types."""
     clients = MagicMock()
-    hit = scout_checks_api.SearchVersionedChecklist(
+    hit = checklists_pb2.Checklist(
         rid="checklist",
-        checks=[],
-        commit=scout_versioning_api.Commit(
-            id="rev",
-            resource_rid="checklist",
-            is_working_state=False,
-            message="Add preflight checks",
-            committed_by="user",
-            committed_at="now",
-        ),
-        metadata=scout_checks_api.ChecklistMetadata(
+        commit=versioning_pb2.Commit(id="rev", message="Add preflight checks"),
+        metadata=checklists_pb2.ChecklistMetadata(
             asset_type_rids=["airframe", "engine", "pump"],
-            assignee_rid="user",
-            author_rid="user",
-            created_at="now",
-            description="",
-            is_archived=False,
             is_published=True,
-            labels=["preflight"],
-            properties={},
+            labels=["preflight", "go"],
             title="Preflight",
         ),
     )
-    clients.checklist.search.return_value = scout_checks_api.SearchVersionedChecklistPage(values=[hit])
+    clients.checklist.SearchChecklists.return_value = checklists_pb2.SearchChecklistsResponse(checklists=[hit])
     client = NominalClient(_clients=clients)
     kind = AssetType._from_proto(clients, asset_pb2.Type(rid="airframe"))
 
     (checklist,) = client.search_checklists(
-        asset_types=[kind, "engine"], labels=["preflight"], workspace=WorkspaceSearchType.ALL
+        asset_types=[kind, "engine"], labels=["preflight", "go"], workspace=WorkspaceSearchType.ALL
     )
 
     assert tuple(checklist.asset_type_rids) == ("airframe", "engine", "pump")
     assert checklist.commit_id == "rev"
     assert checklist.commit_message == "Add preflight checks"
 
-    clauses = clients.checklist.search.call_args.args[1].query.and_
-    assert any(clause.asset_types == ["airframe", "engine"] for clause in clauses)
-    assert any(clause.label == "preflight" for clause in clauses)
+    clauses = getattr(clients.checklist.SearchChecklists.call_args.args[0].query, "and").queries
+    assert any(clause.asset_types.type_rids == ["airframe", "engine"] for clause in clauses)
+    assert any(
+        clause.labels == common_pb2.LabelsFilter(labels=["preflight", "go"], operator=common_pb2.SetOperator.AND)
+        for clause in clauses
+    )
     assert any(clause.is_published for clause in clauses)
+    assert any(clause.HasField("is_archived") and not clause.is_archived for clause in clauses)
+
+
+@pytest.mark.parametrize("status", [ArchiveStatusFilter.ARCHIVED, ArchiveStatusFilter.ANY])
+def test_checklist_search_preserves_filters_across_pages(status):
+    """An empty page can continue, and ANY must explicitly include both archive states."""
+    clients = MagicMock()
+    clients.resolve_workspace.return_value.rid = "workspace"
+    rpc = clients.checklist.SearchChecklists
+    rpc.side_effect = [
+        checklists_pb2.SearchChecklistsResponse(next_page_token="next"),
+        checklists_pb2.SearchChecklistsResponse(),
+    ]
+    NominalClient(clients).search_checklists(
+        workspace="workspace", author="author", assignee="assignee", properties={"key": "value"}, archive_status=status
+    )
+    first, second = [call.args[0] for call in rpc.call_args_list]
+    assert (first.page_token, second.page_token) == ("", "next")
+    assert first.query == second.query
+    clauses = getattr(first.query, "and").queries
+    if status is ArchiveStatusFilter.ANY:
+        (states,) = [getattr(c, "or").queries for c in clauses if c.HasField("or")]
+        assert {c.is_archived for c in states if c.HasField("is_archived")} == {False, True}
+    else:
+        assert any(c.is_archived for c in clauses)
+    assert any(c.workspace_rid == "workspace" for c in clauses)
+    assert any(c.authors.user_rids == ["author"] for c in clauses)
+    assert any(c.assignee_rid == "assignee" for c in clauses)
+    assert any(c.properties == common_pb2.PropertiesFilter(name="key", values=["value"]) for c in clauses)
 
 
 def test_search_events_priority_preserves_asset_scope() -> None:

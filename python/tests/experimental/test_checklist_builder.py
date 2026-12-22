@@ -11,15 +11,17 @@ from nominal_api import event, scout_api, scout_checks_api, scout_versioning_api
 from nominal.core import Checklist, EventType, NominalClient, Priority, Workspace
 from nominal.experimental.compute_as_code import ChannelBinding, CheckDefinition, ChecklistBuilder
 from nominal.protos.authentication.users.v1 import users_pb2
+from nominal.protos.checklists.v1 import checklists_pb2
 from nominal.protos.datareview.v2 import data_review_pb2
 from nominal.protos.run.v1 import run_service_pb2
+from nominal.protos.versioning.v1 import versioning_pb2
 
 
 @pytest.fixture
 def client(mock_clients: MagicMock) -> NominalClient:
     """Use a real client and generated response around the mocked service boundary."""
     mock_clients.resolve_default_workspace_rid.return_value = "workspace-rid"
-    mock_clients.checklist.create.return_value = scout_checks_api.VersionedChecklist(
+    mock_clients._legacy_checklist.create.return_value = scout_checks_api.VersionedChecklist(
         rid="checklist-rid",
         checklist_variables=[],
         checks=[],
@@ -44,6 +46,13 @@ def client(mock_clients: MagicMock) -> NominalClient:
             resource_rid="checklist-rid",
         ),
     )
+    mock_clients.checklist.GetChecklist.return_value = checklists_pb2.GetChecklistResponse(
+        checklist=checklists_pb2.Checklist(
+            rid="checklist-rid",
+            metadata=checklists_pb2.ChecklistMetadata(title="Loaded", is_published=True),
+            commit=versioning_pb2.Commit(id="commit-id"),
+        )
+    )
     return NominalClient(mock_clients)
 
 
@@ -60,7 +69,7 @@ def test_create_serializes_failure_ranges_and_relative_bindings(client: NominalC
         )
         is builder
     )
-    mock_clients.checklist.create.assert_not_called()
+    mock_clients._legacy_checklist.create.assert_not_called()
     result = builder.create(
         client,
         "Engine acceptance",
@@ -70,7 +79,7 @@ def test_create_serializes_failure_ranges_and_relative_bindings(client: NominalC
         labels=["acceptance"],
         properties={"engine": "demo"},
     )
-    auth, request = mock_clients.checklist.create.call_args.args
+    auth, request = mock_clients._legacy_checklist.create.call_args.args
     assert auth == "Bearer test-token"
     assert request.is_published is True
     assert request.workspace == "workspace-rid"
@@ -123,7 +132,7 @@ def test_checks_snapshot_shared_bindings(client: NominalClient, mock_clients: Ma
     tags.clear()
     inputs.clear()
     builder.create(client, "Engine", assignee="user")
-    request = mock_clients.checklist.create.call_args.args[1]
+    request = mock_clients._legacy_checklist.create.call_args.args[1]
     checks = request.checks
     assert [entry.create_check.title for entry in checks] == ["left overheating", "right overheating"]
     assert [
@@ -142,10 +151,10 @@ def test_create_keeps_builder_reusable_without_mutating_prior_requests(
         CheckDefinition("First", ranges, priority=Priority.P1), inputs={"x": ChannelBinding("scope", "x")}
     )
     builder.create(client, "First version", assignee="user")
-    first = mock_clients.checklist.create.call_args.args[1]
+    first = mock_clients._legacy_checklist.create.call_args.args[1]
     builder.add(CheckDefinition("Second", ranges, priority=Priority.P2), inputs={"x": ChannelBinding("scope", "y")})
     builder.create(client, "Second version", assignee="user")
-    second = mock_clients.checklist.create.call_args.args[1]
+    second = mock_clients._legacy_checklist.create.call_args.args[1]
     assert [entry.create_check.title for entry in first.checks] == ["First"]
     assert [entry.create_check.title for entry in second.checks] == ["First", "Second"]
 
@@ -165,7 +174,7 @@ def test_explicit_workspace_and_default_assignee(client: NominalClient, mock_cli
     ChecklistBuilder().add(
         CheckDefinition("Check", "(x > 0).ranges()", priority=Priority.P1), inputs={"x": ChannelBinding("scope", "x")}
     ).create(client, "Checks", workspace=Workspace(rid="explicit-workspace", id="test", org="test"))
-    request = mock_clients.checklist.create.call_args.args[1]
+    request = mock_clients._legacy_checklist.create.call_args.args[1]
     assert request.workspace == "explicit-workspace"
     assert request.assignee_rid == "current-user"
     mock_clients.resolve_default_workspace_rid.assert_not_called()
@@ -197,7 +206,9 @@ def test_shared_bindings_allowed_by_default(client: NominalClient, mock_clients:
     )
     builder.create(client, "Engine", assignee="user")
     assert set(
-        mock_clients.checklist.create.call_args.args[1].checklist_variables[-1].value.compute_node.context.variables
+        mock_clients._legacy_checklist.create.call_args.args[1]
+        .checklist_variables[-1]
+        .value.compute_node.context.variables
     ) == {"temperature"}
 
 
@@ -241,7 +252,7 @@ def test_priority_prefers_add_then_check_then_builder(
     ChecklistBuilder(default_priority=from_builder).add(check, inputs=SOC, priority=from_add).create(
         client, "Checks", assignee="user"
     )
-    assert mock_clients.checklist.create.call_args.args[1].checks[0].create_check.priority == expected
+    assert mock_clients._legacy_checklist.create.call_args.args[1].checks[0].create_check.priority == expected
 
 
 def test_reuse_check_definition_with_priority_override(client: NominalClient, mock_clients: MagicMock) -> None:
@@ -252,7 +263,9 @@ def test_reuse_check_definition_with_priority_override(client: NominalClient, mo
 
     first.create(client, "Critical checks", assignee="user")
     second.create(client, "Routine checks", assignee="user")
-    assert [call.args[1].checks[0].create_check.priority for call in mock_clients.checklist.create.call_args_list] == [
+    assert [
+        call.args[1].checks[0].create_check.priority for call in mock_clients._legacy_checklist.create.call_args_list
+    ] == [
         scout_api.Priority.P0,
         scout_api.Priority.P2,
     ]
@@ -282,15 +295,15 @@ def test_create_preserves_explicit_check_identity(client: NominalClient, mock_cl
         )
         .create(client, "Engine", assignee="user")
     )
-    request = mock_clients.checklist.create.call_args.args[1]
+    request = mock_clients._legacy_checklist.create.call_args.args[1]
     assert request.checks[0].create_check.check_lineage_rid == str(CHECK_ID)
     assert checklist.commit_id == "commit-id"
 
 
 def test_commit_replaces_definition_and_refreshes_in_place(client: NominalClient, mock_clients: MagicMock) -> None:
     """A replacement removes omitted checks, preserves renamed/reordered lineage, and checks the loaded version."""
-    original = mock_clients.checklist.create.return_value
-    checklist = Checklist._from_conjure(mock_clients, original)
+    original = mock_clients._legacy_checklist.create.return_value
+    checklist = client.get_checklist(original.rid)
     response = scout_checks_api.VersionedChecklist(
         rid=original.rid,
         metadata=original.metadata,
@@ -305,7 +318,7 @@ def test_commit_replaces_definition_and_refreshes_in_place(client: NominalClient
             resource_rid=original.rid,
         ),
     )
-    mock_clients.checklist.commit.return_value = response
+    mock_clients._legacy_checklist.commit.return_value = response
     ranges = "(temperature > 110).ranges()"
     builder = ChecklistBuilder()
     for key, name in [("second", "Renamed second"), ("first", "Renamed first")]:
@@ -314,7 +327,7 @@ def test_commit_replaces_definition_and_refreshes_in_place(client: NominalClient
             inputs={"temperature": ChannelBinding("scope", "temperature")},
         )
     updated = builder.commit(checklist, commit_message="Raise limit")
-    auth, rid, request = mock_clients.checklist.commit.call_args.args
+    auth, rid, request = mock_clients._legacy_checklist.commit.call_args.args
     assert auth == "Bearer test-token"
     assert rid == checklist.rid
     assert request.latest_commit == "commit-id"
@@ -342,31 +355,32 @@ def test_commit_replaces_definition_and_refreshes_in_place(client: NominalClient
     assert execution.checklist_rid == updated.rid
     assert execution.commit == "new-commit"
     assert execution.asset_rid == "asset-rid"
-    mock_clients.checklist.get.assert_not_called()
-    mock_clients.checklist.update_metadata.assert_not_called()
+    mock_clients._legacy_checklist.get.assert_not_called()
+    mock_clients.checklist.GetChecklist.assert_called_once()
+    mock_clients._legacy_checklist.update_metadata.assert_not_called()
     mock_clients.checklist_execution.ReloadStreamingChecklist.assert_not_called()
 
 
 def test_commit_accepts_automatic_identities(client: NominalClient, mock_clients: MagicMock) -> None:
     """A full replacement accepts automatically generated check identities."""
-    checklist = Checklist._from_conjure(mock_clients, mock_clients.checklist.create.return_value)
+    checklist = client.get_checklist("checklist-rid")
     builder = ChecklistBuilder().add(
         CheckDefinition("Anonymous", "(x > 0).ranges()", priority=Priority.P1),
         inputs={"x": ChannelBinding("scope", "x")},
     )
-    mock_clients.checklist.commit.return_value = mock_clients.checklist.create.return_value
+    mock_clients._legacy_checklist.commit.return_value = mock_clients._legacy_checklist.create.return_value
     builder.commit(checklist, commit_message="Update")
-    request = mock_clients.checklist.commit.call_args.args[2]
+    request = mock_clients._legacy_checklist.commit.call_args.args[2]
     assert request.checks[0].create_check.check_lineage_rid == builder._checks[0].check_lineage_rid
     assert UUID(request.checks[0].create_check.check_lineage_rid).version == 4
 
 
 def test_commit_requires_nonempty_definition(client: NominalClient, mock_clients: MagicMock) -> None:
     """An empty builder cannot accidentally clear the checklist."""
-    checklist = Checklist._from_conjure(mock_clients, mock_clients.checklist.create.return_value)
+    checklist = client.get_checklist("checklist-rid")
     with pytest.raises(ValueError, match="at least one check"):
         ChecklistBuilder().commit(checklist, commit_message="Empty")
-    mock_clients.checklist.commit.assert_not_called()
+    mock_clients._legacy_checklist.commit.assert_not_called()
 
 
 def test_commit_requires_loaded_version(mock_clients: MagicMock) -> None:
@@ -380,7 +394,7 @@ def test_commit_requires_loaded_version(mock_clients: MagicMock) -> None:
     )
     with pytest.raises(ValueError, match="refresh"):
         builder.commit(checklist, commit_message="Update")
-    mock_clients.checklist.commit.assert_not_called()
+    mock_clients._legacy_checklist.commit.assert_not_called()
 
 
 def test_source_survives_create_and_full_replacement(client: NominalClient, mock_clients: MagicMock) -> None:
@@ -394,10 +408,10 @@ def test_source_survives_create_and_full_replacement(client: NominalClient, mock
         for source in sources
     ]
     checklist = builders[0].create(client, "Thermal")
-    initial = mock_clients.checklist.create.call_args.args[1]
-    mock_clients.checklist.commit.return_value = mock_clients.checklist.create.return_value
+    initial = mock_clients._legacy_checklist.create.call_args.args[1]
+    mock_clients._legacy_checklist.commit.return_value = mock_clients._legacy_checklist.create.return_value
     builders[1].commit(checklist, commit_message="Raise threshold")
-    replacement = mock_clients.checklist.commit.call_args.args[2]
+    replacement = mock_clients._legacy_checklist.commit.call_args.args[2]
     assert replacement.latest_commit == "commit-id"
     assert [v.name for v in initial.checklist_variables] == [v.name for v in replacement.checklist_variables]
     for request, source in zip([initial, replacement], sources):
@@ -424,7 +438,7 @@ def test_event_settings_captured_on_add(client: NominalClient, mock_clients: Mag
     )
     labels.clear()
     builder.create(client, "Checks", assignee="user")
-    check = mock_clients.checklist.create.call_args.args[1].checks[0].create_check
+    check = mock_clients._legacy_checklist.create.call_args.args[1].checks[0].create_check
     assert check.generated_event_type == event.EventType(event_type.value)
     assert check.generated_event_labels == ["thermal"]
 
@@ -452,7 +466,9 @@ def test_event_type_prefers_add_then_check_then_builder(
     ChecklistBuilder(default_event_type=from_builder).add(check, inputs=SOC, event_type=from_add).create(
         client, "Checks", assignee="user"
     )
-    assert mock_clients.checklist.create.call_args.args[1].checks[0].create_check.generated_event_type == expected
+    assert (
+        mock_clients._legacy_checklist.create.call_args.args[1].checks[0].create_check.generated_event_type == expected
+    )
 
 
 @pytest.mark.parametrize(
@@ -479,7 +495,10 @@ def test_event_labels_merge_builder_check_and_add(
     ChecklistBuilder(event_labels=from_builder).add(check, inputs=SOC, event_labels=from_add).create(
         client, "Checks", assignee="user"
     )
-    assert mock_clients.checklist.create.call_args.args[1].checks[0].create_check.generated_event_labels == expected
+    assert (
+        mock_clients._legacy_checklist.create.call_args.args[1].checks[0].create_check.generated_event_labels
+        == expected
+    )
 
 
 @pytest.mark.parametrize(
