@@ -3,9 +3,10 @@ from __future__ import annotations
 import io
 import re
 import tarfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from types import MappingProxyType
 from typing import Protocol, Self
 
 from nominal.core import NominalClient
@@ -21,6 +22,11 @@ from nominal.ts import IntegralNanosecondsUTC
 
 # Mirrors the service's own rule for a version tag, so a bad tag is refused before the bundle is uploaded.
 _TAG_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}")
+
+# The service's rules for a version's libraries, mirrored for the same reason.
+_LIBRARY_NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+_MAX_LIBRARY_MAJOR_VERSION = 1000
+_MAX_LIBRARIES = 32
 
 
 class GenerativeAppVersionTrust(Enum):
@@ -56,6 +62,9 @@ class GenerativeAppVersion(HasRid):
     tag: str
     trust: GenerativeAppVersionTrust
     created_at: IntegralNanosecondsUTC
+    libraries: Mapping[str, int] = field(hash=False)
+    """Major version of each optional library the version loads, by name, in addition to the libraries every app
+    gets."""
 
     @classmethod
     def _from_proto(cls, version: app_version_pb2.AppVersion) -> Self:
@@ -64,6 +73,7 @@ class GenerativeAppVersion(HasRid):
             tag=version.tag,
             trust=GenerativeAppVersionTrust._from_proto(version.trust),
             created_at=version.created_at.ToNanoseconds(),
+            libraries=MappingProxyType({library.name: library.major_version for library in version.libraries}),
         )
 
 
@@ -94,7 +104,9 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
         with translate_grpc_errors():
             return self._clients.nova.GetApp(app_pb2.GetAppRequest(app_rid=self.rid)).app
 
-    def publish_html(self, html: str, tag: str, *, source: str | None = None) -> GenerativeAppVersion:
+    def publish_html(
+        self, html: str, tag: str, *, source: str | None = None, libraries: Mapping[str, int] | None = None
+    ) -> GenerativeAppVersion:
         """Publish a page as a new sandboxed version of this app.
 
         The page is uploaded to the app's workspace and the version is created from it. The version is ready
@@ -110,12 +122,19 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
             tag: Label for the version, unique among the app's versions: up to 128 lowercase letters, digits,
                 ".", "_" and "-", starting with a letter or digit.
             source: Original source the page was built from, stored with the version as source.txt.
+            libraries: Optional Nominal-hosted libraries the page uses, as a mapping of library name to major
+                version, such as ``{"datetime": 0}``. They load in addition to the libraries every app gets, so
+                None and an empty mapping both mean only those. The list is fixed once the version is published.
+
+                **Note:** Whether Nominal hosts a library is not checked when publishing. A version that lists an
+                unknown name or major version is created, but shows an error instead of the page.
 
         Returns:
             The new version.
 
         Raises:
-            ValueError: If ``html`` or ``source`` is empty, or ``tag`` is not a valid label. Nothing is uploaded.
+            ValueError: If ``html`` or ``source`` is empty, ``tag`` is not a valid label, or ``libraries`` has more
+                than 32 entries, a malformed name or a major version outside 0 to 1000. Nothing is uploaded.
             NominalAlreadyExistsError: If the app already has a version with this tag.
             NominalFailedPreconditionError: If the app is archived or the service otherwise refuses to create the
                 version; the message says why.
@@ -130,6 +149,24 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
                 f"tag {tag!r} must be 1 to 128 lowercase letters, digits, '.', '_' or '-', "
                 "starting with a letter or digit"
             )
+        libraries = libraries or {}
+        if len(libraries) > _MAX_LIBRARIES:
+            raise ValueError(f"libraries must have at most {_MAX_LIBRARIES} entries, got {len(libraries)}")
+        for name, major_version in libraries.items():
+            if not _LIBRARY_NAME_PATTERN.fullmatch(name):
+                raise ValueError(
+                    f"library name {name!r} must be 1 to 64 lowercase letters, digits or '-', "
+                    "starting with a letter or digit"
+                )
+            if not 0 <= major_version <= _MAX_LIBRARY_MAJOR_VERSION:
+                raise ValueError(
+                    f"library {name!r} major version {major_version} must be between 0 and {_MAX_LIBRARY_MAJOR_VERSION}"
+                )
+        # Built before the upload because protobuf refuses a major version that isn't an int, such as a bool.
+        requested_libraries = [
+            app_version_pb2.AppVersionLibrary(name=name, major_version=major_version)
+            for name, major_version in libraries.items()
+        ]
         files = {"index.html": html} if source is None else {"index.html": html, "source.txt": source}
         upload_key = _put_multipart_upload_to(
             self.workspace_rid,
@@ -147,7 +184,9 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
         # `trust` field reports it back for anyone inspecting versions.
         request = app_version_pb2.CreateAppVersionRequest(
             app_version=app_version_pb2.AppVersion(app_rid=self.rid, tag=tag),
-            sandboxed_bundle=app_version_pb2.SandboxedAppBundle(upload_object_key=upload_key),
+            sandboxed_bundle=app_version_pb2.SandboxedAppBundle(
+                upload_object_key=upload_key, libraries=requested_libraries
+            ),
         )
         with translate_grpc_errors():
             response = self._clients.app_version.CreateAppVersion(request)

@@ -46,6 +46,7 @@ def _app() -> tuple[GenerativeApp, MagicMock]:
             rid="ri.nova.main.app-version.3",
             tag=request.app_version.tag,
             trust=app_pb2.APP_VERSION_TRUST_SANDBOXED,
+            libraries=request.sandboxed_bundle.libraries,
         )
     )
     app = GenerativeApp._from_proto(clients, app_pb2.App(rid=_APP, workspace_rid=_WORKSPACE, name="a", title="A"))
@@ -83,6 +84,7 @@ def test_publish_html_uploads_a_ustar_bundle_and_creates_a_sandboxed_version(upl
         tag="release-1",
         trust=GenerativeAppVersionTrust.SANDBOXED,
         created_at=0,
+        libraries={},
     )
 
 
@@ -116,6 +118,73 @@ def test_publish_html_rejects_an_invalid_tag_before_uploading(uploads, tag) -> N
 
     assert uploads == []
     clients.app_version.CreateAppVersion.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "libraries",
+    [
+        None,
+        {},
+        {"datetime": 0, "three-d": 1000},
+        {"a" * 64: 1},
+        {f"library-{i}": 1 for i in range(32)},
+    ],
+)
+def test_publish_html_requests_the_given_libraries(uploads, libraries) -> None:
+    """Each library reaches the service with its major version and is reported back; omitted means none."""
+    app, clients = _app()
+
+    version = app.publish_html("<p>hi</p>", "release-1", libraries=libraries)
+
+    (call,) = clients.app_version.CreateAppVersion.call_args_list
+    requested = call.args[0].sandboxed_bundle.libraries
+    assert [(library.name, library.major_version) for library in requested] == list((libraries or {}).items())
+    assert version.libraries == (libraries or {})
+
+
+@pytest.mark.parametrize(
+    "libraries",
+    [
+        {"": 1},
+        {"DateTime": 1},
+        {"-datetime": 1},
+        {"date_time": 1},
+        {"a" * 65: 1},
+        {"datetime": -1},
+        {"datetime": 1001},
+        {f"library-{i}": 1 for i in range(33)},
+    ],
+)
+def test_publish_html_rejects_invalid_libraries_before_uploading(uploads, libraries) -> None:
+    """Libraries the service would refuse are rejected before the bundle is uploaded."""
+    app, clients = _app()
+
+    with pytest.raises(ValueError, match="librar"):
+        app.publish_html("<p>hi</p>", "release-1", libraries=libraries)
+
+    assert uploads == []
+    clients.app_version.CreateAppVersion.assert_not_called()
+
+
+@pytest.mark.parametrize("major_version", [True, 1.0])
+def test_publish_html_rejects_a_non_integer_library_version_before_uploading(uploads, major_version) -> None:
+    """A major version that passes the range check but isn't an int is refused before the bundle is uploaded."""
+    app, clients = _app()
+
+    with pytest.raises(TypeError):
+        app.publish_html("<p>hi</p>", "release-1", libraries={"datetime": major_version})
+
+    assert uploads == []
+    clients.app_version.CreateAppVersion.assert_not_called()
+
+
+def test_versions_with_libraries_are_hashable(uploads) -> None:
+    """A version can be kept in a set, although its libraries are a mapping."""
+    app, _ = _app()
+
+    version = app.publish_html("<p>hi</p>", "release-1", libraries={"datetime": 0})
+
+    assert version in {version}
 
 
 def test_list_versions_reads_every_page_and_converts_each_version() -> None:
@@ -156,7 +225,12 @@ _VERSION = "ri.nova.main.app-version.3"
 
 @pytest.mark.parametrize(
     "version",
-    [_VERSION, GenerativeAppVersion(rid=_VERSION, tag="a", trust=GenerativeAppVersionTrust.SANDBOXED, created_at=0)],
+    [
+        _VERSION,
+        GenerativeAppVersion(
+            rid=_VERSION, tag="a", trust=GenerativeAppVersionTrust.SANDBOXED, created_at=0, libraries={}
+        ),
+    ],
 )
 def test_stream_file_yields_a_given_versions_bytes_in_order(version) -> None:
     """A version given by RID or object is requested once iterated, and each message's bytes come in order."""
