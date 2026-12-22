@@ -38,6 +38,7 @@ guides/upload
 guides/stream
 guides/drives
 extractor
+containerized-extractors
 ```
 
 ```{toctree}
