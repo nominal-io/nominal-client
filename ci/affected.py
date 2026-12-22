@@ -140,6 +140,7 @@ def select(paths: set[str] | None) -> Checks:
             toml = True
         if (
             path in ROOT_METADATA_JOBS
+            or (path.startswith("ci/release/") and file.suffix in {".cjs", ".json"})
             or path == "native-docs.just"
             or path.startswith(("streaming/docs/", "rust/client/docs/"))
             or file.suffix in {".md", ".rst"}
@@ -203,6 +204,9 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
 
     jobs: set[str] = set()
     for path in paths:
+        # Check release inputs even when the language-specific jobs below skip the path.
+        if Path(path).name in {"Cargo.toml", "CHANGELOG.md"}:
+            jobs.add("validate-release-config")
         if path.startswith("python/"):
             jobs.update(_python_jobs(path))
         elif path in ROOT_METADATA_JOBS:
@@ -215,7 +219,7 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
             jobs.add("docs")
         elif path == ".github/workflows/e2e-tests.yml":
             jobs.add("staging")
-        elif path == ".github/workflows/release-please.yml":
+        elif path == ".github/workflows/release-please.yml" or path.startswith("ci/release/"):
             jobs.add("validate-release-config")
         elif path in VIDEO_CI_INPUTS or path in RUST_DOC_INPUTS or path in STREAMING_DOC_INPUTS:
             continue
@@ -232,8 +236,6 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
             continue
         else:
             return VERIFICATION
-        if Path(path).name == "CHANGELOG.md":
-            jobs.add("validate-release-config")
     return jobs
 
 

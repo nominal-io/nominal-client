@@ -44,6 +44,20 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(verification_jobs({".github/workflows/e2e-tests.yml"}), {"staging"})
         self.assertEqual(verification_jobs({".github/workflows/python-docs.yml"}), {"docs"})
 
+    def test_native_release_inputs(self) -> None:
+        """Native version files and release notes need the rehearsal without the full SDK suite."""
+        for path in (
+            "Cargo.toml",
+            "streaming/nominal-streaming/Cargo.toml",
+            "rust/client/CHANGELOG.md",
+            "video/Cargo.toml",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(verification_jobs({path}), {"validate-release-config"})
+        self.assertEqual(
+            verification_jobs({"video/CHANGELOG.md", "python/tests/test_x.py"}), {"python", "validate-release-config"}
+        )
+
     def test_shared_or_unknown_inputs(self) -> None:
         """New manifests, missing comparisons and unrecognized inputs fall back to full coverage."""
         self.assertEqual(verification_jobs(None), VERIFICATION)
@@ -97,6 +111,8 @@ class VerificationTests(unittest.TestCase):
     def test_root_metadata(self) -> None:
         """Known metadata adds its own checks without masking video or unknown inputs."""
         for paths, expected in (
+            ({"ci/release/plan.cjs"}, {"validate-release-config"}),
+            ({"ci/release/native.json"}, {"validate-release-config"}),
             ({"release-please-config.json"}, {"validate-release-config"}),
             ({".release-please-manifest.json"}, {"validate-release-config"}),
             ({"LICENSE"}, {"build-packages", "docs", "wheel"}),

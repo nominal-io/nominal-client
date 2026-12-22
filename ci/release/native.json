@@ -1,0 +1,20 @@
+{
+  "streaming": {
+    "component": "streaming",
+    "sha": "d63ba97cb82eeb538b588ae7062908882dc4b47b",
+    "version": "0.12.1",
+    "manifests": ["nominal-streaming/Cargo.toml", "py-nominal-streaming/Cargo.toml"]
+  },
+  "video": {
+    "component": "video",
+    "sha": "668af43188fd4bddaeea25cb804915a01d923855",
+    "version": "0.2.3",
+    "manifests": ["Cargo.toml"]
+  },
+  "rust/client": {
+    "component": "nominal",
+    "sha": "eece4aa984a9f10099e6d46d1dc8fc759d308b7c",
+    "version": "0.8.2",
+    "manifests": ["nominal/Cargo.toml", "nominal-cli/Cargo.toml"]
+  }
+}
