@@ -31,11 +31,13 @@ SHARED_CI_INPUTS = {
     ".github/actions/install-sdk/action.yml",
 }
 VIDEO_WHEEL_WORKFLOW = ".github/workflows/video-wheels.yml"
+VIDEO_RELEASE_WORKFLOW = ".github/workflows/video-release.yml"
 VIDEO_PACKAGE_WORKFLOW = ".github/workflows/video-package.yml"
 VIDEO_PACKAGE_TOOLS = {"ci/video_package.py", "ci/test_video_package.py"}
 VIDEO_CI_INPUTS = VIDEO_PACKAGE_TOOLS | {VIDEO_PACKAGE_WORKFLOW, VIDEO_WHEEL_WORKFLOW, "video/justfile"}
 VIDEO_WHEEL_INPUTS = {
     VIDEO_WHEEL_WORKFLOW,
+    VIDEO_RELEASE_WORKFLOW,
     "video/CHANGELOG.md",
     "python/nominal/core/video.py",
     "python/nominal/exceptions/__init__.py",
@@ -49,6 +51,13 @@ RUST_DOC_INPUTS = NATIVE_DOC_INPUTS | {
     "rust/client/README.md",
     "rust/client/nominal-cli/README.md",
     ".github/workflows/rust-client-site.yml",
+}
+WORKFLOW_JOBS = {
+    ".github/actions/prepare-release/action.yml": {"validate-release-config"},
+    ".github/workflows/e2e-tests.yml": {"staging"},
+    ".github/workflows/publish-pypi.yml": {"build-packages", "validate-release-config"},
+    ".github/workflows/release-please.yml": {"validate-release-config"},
+    VIDEO_RELEASE_WORKFLOW: {"validate-release-config"},
 }
 # These files have no native or lint consumers. Unrecognized root files still select everything.
 ROOT_METADATA_JOBS = {
@@ -152,7 +161,11 @@ def select(paths: set[str] | None) -> Checks:
             file.suffix in {".py", ".pyi", ".sh"} or file.name in {"pyproject.toml", "py.typed"}
         ):
             video = True
-        elif path.startswith("python/") or path in VIDEO_PACKAGE_TOOLS:
+        elif (
+            path.startswith("python/")
+            or path in VIDEO_PACKAGE_TOOLS
+            or (path.startswith("ci/release/") and file.suffix == ".py")
+        ):
             python = True
         elif path.startswith("streaming/") and (
             file.suffix in {".py", ".pyi"}
@@ -217,9 +230,9 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
             ".github/workflows/build-deploy-docs.yml",
         }:
             jobs.add("docs")
-        elif path == ".github/workflows/e2e-tests.yml":
-            jobs.add("staging")
-        elif path == ".github/workflows/release-please.yml" or path.startswith("ci/release/"):
+        elif path in WORKFLOW_JOBS:
+            jobs.update(WORKFLOW_JOBS[path])
+        elif path.startswith("ci/release/"):
             jobs.add("validate-release-config")
         elif path in VIDEO_CI_INPUTS or path in RUST_DOC_INPUTS or path in STREAMING_DOC_INPUTS:
             continue
