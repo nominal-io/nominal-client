@@ -20,6 +20,10 @@ install:
 install-video:
     uv sync --locked --extra video
 
+# Preview the next coordinated version changes from the current checkout.
+release-plan:
+    @uv run --isolated --locked --only-group release python ci/release/plan.py
+
 # Run the Python CLI (nom).
 cli *args='--help':
     uv run nom "$@"

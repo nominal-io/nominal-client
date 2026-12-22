@@ -362,10 +362,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Validate release config JSON
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+          enable-cache: false
+      - name: Test release planning and manifest updates
+        run: uv run --isolated --locked --only-group release python -m unittest discover -s ci/release
+      - name: Rehearse the rolling PR in this disposable checkout
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
-          python3 -m json.tool release-please-config.json
-          python3 -m json.tool .release-please-manifest.json
+          revision="$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # Rehearse the squash subject and merged files. The synthetic merge
+            # subject hides conventional commits from Release Please.
+            revision=$(git -c user.name=CI -c user.email=ci@example.invalid commit-tree \
+              "$GITHUB_SHA^{tree}" -p "$GITHUB_SHA^1" -m "$PR_TITLE")
+          fi
+          git worktree add --detach "$RUNNER_TEMP/batch" "$revision"
+          cd "$RUNNER_TEMP/batch"
+          uv run --isolated --locked --only-group release python ci/release/plan.py --write
+          uv lock --check
+          cargo metadata --locked --no-deps --format-version 1 > /dev/null
+          git diff --check
+
       # Local mode checks out main before reading the target. Pin the tested commit
       # so a detached PR checkout never has to fetch a moving branch by name.
       - name: Dry-run release-please

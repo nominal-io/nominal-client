@@ -57,6 +57,27 @@ diff select full coverage. Dependabot PRs skip staging because it requires secre
 Every push to main runs the Python matrix, package build, release checks and staging.
 The Pages workflow builds the Python docs on main.
 
+## Previewing a release
+
+Run `just release-plan` from a full checkout with tags, uv, Node.js and npm.
+It prints candidates for the current commit without editing files or contacting
+registries for release history. The first run downloads the pinned Release Please
+package with npx. An empty result means there is no batch.
+
+Release Please proposes versions and notes from conventional commits. The planner
+adds a patch for each downstream package that needs an update. A larger direct
+bump wins. For example, two streaming fixes and a video fix in the same batch
+advance the Python SDK once. Streaming also updates the Rust SDK and CLI together.
+The Python SDK update flows to Ibis and TDMS. Their optional SDK extras keep
+compatible ranges so an extension-only change stops at that extension.
+
+The release check rehearses the batch in a disposable checkout. The first
+native proposals use import boundaries in `ci/release/native.json`. After a
+batch merges, the manifest records the versions for the next calculation.
+Neither the import boundaries nor the manifest prove publication.
+
+This preview leaves the existing Python release process unchanged.
+
 ## Python
 
 Run `uv sync` or `just install` at the root. The first sync compiles the local
