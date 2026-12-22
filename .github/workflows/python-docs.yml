@@ -27,7 +27,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgstreamer-plugins-bad1.0-0
-      - uses: ./.github/actions/install-sdk
+      - name: Install SDK with streaming and video wheels
+        uses: ./.github/actions/install-sdk
         with:
           docs: "true"
       - name: Setup Pages
