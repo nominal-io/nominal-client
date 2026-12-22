@@ -8,12 +8,14 @@ from uuid import uuid4
 
 import pandas as pd
 import pytest
+from conjure_python_client import ConjureHTTPError
 
 from nominal.core import NominalClient
 from nominal.core.dataset import Dataset
 from nominal.thirdparty.pandas import channel_to_series
 
 _EXPORT_TIMEOUT_SECONDS = 300
+_NO_DATA_YET = "One or more export datasets have no ingested data yet"
 _START_NS = 1_735_689_600_000_000_000
 _END_NS = _START_NS + 100_000_000
 
@@ -45,6 +47,11 @@ def _assert_streamed_points(
                 series = channel_to_series(channels[name], tags=tags)
             except pd.errors.EmptyDataError:
                 continue
+            except ConjureHTTPError as exc:
+                # A new dataset can have channels before its first export is available.
+                if exc.response.status_code != 400 or exc.parameters.get("message") != _NO_DATA_YET:
+                    raise
+                break
             timestamps = [ts.value for ts in pd.DatetimeIndex(series.index)]
             actual[name, motor] = list(zip(timestamps, series.tolist(), strict=True))
 
