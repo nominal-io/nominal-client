@@ -162,6 +162,11 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
                 raise ValueError(
                     f"library {name!r} major version {major_version} must be between 0 and {_MAX_LIBRARY_MAJOR_VERSION}"
                 )
+        # Built before the upload because protobuf refuses a major version that isn't an int, such as a bool.
+        requested_libraries = [
+            app_version_pb2.AppVersionLibrary(name=name, major_version=major_version)
+            for name, major_version in libraries.items()
+        ]
         files = {"index.html": html} if source is None else {"index.html": html, "source.txt": source}
         upload_key = _put_multipart_upload_to(
             self.workspace_rid,
@@ -180,11 +185,7 @@ class GenerativeApp(HasRid, RefreshableGrpcMixin[app_pb2.App]):
         request = app_version_pb2.CreateAppVersionRequest(
             app_version=app_version_pb2.AppVersion(app_rid=self.rid, tag=tag),
             sandboxed_bundle=app_version_pb2.SandboxedAppBundle(
-                upload_object_key=upload_key,
-                libraries=[
-                    app_version_pb2.AppVersionLibrary(name=name, major_version=major_version)
-                    for name, major_version in libraries.items()
-                ],
+                upload_object_key=upload_key, libraries=requested_libraries
             ),
         )
         with translate_grpc_errors():

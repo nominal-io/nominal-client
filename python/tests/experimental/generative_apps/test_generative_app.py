@@ -166,6 +166,18 @@ def test_publish_html_rejects_invalid_libraries_before_uploading(uploads, librar
     clients.app_version.CreateAppVersion.assert_not_called()
 
 
+@pytest.mark.parametrize("major_version", [True, 1.0])
+def test_publish_html_rejects_a_non_integer_library_version_before_uploading(uploads, major_version) -> None:
+    """A major version that passes the range check but isn't an int is refused before the bundle is uploaded."""
+    app, clients = _app()
+
+    with pytest.raises(TypeError):
+        app.publish_html("<p>hi</p>", "release-1", libraries={"datetime": major_version})
+
+    assert uploads == []
+    clients.app_version.CreateAppVersion.assert_not_called()
+
+
 def test_versions_with_libraries_are_hashable(uploads) -> None:
     """A version can be kept in a set, although its libraries are a mapping."""
     app, _ = _app()
