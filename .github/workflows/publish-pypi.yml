@@ -7,8 +7,10 @@ on:
         required: true
   push:
     tags:
-      - "v*.*.*"
-      - "*-v*.*.*"
+      # Native tags (including video-vX.Y.Z) belong to the release coordinator.
+      - "v[0-9]*.[0-9]*.[0-9]*"
+      - "nominal-ibis-v[0-9]*.[0-9]*.[0-9]*"
+      - "nominal-tdms-v[0-9]*.[0-9]*.[0-9]*"
 
 permissions:
   contents: read
@@ -32,11 +34,11 @@ jobs:
           # Store in an environment to guard against script injection
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          if [[ "$TAG" == v* ]]; then
-            echo "name=nominal" >> "$GITHUB_OUTPUT"
-          else
-            echo "name=${TAG%-v*}" >> "$GITHUB_OUTPUT"
+          if [[ ! "$TAG" =~ ^((nominal-ibis|nominal-tdms)-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a stable nominal, nominal-ibis or nominal-tdms release tag"
+            exit 1
           fi
+          echo "name=${BASH_REMATCH[2]:-nominal}" >> "$GITHUB_OUTPUT"
       - name: Build package
         env:
           PACKAGE: ${{ steps.package.outputs.name }}
