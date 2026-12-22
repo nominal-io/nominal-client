@@ -138,9 +138,12 @@ jobs:
       - if: runner.os == 'macOS'
         run: |
           brew install openssl@3
-          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
-          echo "OPENSSL_LIB_DIR=$(brew --prefix openssl@3)/lib" >> "$GITHUB_ENV"
-          echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
+          openssl=$(brew --prefix openssl@3)
+          {
+            echo "OPENSSL_ROOT_DIR=$openssl"
+            echo "OPENSSL_LIB_DIR=$openssl/lib"
+            echo "MACOSX_DEPLOYMENT_TARGET=11.0"
+          } >> "$GITHUB_ENV"
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         env: ${{ matrix.env || fromJSON('{}') }}
         with:
