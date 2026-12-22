@@ -8,6 +8,7 @@ from typing import Iterable, Mapping, Protocol, Self, Sequence, TypeAlias
 
 from typing_extensions import deprecated
 
+from nominal._utils.iterator_tools import batched
 from nominal.core import _display, data_review, streaming_checklist
 from nominal.core._checklist_types import Priority
 from nominal.core._clientsbunch import HasScoutParams
@@ -39,9 +40,12 @@ from nominal.core.workspace import Workspace
 from nominal.exceptions import LegacyVideoDeprecationWarning, NominalDataScopeNotFoundError, NominalNotFoundError
 from nominal.protos.asset.v2 import asset_pb2, asset_pb2_grpc
 from nominal.protos.comments.v1 import comments_pb2_grpc
+from nominal.protos.datasources.v1 import data_sources_pb2, data_sources_pb2_grpc
 from nominal.protos.run.v1 import run_service_pb2_grpc
 from nominal.protos.spatial.v2 import spatial_pb2_grpc
 from nominal.ts import IntegralNanosecondsDuration, IntegralNanosecondsUTC
+
+_DATA_SCOPE_BATCH_SIZE = 100
 
 ScopeType: TypeAlias = Dataset | Video
 
@@ -82,6 +86,8 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
         def assets(self) -> asset_pb2_grpc.AssetServiceStub: ...
         @property
         def comments(self) -> comments_pb2_grpc.CommentsServiceStub: ...
+        @property
+        def data_sources(self) -> data_sources_pb2_grpc.DataSourceServiceStub: ...
         @property
         def run(self) -> run_service_pb2_grpc.RunServiceStub: ...
         @property
@@ -284,6 +290,49 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             `list_spatials_in_asset` lists them.
         """
         return tuple(_resolve_scopes(self._clients, self._scopes()).items())
+
+    def get_latest_data_time(self) -> IntegralNanosecondsUTC | None:
+        """Return the latest data timestamp across this asset's dataset scopes.
+
+        Each scope's series tags filter the data. Timestamps use the original dataset time,
+        without scope offsets.
+
+        Returns:
+            Nanoseconds since the Unix epoch, or `None` if no dataset scope has a known end time.
+        """
+        scopes = {(scope.rid, frozenset(scope.series_tags.items())) for scope in self._scopes().datasets.values()}
+        end_times = []
+        for batch in batched(scopes, _DATA_SCOPE_BATCH_SIZE):
+            request = data_sources_pb2.GetLatestDataScopeEndTimeRequest(
+                data_scopes=[_data_scope(rid, dict(tags)) for rid, tags in batch]
+            )
+            with translate_grpc_errors():
+                response = self._clients.data_sources.GetLatestDataScopeEndTime(request)
+            if response.HasField("end_time"):
+                end_times.append(response.end_time.ToNanoseconds())
+        return max(end_times, default=None)
+
+    def get_data_scope_end_times(self) -> Mapping[str, IntegralNanosecondsUTC | None]:
+        """Return the latest data timestamp for each dataset scope on this asset.
+
+        Each scope's series tags filter the data. Timestamps use the original dataset time,
+        without scope offsets.
+
+        Returns:
+            A mapping from dataset scope name to nanoseconds since the Unix epoch.
+            A scope with no known end time maps to `None`. An asset without dataset scopes
+            returns an empty mapping.
+        """
+        end_times = {}
+        for batch in batched(self._scopes().datasets.items(), _DATA_SCOPE_BATCH_SIZE):
+            request = data_sources_pb2.BatchGetDataScopeEndTimesRequest(
+                data_scopes=[_data_scope(scope.rid, scope.series_tags) for _, scope in batch]
+            )
+            with translate_grpc_errors():
+                response = self._clients.data_sources.BatchGetDataScopeEndTimes(request)
+            for (name, _), result in zip(batch, response.data_scope_end_times, strict=True):
+                end_times[name] = result.end_time.ToNanoseconds() if result.HasField("end_time") else None
+        return end_times
 
     def remove_data_scopes(
         self,
@@ -923,6 +972,10 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
             created_by_rid=asset.created_by if asset.HasField("created_by") else None,
             type_rids=tuple(asset.types),
         )
+
+
+def _data_scope(rid: str, tags: Mapping[str, str]) -> data_sources_pb2.DataScope:
+    return data_sources_pb2.DataScope(data_source_rid=rid, tag_filter=data_sources_pb2.TagFilter(tags=tags))
 
 
 def _get_assets(clients: Asset._Clients, rids: Sequence[str]) -> Mapping[str, asset_pb2.Asset]:
