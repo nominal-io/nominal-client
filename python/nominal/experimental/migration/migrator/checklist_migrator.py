@@ -53,7 +53,8 @@ class ChecklistMigrator(Migrator[Checklist, ChecklistCopyOptions]):
         if existing_checklist is not None:
             return existing_checklist
 
-        api_source_checklist = source._get_latest_api()
+        # The copy path consumes Conjure check expressions and variables.
+        api_source_checklist = source._clients._legacy_checklist.get(source._clients.auth_header, source.rid)
         commit_message = (
             options.new_commit_message
             if options.new_commit_message is not None

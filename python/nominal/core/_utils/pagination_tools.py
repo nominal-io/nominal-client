@@ -4,7 +4,6 @@ from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence, TypeVar
 
 from nominal_api import (
     scout,
-    scout_checks_api,
     scout_notebook_api,
     scout_template_api,
     scout_video,
@@ -17,6 +16,8 @@ from nominal.protos.asset.v2 import asset_pb2, asset_pb2_grpc
 from nominal.protos.authentication.users.v1 import users_pb2, users_pb2_grpc
 from nominal.protos.authorization.markings.v1 import markings_pb2, markings_pb2_grpc
 from nominal.protos.checklistexecutions.v1 import checklist_executions_pb2, checklist_executions_pb2_grpc
+from nominal.protos.checklists.v1 import checklists_pb2, checklists_pb2_grpc
+from nominal.protos.checklists.v1 import search_pb2 as checklist_search_pb2
 from nominal.protos.datareview.v2 import data_review_pb2, data_review_pb2_grpc
 from nominal.protos.datasets.v1 import dataset_files_pb2, dataset_files_pb2_grpc, datasets_pb2, datasets_pb2_grpc
 from nominal.protos.event.v2 import event_pb2, event_pb2_grpc
@@ -194,21 +195,16 @@ def list_streaming_checklists_for_asset_paginated(
 
 
 def search_checklists_paginated(
-    checklist: scout_checks_api.ChecklistService,
-    auth_header: str,
-    query: scout_checks_api.ChecklistSearchQuery,
-    archive_status: ArchiveStatusFilter = ArchiveStatusFilter.NOT_ARCHIVED,
-) -> Iterable[scout_checks_api.SearchVersionedChecklist]:
-    def factory(page_token: str | None) -> scout_checks_api.SearchChecklistsRequest:
-        return scout_checks_api.SearchChecklistsRequest(
-            query=query,
-            archived_statuses=archive_status.to_api_archived_statuses(),
-            page_size=DEFAULT_PAGE_SIZE,
-            next_page_token=page_token,
+    client: checklists_pb2_grpc.ChecklistServiceStub,
+    query: checklist_search_pb2.ChecklistSearchQuery,
+) -> Iterable[checklists_pb2.Checklist]:
+    def factory(page_token: str | None) -> checklists_pb2.SearchChecklistsRequest:
+        return checklists_pb2.SearchChecklistsRequest(
+            query=query, page_size=DEFAULT_PAGE_SIZE, page_token=page_token or ""
         )
 
-    for response in paginate_rpc(checklist.search, auth_header, request_factory=factory):
-        yield from response.values
+    for response in paginate_grpc(client.SearchChecklists, request_factory=factory):
+        yield from response.checklists
 
 
 def search_runs_paginated(

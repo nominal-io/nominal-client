@@ -11,7 +11,6 @@ from typing import BinaryIO, Iterable, Mapping, Self, Sequence, overload
 import certifi
 from conjure_python_client import ServiceConfiguration, SslConfiguration
 from nominal_api import (
-    scout_checks_api,
     scout_template_api,
     scout_video_api,
 )
@@ -75,7 +74,7 @@ from nominal.core.asset_type import (
     _search_type_rids,
 )
 from nominal.core.attachment import Attachment, _get_attachment, _get_attachments
-from nominal.core.checklist import Checklist
+from nominal.core.checklist import Checklist, _get_checklist
 from nominal.core.container_image import (
     ContainerImage,
     ContainerImageStatus,
@@ -1047,18 +1046,14 @@ class NominalClient:
         return [Dataset._from_proto(self._clients, row) for row in _get_datasets(self._clients.datasets, rids)]
 
     def get_checklist(self, rid: str) -> Checklist:
-        response = self._clients.checklist.get(self._clients.auth_header, rid)
-        return Checklist._from_conjure(self._clients, response)
+        """Retrieve the latest version of a checklist by RID.
 
-    def _iter_search_checklists(
-        self,
-        query: scout_checks_api.ChecklistSearchQuery,
-        archive_status: ArchiveStatusFilter,
-    ) -> Iterable[Checklist]:
-        for checklist in search_checklists_paginated(
-            self._clients.checklist, self._clients.auth_header, query, archive_status
-        ):
-            yield Checklist._from_conjure(self._clients, checklist)
+        Raises:
+            NominalChecklistNotPublishedError: The latest version is a draft.
+            NominalNotFoundError: The checklist cannot be found.
+            NominalError: The retrieval request fails.
+        """
+        return Checklist._from_proto(self._clients, _get_checklist(self._clients, rid))
 
     def search_checklists(
         self,
@@ -1101,6 +1096,7 @@ class NominalClient:
         if type_rids == []:
             return []
         query = create_search_checklists_query(
+            archive_status=archive_status,
             search_text=search_text,
             labels=labels,
             properties=properties,
@@ -1109,7 +1105,10 @@ class NominalClient:
             asset_type_rids=type_rids,
             workspace_rid=self._workspace_rid_for_search(workspace),
         )
-        return list(self._iter_search_checklists(query, archive_status))
+        return [
+            Checklist._from_proto(self._clients, checklist)
+            for checklist in search_checklists_paginated(self._clients.checklist, query)
+        ]
 
     def create_attachment(
         self,

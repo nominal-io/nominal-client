@@ -5,12 +5,10 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Mapping, Self, Sequence
 
-from nominal_api import scout_checks_api
-
 from nominal._utils.iterator_tools import batched
 from nominal.core import _display
 from nominal.core import run as core_run
-from nominal.core._utils.api_tools import HasRid, RefreshableConjureMixin, rid_from_instance_or_string
+from nominal.core._utils.api_tools import HasRid, RefreshableGrpcMixin, rid_from_instance_or_string
 from nominal.core._utils.frontend_urls import checklist_preview_url, checklist_url
 from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core.asset import Asset
@@ -23,11 +21,18 @@ from nominal.core.streaming_checklist import (
 )
 from nominal.exceptions import NominalChecklistNotPublishedError
 from nominal.protos.checklistexecutions.v1 import checklist_executions_pb2
+from nominal.protos.checklists.v1 import checklists_pb2
 from nominal.protos.datareview.v2 import data_review_pb2
 from nominal.protos.types import common_pb2
 from nominal.ts import IntegralNanosecondsDuration, _to_proto_duration
 
 _LIVE_STATUS_BATCH_SIZE = 10_000
+
+
+def _get_checklist(clients: DataReview._Clients, rid: str) -> checklists_pb2.Checklist:
+    request = checklists_pb2.GetChecklistRequest(checklist_rid=rid)
+    with translate_grpc_errors():
+        return clients.checklist.GetChecklist(request).checklist
 
 
 def _streaming_asset_rids(assets: Sequence[Asset | str]) -> list[str]:
@@ -41,7 +46,7 @@ def _streaming_asset_rids(assets: Sequence[Asset | str]) -> list[str]:
 
 
 @dataclass(frozen=True)
-class Checklist(HasRid, RefreshableConjureMixin[scout_checks_api.VersionedChecklist]):
+class Checklist(HasRid, RefreshableGrpcMixin[checklists_pb2.Checklist]):
     """A set of checks that can evaluate a run or monitor streaming asset data."""
 
     rid: str
@@ -61,10 +66,10 @@ class Checklist(HasRid, RefreshableConjureMixin[scout_checks_api.VersionedCheckl
     """Message written when the loaded version was committed. None for unloaded manual instances."""
 
     @classmethod
-    def _from_conjure(
+    def _from_proto(
         cls,
         clients: DataReview._Clients,
-        checklist: scout_checks_api.VersionedChecklist | scout_checks_api.SearchVersionedChecklist,
+        checklist: checklists_pb2.Checklist,
     ) -> Self:
         # TODO(ritwikdixit): support draft checklists with VCS
         if not checklist.metadata.is_published:
@@ -76,8 +81,8 @@ class Checklist(HasRid, RefreshableConjureMixin[scout_checks_api.VersionedCheckl
             rid=checklist.rid,
             name=checklist.metadata.title,
             description=checklist.metadata.description,
-            properties=checklist.metadata.properties,
-            labels=checklist.metadata.labels,
+            properties=dict(checklist.metadata.properties),
+            labels=list(checklist.metadata.labels),
             _clients=clients,
             author_rid=checklist.metadata.author_rid,
             commit_id=checklist.commit.id,
@@ -102,8 +107,8 @@ class Checklist(HasRid, RefreshableConjureMixin[scout_checks_api.VersionedCheckl
             url=lambda: self.nominal_url,
         )
 
-    def _get_latest_api(self) -> scout_checks_api.VersionedChecklist:
-        return self._clients.checklist.get(self._clients.auth_header, self.rid)
+    def _get_latest_api(self) -> checklists_pb2.Checklist:
+        return _get_checklist(self._clients, self.rid)
 
     def execute(self, run: core_run.Run | str, commit: str | None = None) -> DataReview:
         """Execute a checklist against a run.
@@ -283,15 +288,15 @@ class Checklist(HasRid, RefreshableConjureMixin[scout_checks_api.VersionedCheckl
         """Archive this checklist.
         Archived checklists are not deleted, but are hidden from the UI.
         """
-        self._clients.checklist.archive(
-            self._clients.auth_header, scout_checks_api.ArchiveChecklistsRequest(rids=[self.rid])
-        )
+        request = checklists_pb2.ArchiveChecklistsRequest(checklist_rids=[self.rid])
+        with translate_grpc_errors():
+            self._clients.checklist.ArchiveChecklists(request)
 
     def unarchive(self) -> None:
         """Unarchive this checklist, allowing it to be viewed in the UI."""
-        self._clients.checklist.unarchive(
-            self._clients.auth_header, scout_checks_api.UnarchiveChecklistsRequest(rids=[self.rid])
-        )
+        request = checklists_pb2.UnarchiveChecklistsRequest(checklist_rids=[self.rid])
+        with translate_grpc_errors():
+            self._clients.checklist.UnarchiveChecklists(request)
 
     @property
     def nominal_url(self) -> str:

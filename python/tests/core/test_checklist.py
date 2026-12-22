@@ -3,15 +3,17 @@ from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
-from nominal_api import scout_checks_api, scout_versioning_api
 
-from nominal.core import Asset, Checklist, Integration, NominalClient
+from nominal.core import Asset, Checklist, DataReview, Integration, NominalClient
 from nominal.core import streaming_checklist as streaming
+from nominal.exceptions import NominalChecklistNotPublishedError, NominalNotFoundError
 from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.checklistexecutions.v1 import checklist_executions_pb2 as api
+from nominal.protos.checklists.v1 import checklists_pb2
 from nominal.protos.datareview.v2 import data_review_pb2
 from nominal.protos.integrations.v1 import integrations_pb2
 from nominal.protos.types import common_pb2
+from nominal.protos.versioning.v1 import versioning_pb2
 
 
 @pytest.fixture
@@ -19,31 +21,11 @@ def checklist():
     return Checklist(rid="checklist", name="Monitor", description="", properties={}, labels=[], _clients=MagicMock())
 
 
-def _versioned_checklist(message: str, commit_id: str = "commit") -> scout_checks_api.VersionedChecklist:
-    return scout_checks_api.VersionedChecklist(
+def _versioned_checklist(message: str, commit_id: str = "commit") -> checklists_pb2.Checklist:
+    return checklists_pb2.Checklist(
         rid="checklist",
-        checklist_variables=[],
-        checks=[],
-        metadata=scout_checks_api.ChecklistMetadata(
-            asset_type_rids=[],
-            title="Monitor",
-            description="",
-            author_rid="author",
-            assignee_rid="assignee",
-            created_at="2026-01-01T00:00:00Z",
-            is_archived=False,
-            is_published=True,
-            labels=[],
-            properties={},
-        ),
-        commit=scout_versioning_api.Commit(
-            id=commit_id,
-            committed_at="2026-01-01T00:00:00Z",
-            committed_by="author",
-            is_working_state=False,
-            message=message,
-            resource_rid="checklist",
-        ),
+        metadata=checklists_pb2.ChecklistMetadata(title="Monitor", author_rid="author", is_published=True),
+        commit=versioning_pb2.Commit(id=commit_id, message=message),
     )
 
 
@@ -325,7 +307,9 @@ def test_asset_checklist_listing_follows_empty_pages(mock_clients):
 def test_get_checklist_keeps_the_commit_message_verbatim(mock_clients):
     """A loaded checklist exposes its version's message unchanged, including line breaks."""
     message = "Raise overheating limit\n\nsource: 4f2a9c1"
-    mock_clients.checklist.get.return_value = _versioned_checklist(message)
+    mock_clients.checklist.GetChecklist.return_value = checklists_pb2.GetChecklistResponse(
+        checklist=_versioned_checklist(message)
+    )
 
     loaded = NominalClient(mock_clients).get_checklist("checklist")
 
@@ -334,10 +318,58 @@ def test_get_checklist_keeps_the_commit_message_verbatim(mock_clients):
 
 def test_checklist_refresh_replaces_the_commit_message_in_place(mock_clients):
     """After someone else commits, refresh loads the new version's ID and message into the same instance."""
-    loaded = Checklist._from_conjure(mock_clients, _versioned_checklist("Initial checks", "first"))
-    mock_clients.checklist.get.return_value = _versioned_checklist("Raise limit", "second")
+    loaded = Checklist._from_proto(mock_clients, _versioned_checklist("Initial checks", "first"))
+    mock_clients.checklist.GetChecklist.return_value = checklists_pb2.GetChecklistResponse(
+        checklist=_versioned_checklist("Raise limit", "second")
+    )
 
     refreshed = loaded.refresh()
 
     assert refreshed is loaded
     assert (loaded.commit_id, loaded.commit_message) == ("second", "Raise limit")
+
+    mock_clients.checklist.GetChecklist.assert_called_once_with(
+        checklists_pb2.GetChecklistRequest(checklist_rid=loaded.rid)
+    )
+
+
+def test_review_loads_the_executed_checklist_version(mock_clients):
+    """An older data review must keep pointing at the version that produced its checks."""
+    review = data_review_pb2.DataReview()
+    review.checklist_ref.rid = "checklist"
+    review.checklist_ref.commit = "original"
+    rpc = mock_clients.checklist.BatchGetChecklists
+    rpc.return_value = checklists_pb2.BatchGetChecklistsResponse(checklists=[_versioned_checklist("First", "original")])
+
+    loaded = DataReview._from_proto(mock_clients, review).get_checklist()
+
+    assert loaded.commit_id == "original"
+    rpc.assert_called_once_with(
+        checklists_pb2.BatchGetChecklistsRequest(
+            checklist_refs=[checklists_pb2.PinnedChecklistRef(checklist_rid="checklist", commit_id="original")]
+        )
+    )
+
+
+def test_missing_review_version_never_falls_back_to_latest(mock_clients):
+    """The batch endpoint omits unknown or inaccessible commits."""
+    review = data_review_pb2.DataReview()
+    review.checklist_ref.rid = "checklist"
+    review.checklist_ref.commit = "missing"
+    mock_clients.checklist.BatchGetChecklists.return_value = checklists_pb2.BatchGetChecklistsResponse()
+    with pytest.raises(NominalNotFoundError, match="missing"):
+        DataReview._from_proto(mock_clients, review).get_checklist()
+    mock_clients.checklist.GetChecklist.assert_not_called()
+
+
+def test_refresh_rejects_drafts_without_changing_the_loaded_version(mock_clients):
+    """A draft response must not replace an already published snapshot."""
+    loaded = Checklist._from_proto(mock_clients, _versioned_checklist("Published"))
+    draft = _versioned_checklist("Draft", "draft")
+    draft.metadata.is_published = False
+    mock_clients.checklist.GetChecklist.return_value = checklists_pb2.GetChecklistResponse(checklist=draft)
+
+    with pytest.raises(NominalChecklistNotPublishedError):
+        loaded.refresh()
+
+    assert (loaded.commit_id, loaded.commit_message) == ("commit", "Published")

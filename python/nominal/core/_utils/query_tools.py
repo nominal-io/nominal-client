@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Iterable, Mapping, Sequence
 
 from nominal_api import (
     api,
-    scout_checks_api,
     scout_notebook_api,
     scout_template_api,
     scout_video_api,
@@ -23,13 +22,14 @@ from nominal.core._utils.properties import check_property_value
 from nominal.protos.asset.v2 import asset_pb2
 from nominal.protos.authentication.users.v1 import users_pb2
 from nominal.protos.authorization.markings.v1 import markings_pb2
+from nominal.protos.checklists.v1 import search_pb2 as checklist_search_pb2
 from nominal.protos.datasets.v1 import dataset_files_pb2, datasets_pb2
 from nominal.protos.event.v2 import event_pb2
 from nominal.protos.ingestjobs.v1 import ingest_jobs_pb2
 from nominal.protos.registry.v2 import registry_pb2
 from nominal.protos.run.v1 import run_service_pb2
 from nominal.protos.secrets.v1 import secrets_pb2
-from nominal.protos.types import types_pb2
+from nominal.protos.types import common_pb2, search_filters_pb2, types_pb2
 from nominal.ts import IntegralNanosecondsUTC, _SecondsNanos
 
 if TYPE_CHECKING:
@@ -355,25 +355,34 @@ def create_search_checklists_query(
     assignee: str | None = None,
     workspace_rid: str | None = None,
     asset_type_rids: Sequence[str] | None = None,
-) -> scout_checks_api.ChecklistSearchQuery:
-    queries = [scout_checks_api.ChecklistSearchQuery(is_published=True)]
+    archive_status: ArchiveStatusFilter = ArchiveStatusFilter.NOT_ARCHIVED,
+) -> checklist_search_pb2.ChecklistSearchQuery:
+    query = checklist_search_pb2.ChecklistSearchQuery
+    groups = QueryGroups.create(
+        query, lambda children: query.QueryList(queries=children), max_children=_MAX_QUERY_GROUP_CHILDREN
+    )
+    # Without an explicit archive predicate, the service omits archived checklists.
+    if archive_status is ArchiveStatusFilter.ANY:
+        archive = groups.join(QueryOperator.OR, [query(is_archived=True), query(is_archived=False)])
+    else:
+        archive = query(is_archived=archive_status is ArchiveStatusFilter.ARCHIVED)
+    clauses = [query(is_published=True), archive]
     if asset_type_rids:
-        queries.append(scout_checks_api.ChecklistSearchQuery(asset_types=list(asset_type_rids)))
+        clauses.append(query(asset_types=checklist_search_pb2.AssetTypesFilter(type_rids=asset_type_rids)))
     if search_text is not None:
-        queries.append(scout_checks_api.ChecklistSearchQuery(search_text=search_text))
-    if labels is not None:
-        for label in labels:
-            queries.append(scout_checks_api.ChecklistSearchQuery(label=label))
-    if properties is not None:
-        for prop_key, prop_value in properties.items():
-            queries.append(scout_checks_api.ChecklistSearchQuery(property=api.Property(prop_key, prop_value)))
+        clauses.append(query(search_text=search_text))
+    if labels:
+        clauses.append(query(labels=common_pb2.LabelsFilter(labels=labels, operator=common_pb2.SetOperator.AND)))
+    if properties:
+        for name, value in properties.items():
+            clauses.append(query(properties=common_pb2.PropertiesFilter(name=name, values=[value])))
     if author is not None:
-        queries.append(scout_checks_api.ChecklistSearchQuery(author_rid=author))
+        clauses.append(query(authors=search_filters_pb2.UserRidsFilter(user_rids=[author])))
     if assignee is not None:
-        queries.append(scout_checks_api.ChecklistSearchQuery(assignee_rid=assignee))
+        clauses.append(query(assignee_rid=assignee))
     if workspace_rid is not None:
-        queries.append(scout_checks_api.ChecklistSearchQuery(workspace=workspace_rid))
-    return scout_checks_api.ChecklistSearchQuery(and_=queries)
+        clauses.append(query(workspace_rid=workspace_rid))
+    return groups.join(QueryOperator.AND, clauses)
 
 
 def create_search_dataset_files_query(
