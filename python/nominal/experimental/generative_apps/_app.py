@@ -6,6 +6,7 @@ import tarfile
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from types import MappingProxyType
 from typing import Protocol, Self
 
 from nominal.core import NominalClient
@@ -61,6 +62,9 @@ class GenerativeAppVersion(HasRid):
     tag: str
     trust: GenerativeAppVersionTrust
     created_at: IntegralNanosecondsUTC
+    libraries: Mapping[str, int] = field(hash=False)
+    """Major version of each optional library the version loads, by name, in addition to the libraries every app
+    gets."""
 
     @classmethod
     def _from_proto(cls, version: app_version_pb2.AppVersion) -> Self:
@@ -69,6 +73,7 @@ class GenerativeAppVersion(HasRid):
             tag=version.tag,
             trust=GenerativeAppVersionTrust._from_proto(version.trust),
             created_at=version.created_at.ToNanoseconds(),
+            libraries=MappingProxyType({library.name: library.major_version for library in version.libraries}),
         )
 
 
