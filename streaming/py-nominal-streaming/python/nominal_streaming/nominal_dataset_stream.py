@@ -209,6 +209,20 @@ class NominalDatasetStream:
         self._impl = self._impl.with_file_fallback(path)
         return self
 
+    def with_upload_on_close(self, timeout_secs: float = 300.0) -> Self:
+        """Upload the fallback file and start ingesting it into the dataset when the stream is closed
+
+        Requires `with_core_consumer` and `with_file_fallback`. `close()` (and leaving a `with` block) blocks while the
+        upload runs, and raises `RuntimeError` if it fails or takes longer than `timeout_secs`, leaving the file on
+        disk. The ingest itself finishes asynchronously. `close(wait=False)` and Ctrl+C skip the upload.
+        The file is never deleted.
+
+        Args:
+            timeout_secs: Upper bound on the time `close()` spends uploading.
+        """
+        self._impl = self._impl.with_upload_on_close(timeout_secs)
+        return self
+
     def open(self) -> Self:
         """Create the stream as a context manager.
 
@@ -283,9 +297,11 @@ class NominalDatasetStream:
     ) -> None:
         """Exit the stream and close out any used system resources.
 
-        NOTE: uninstalls the installed sigint handler and restores any pre-existing sigint handlers
+        NOTE: uninstalls the installed sigint handler and restores any pre-existing sigint handlers. On
+        KeyboardInterrupt, buffered points are still drained but `with_upload_on_close` is skipped.
         """
-        self.close()
+        interrupted = exc_type is not None and issubclass(exc_type, KeyboardInterrupt)
+        self.close(wait=not interrupted)
 
     def enqueue(
         self,

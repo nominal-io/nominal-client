@@ -38,6 +38,7 @@ use tracing::info;
 
 use crate::client::ConjureClient;
 use crate::client::NominalApiClients;
+use crate::consumer::describe_request_error;
 use crate::types::AuthProvider;
 
 const SMALL_FILE_SIZE_LIMIT: u64 = 512 * 1024 * 1024; // 512 MB
@@ -290,7 +291,7 @@ impl FileObjectStoreUploader {
             .upload_client
             .initiate_multipart_upload(token, &request)
             .await
-            .map_err(|e| UploaderError::Conjure(format!("{e:?}")))?;
+            .map_err(|e| UploaderError::Conjure(describe_request_error(&e)))?;
 
         debug!("Initiated multipart upload for file: {}", file_name);
         Ok(response)
@@ -349,7 +350,7 @@ impl FileObjectStoreUploader {
         let response = client
             .sign_part(token, upload_id, key, part_number, None)
             .await
-            .map_err(|e| UploaderError::Conjure(format!("{e:?}")))?;
+            .map_err(|e| UploaderError::Conjure(describe_request_error(&e)))?;
 
         let mut request_builder = http_client.put(response.url()).body(chunk);
 
@@ -433,7 +434,7 @@ impl FileObjectStoreUploader {
             .upload_client
             .complete_multipart_upload(token, upload_id, key, None, &part_responses)
             .await
-            .map_err(|e| UploaderError::Conjure(format!("{e:?}")))?;
+            .map_err(|e| UploaderError::Conjure(describe_request_error(&e)))?;
 
         Ok(response)
     }
@@ -456,7 +457,7 @@ impl FileObjectStoreUploader {
                 FileWriteBody::new(file),
             )
             .await
-            .map_err(|e| UploaderError::Conjure(format!("{e:?}")))?;
+            .map_err(|e| UploaderError::Conjure(describe_request_error(&e)))?;
 
         Ok(s3_path.as_str().to_string())
     }
@@ -501,6 +502,41 @@ impl FileObjectStoreUploader {
         Ok(s3_path.to_string())
     }
 
+    /// Uploads the file at `path` under its file name and returns its S3 path.
+    pub async fn upload_file(
+        &self,
+        token: &BearerToken,
+        path: &Path,
+        workspace_rid: Option<WorkspaceRid>,
+    ) -> Result<String, UploaderError> {
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("nominal_stream.avro");
+        let file = std::fs::File::open(path)?;
+        let file_size = file.metadata()?.len();
+        if file_size < SMALL_FILE_SIZE_LIMIT {
+            return self
+                .upload_small_file(token, file_name, file_size as i64, workspace_rid, file)
+                .await;
+        }
+
+        let initiate_response = self
+            .initiate_upload(token, file_name, workspace_rid)
+            .await?;
+        let response = self
+            .upload_parts(
+                token,
+                file,
+                initiate_response.key(),
+                initiate_response.upload_id(),
+            )
+            .await?;
+        response.location().map(str::to_string).ok_or_else(|| {
+            UploaderError::Other("Upload response did not contain a location".to_string())
+        })
+    }
+
     pub async fn ingest_avro(
         &self,
         token: &BearerToken,
@@ -521,7 +557,89 @@ impl FileObjectStoreUploader {
         self.ingest_client
             .ingest(token, &request)
             .await
-            .map_err(|e| UploaderError::Conjure(format!("{e:?}")))
+            .map_err(|e| UploaderError::Conjure(describe_request_error(&e)))
+    }
+}
+
+/// Uploads a stream's fallback file to Nominal and ingests it into a dataset.
+///
+/// Use it on the [`CloseReport`](crate::stream::CloseReport) returned by
+/// [`NominalDatasetStream::close`](crate::stream::NominalDatasetStream::close), or later, for
+/// example on the next start, for fallback files left by a process that exited without closing
+/// its stream.
+///
+/// ```rust,ignore
+/// let report = stream.close();
+/// if let (Some(path), Some(dataset_rid)) = (&report.fallback_file, &report.dataset_rid) {
+///     let uploader = FallbackUploader::new(clients, handle.clone(), token, UploaderOpts::default());
+///     handle.block_on(uploader.upload(path, dataset_rid))?;
+/// }
+/// ```
+#[derive(Clone)]
+pub struct FallbackUploader<A: AuthProvider> {
+    uploader: FileObjectStoreUploader,
+    auth_provider: A,
+}
+
+impl<A: AuthProvider> std::fmt::Debug for FallbackUploader<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FallbackUploader")
+            .field("opts", &self.uploader.opts)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<A: AuthProvider> FallbackUploader<A> {
+    /// Uploads through `clients`, running multipart uploads on the runtime behind `handle`. The
+    /// upload's workspace is `auth_provider`'s workspace, or the caller's default workspace when
+    /// it has none.
+    pub fn new(
+        clients: NominalApiClients,
+        handle: tokio::runtime::Handle,
+        auth_provider: A,
+        opts: UploaderOpts,
+    ) -> Self {
+        let uploader = FileObjectStoreUploader::new(
+            clients.upload,
+            clients.ingest,
+            reqwest::Client::new(),
+            handle,
+            opts,
+        );
+        Self {
+            uploader,
+            auth_provider,
+        }
+    }
+
+    /// Uploads the avro file at `path` under its file name and starts ingesting it into
+    /// `dataset_rid`.
+    ///
+    /// Returns once Nominal has accepted the ingest request; the ingest itself runs
+    /// asynchronously and can still fail. The file is left on disk, so the caller decides when to
+    /// delete it. Uploading the same file twice ingests its points twice.
+    pub async fn upload(
+        &self,
+        path: &Path,
+        dataset_rid: &ResourceIdentifier,
+    ) -> Result<IngestResponse, UploaderError> {
+        let token = self
+            .auth_provider
+            .token()
+            .ok_or_else(|| UploaderError::Other("no auth token available".to_string()))?;
+        let s3_path = self
+            .uploader
+            .upload_file(&token, path, self.auth_provider.workspace_rid())
+            .await?;
+        let response = self
+            .uploader
+            .ingest_avro(&token, &s3_path, dataset_rid.clone())
+            .await?;
+        info!(
+            "uploaded {} and started ingest into {dataset_rid}",
+            path.display()
+        );
+        Ok(response)
     }
 }
 

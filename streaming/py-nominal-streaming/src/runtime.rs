@@ -17,6 +17,7 @@ use tracing::error;
 use tracing::info;
 use tracing::warn;
 
+use crate::lazy_dataset_stream_builder::CloseUpload;
 use crate::lazy_dataset_stream_builder::LazyDatasetStreamBuilder;
 
 /// Runtime worker count when no options are given and the CPU count cannot be determined.
@@ -37,6 +38,9 @@ pub struct StreamRuntime {
     /// Must not be fired until `stream` has been dropped: the uploader issues its requests on that
     /// runtime, including the ones that drain the final buffers.
     pub shutdown_tx: oneshot::Sender<()>,
+    /// Uploads the fallback file from `close()`, when `with_upload_on_close` is set. Runs on the
+    /// same runtime, so it too must finish before `shutdown_tx` fires.
+    pub close_upload: Option<CloseUpload>,
 }
 
 /// Start a background thread owning a tokio runtime for the stream's uploader, build the stream on
@@ -90,7 +94,9 @@ pub fn spawn_runtime_worker(
 
         // Build the stream on this runtime's handle and hand it to the caller. This thread keeps no
         // reference of its own, so the caller's drop is what drains the stream.
-        let built = builder.build(runtime.handle().clone());
+        let built = builder
+            .build(runtime.handle().clone())
+            .and_then(|stream| Ok((stream, builder.close_upload(runtime.handle().clone())?)));
         // Logged here because building the stream is what sets up logging.
         if let Some(e) = unknown_parallelism {
             warn!(
@@ -98,10 +104,11 @@ pub fn spawn_runtime_worker(
             );
         }
         match built {
-            Ok(stream) => {
+            Ok((stream, close_upload)) => {
                 let _ = rt_info_tx.send(Ok(StreamRuntime {
                     stream,
                     shutdown_tx,
+                    close_upload,
                 }));
             }
             Err(e) => {
