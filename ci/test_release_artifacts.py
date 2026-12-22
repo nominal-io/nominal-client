@@ -2,7 +2,9 @@ import hashlib
 import tempfile
 import unittest
 from pathlib import Path
+from zipfile import ZipFile
 
+from release.wheels import check_wheel
 from release_artifacts import changes, check_jobs, inventory, packages, verify
 
 SDK = {".": "1.2.3"}
@@ -21,16 +23,31 @@ class ReleaseArtifactTests(unittest.TestCase):
 
     def test_required_producers(self) -> None:
         """Missing checks, unexpected builds and any unsuccessful selected job fail the build."""
-        results = dict.fromkeys(("batch", "python", "crates", "cli", "streaming", "video", "conda"), "success")
+        results = dict.fromkeys(("crates", "cli", "streaming", "video", "conda"), "success")
         check_jobs(COMBINED, results)
         for status in ("failure", "cancelled", "skipped"):
             with self.assertRaises(ValueError):
                 check_jobs(COMBINED, {**results, "video": status})
         with self.assertRaises(ValueError):
-            check_jobs(COMBINED, {key: value for key, value in results.items() if key != "batch"})
+            check_jobs(COMBINED, {key: value for key, value in results.items() if key != "crates"})
         with self.assertRaises(ValueError):
             check_jobs(SDK, results)
         check_jobs(SDK, {**results, **dict.fromkeys(("crates", "cli", "streaming", "video"), "skipped")})
+
+    def test_streaming_platform(self) -> None:
+        """Accept compressed or expanded Linux tags but reject a renamed architecture."""
+        stem = "nominal_streaming-0.12.2"
+        platforms = "manylinux_2_17_aarch64.manylinux2014_aarch64"
+        with tempfile.TemporaryDirectory() as temp:
+            wheel = Path(temp) / f"{stem}-cp311-abi3-{platforms}.whl"
+            for tags in ([platforms], platforms.split(".")):
+                with ZipFile(wheel, "w") as archive:
+                    archive.writestr(f"{stem}.dist-info/METADATA", "Name: nominal-streaming\nVersion: 0.12.2\n")
+                    archive.writestr(f"{stem}.dist-info/WHEEL", "".join(f"Tag: cp311-abi3-{p}\n" for p in tags))
+                check_wheel(wheel)
+            renamed = wheel.rename(wheel.with_name(wheel.name.replace("aarch64", "x86_64")))
+            with self.assertRaisesRegex(ValueError, "wheel metadata"):
+                check_wheel(renamed)
 
     def test_inventory(self) -> None:
         """Reject the wrong source, a changed file or an incomplete bundle before installation."""

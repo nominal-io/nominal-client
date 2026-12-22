@@ -115,62 +115,19 @@ The rehearsal does not publish packages or create releases.
 
 ### Staging for a coordinated release
 
-The shared coordinator can call [video-package.yml](../.github/workflows/video-package.yml)
-with its full main commit and planned Cargo version. The workflow checks the
-five `video-input-*` artifacts and returns a single `video-packages-<sha>`
-bundle. It contains the crate, four wheels and `manifest.json`. The outputs
-are `artifact-id`, `artifact-name`, `manifest` and `manifest-sha256`.
+Use the [coordinated release build](../CONTRIBUTING.md#coordinated-releases)
+for a merged release PR that changes video. The shared workflow calls
+`video-package.yml` with the main commit and the version in `video/Cargo.toml`.
+It downloads the crate and four wheels by `artifact-id`, verifies
+`manifest-sha256` and each file, and tests the installed SDK with the Linux wheel.
 
-Each producer records its checkout SHA and package digest. Both Linux test
-jobs verify the record before installing a wheel. The collector checks all
-five records against the planned revision and downloaded files.
-The inline manifest and `manifest.json` contain identical UTF-8 bytes with
-no trailing newline. Verify those bytes against `manifest-sha256` and check
-each filename, size and digest before installation.
+Two optional flags are available on that dispatch.
 
-For promotion retries, download the original bundle by artifact ID. The
-coordinator owns staged dependency installation, approval and publishing.
+- `-F video-live=true` creates a temporary staging dataset and requires the
+  WHIP credential refresh test to pass without skipping.
+- `-F video-registries=true` compares the staged hashes with crates.io and
+  PyPI. A legacy build of the same version can have different bytes.
 
-### Rehearse the release handoff
-
-Use **Rehearse video release** on `main` after the SDK video extra and
-`video/Cargo.toml` agree. From a checkout of that revision, run
-
-```sh
-version=$(uv run --no-project --python 3.11 python -c '
-import tomllib
-from pathlib import Path
-print(tomllib.loads(Path("video/Cargo.toml").read_text())["package"]["version"])
-')
-gh workflow run video-release.yml --ref main -f version="$version"
-```
-
-The version is an assertion, not an override. The run packages the exact
-main commit, tests the four wheels and downloads the resulting bundle by
-artifact ID. It checks the manifest digest, package identities and archived
-Cargo lock before installing the Linux x86-64 wheel with a non-editable SDK.
-Streaming builds from the same checkout. This checks the video handoff only.
-A coordinated release must also test all selected SDK and native wheels together.
-
-Two optional inputs add checks to the same run.
-
-- `-f live=true` uses the staging credentials to send a test pattern in two
-  sessions. It requires WHIP credential refresh and verifies that the segments
-  land in one series. The fixture archives its temporary dataset. This does
-  not exercise a physical camera or an unexpected network disconnect.
-- `-f registries=true` compares the bundle with crates.io and PyPI. Use it for
-  a new version or an exact retry. A rebuild of a version already published by
-  the legacy repository can legitimately differ and will fail this check.
-  A missing version may reflect registry lag. Recheck before promotion.
-
-Save the run URL, artifact ID, main SHA and manifest digest from the summary.
-To repeat acceptance, rerun only **Verify and install the staged bundle** in
-the original run. A new dispatch rebuilds the packages. Stop if the original
-artifact is unavailable or any hash differs.
-
-The rehearsal cannot push tags, publish files or create GitHub Releases.
-Keep the legacy publisher active until the coordinator verifies the exact
-main commit and the staged SDK installation, establishes ownership of
-`nominal_video` on crates.io and transfers PyPI trust for `nominal-video`.
-Only the coordinator should create `video-vX.Y.Z` and attach the verified
-assets after confirming both registries.
+Keep the legacy publisher until ownership of `nominal_video` on crates.io
+and PyPI trust for `nominal-video` are confirmed. The coordinated build
+cannot publish packages, create tags or attach assets.

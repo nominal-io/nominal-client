@@ -31,13 +31,13 @@ SHARED_CI_INPUTS = {
     ".github/actions/install-sdk/action.yml",
 }
 VIDEO_WHEEL_WORKFLOW = ".github/workflows/video-wheels.yml"
-VIDEO_RELEASE_WORKFLOW = ".github/workflows/video-release.yml"
+RELEASE_WORKFLOW = ".github/workflows/build-release.yml"
 VIDEO_PACKAGE_WORKFLOW = ".github/workflows/video-package.yml"
 VIDEO_PACKAGE_TOOLS = {"ci/video_package.py", "ci/test_video_package.py"}
 VIDEO_CI_INPUTS = VIDEO_PACKAGE_TOOLS | {VIDEO_PACKAGE_WORKFLOW, VIDEO_WHEEL_WORKFLOW, "video/justfile"}
 VIDEO_WHEEL_INPUTS = {
     VIDEO_WHEEL_WORKFLOW,
-    VIDEO_RELEASE_WORKFLOW,
+    RELEASE_WORKFLOW,
     "video/CHANGELOG.md",
     "python/nominal/core/video.py",
     "python/nominal/exceptions/__init__.py",
@@ -57,7 +57,7 @@ WORKFLOW_JOBS = {
     ".github/workflows/e2e-tests.yml": {"staging"},
     ".github/workflows/publish-pypi.yml": {"build-packages", "validate-release-config"},
     ".github/workflows/release-please.yml": {"validate-release-config"},
-    VIDEO_RELEASE_WORKFLOW: {"validate-release-config"},
+    RELEASE_WORKFLOW: {"validate-release-config"},
 }
 # These files have no native or lint consumers. Unrecognized root files still select everything.
 ROOT_METADATA_JOBS = {

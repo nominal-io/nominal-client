@@ -81,8 +81,6 @@ class VideoPackageTests(unittest.TestCase):
         """The manifest covers the exact bytes handed to the coordinator."""
         stage(self.source, self.output, COMMIT, VERSION)
         raw = (self.output / "manifest.json").read_bytes()
-        # The inline workflow output must hash to the downloaded manifest's digest.
-        self.assertEqual(raw, raw.rstrip(b"\r\n"))
         data = json.loads(raw)
         self.assertEqual(data["commit"], COMMIT)
         self.assertEqual(data["version"], VERSION)

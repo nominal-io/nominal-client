@@ -62,6 +62,33 @@ diff select full coverage. Dependabot PRs skip staging because it requires secre
 Every push to main runs the Python matrix, package build, release checks and staging.
 The Pages workflow builds the Python docs on main.
 
+## Coordinated releases
+
+Each push to `main` refreshes one Release Please PR when there are releasable
+changes. Review the proposed versions, dependency pins, changelogs and both
+lockfiles together. Merging the PR creates no tags or uploads. The writer
+waits while the merged PR has the `autorelease: pending` label.
+
+To build candidates while that merge is the tip of `main`, replace `NUMBER`
+with the merged release PR number and run
+
+```sh
+gh workflow run build-check-test.yml --ref main -F release-pr=NUMBER
+```
+
+SDK checks read the versions from the committed manifest diff. The release
+jobs package the selected groups and verify the resulting artifact by ID
+and digest. Rerun **Verify and install release artifacts** in the original
+run to check the same bytes. A new dispatch builds a new bundle.
+[Video checks](video/CONTRIBUTING.md#staging-for-a-coordinated-release)
+can optionally use staging or compare published hashes.
+
+Publishing remains a separate operator decision. Pushing a stable Python
+SDK, Ibis or TDMS release tag still triggers PyPI publication. Dispatching
+**Publish PyPI** is a preview. **Publish Conda bundle** still accepts a
+published SDK tag. Confirm the release tags and packages before clearing
+the pending label.
+
 ## Python
 
 Run `uv sync` or `just install` at the root. The first sync compiles the local

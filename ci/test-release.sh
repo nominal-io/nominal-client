@@ -1,40 +1,46 @@
 #!/usr/bin/env bash
-# Use only installed distributions in the test interpreter. Unselected siblings resolve from PyPI.
+# The root recipe supplies a complete set. CI can resolve unselected siblings from PyPI.
 set -euo pipefail
-shopt -s nullglob
-wheels=(bundle/dist/*-any.whl)
-(( ${#wheels[@]} ))
-export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/consumer"
+root="$PWD"
+scratch=$1
+source_dir=$2
+mode=$3
+shift 3
+[[ $# -gt 0 ]] || { echo "Expected at least one candidate wheel" >&2; exit 1; }
+export UV_PROJECT_ENVIRONMENT="$scratch/consumer"
 uv sync --locked --all-packages --all-extras --no-install-workspace \
     --no-install-package nominal-streaming --no-install-package nominal-video
-python="$UV_PROJECT_ENVIRONMENT/bin/python"
-# Named constraints pin the bytes without adding a missing SDK dependency.
-native=(bundle/dist/*-cp311-abi3-manylinux*x86_64.whl)
-for wheel in "${native[@]}"; do
-    file="${wheel##*/}"
-    echo "${file%%-*} @ file://$PWD/$wheel"
-done > "$RUNNER_TEMP/native.txt"
-uv pip install --python "$python" --only-binary :all: --no-sources --constraints "$RUNNER_TEMP/native.txt" \
-    'nominal[video,ibis,tdms]' "${wheels[@]}"
-"$python" -I - "${native[@]}" <<'PYTHON'
+
+# Constraints let the SDK's own metadata determine which packages must install.
+# Never mask a missing native dependency by explicitly requesting its wheel.
+case "$mode" in
+    complete) export UV_NO_INDEX=1 ;;
+    partial) ;;
+    *) exit 1 ;;
+esac
+uv run --no-sync python -I - "$source_dir" "$@" > "$scratch/wheels.txt" <<'PYTHON'
+import sys
+from pathlib import Path
+
+for name in sys.argv[2:]:
+    wheel = (Path(sys.argv[1]) / name).resolve(strict=True)
+    print(wheel.name.split("-")[0], "@", wheel.as_uri())
+PYTHON
+uv pip install --python "$UV_PROJECT_ENVIRONMENT" --only-binary :all: --no-sources \
+    --constraints "$scratch/wheels.txt" 'nominal[video,ibis,tdms]'
+uv pip check --python "$UV_PROJECT_ENVIRONMENT"
+uv run --no-sync python -I - "$scratch/wheels.txt" <<'PYTHON'
 import json
 import sys
 from importlib.metadata import distribution
 from pathlib import Path
 
-for wheel in map(Path, sys.argv[1:]):
-    installed = distribution(wheel.name.split("-")[0])
-    if json.loads(installed.read_text("direct_url.json"))["url"] != wheel.resolve().as_uri():
-        raise SystemExit(f"Expected installed candidate {wheel.name}")
+for constraint in Path(sys.argv[1]).read_text().splitlines():
+    name, url = constraint.split(" @ ")
+    if json.loads(distribution(name).read_text("direct_url.json") or "{}").get("url") != url:
+        raise SystemExit(f"Expected installed candidate {url}")
 PYTHON
-uv pip check --python "$python"
-video=(bundle/dist/nominal_video-*-manylinux_2_35_x86_64.whl)
-sudo apt-get update
-sudo apt-get install -y --no-install-recommends ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-        gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-nice gstreamer1.0-x
-if (( ${#video[@]} )); then
-    "$python" -I video/tests/check_wheel.py manylinux_2_35_x86_64 --installed "${video[0]}" --suite smoke
-fi
-cd "$RUNNER_TEMP"
-"$python" -I -m pytest --import-mode=importlib --no-cov -c "$GITHUB_WORKSPACE/pyproject.toml" \
-    "$GITHUB_WORKSPACE/python/tests" --ignore="$GITHUB_WORKSPACE/python/tests/e2e"
+
+cd "$scratch"
+uv run --project "$root" --no-sync python -I -m pytest --import-mode=importlib --no-cov \
+    -c "$root/pyproject.toml" "$root/python/tests" --ignore="$root/python/tests/e2e"

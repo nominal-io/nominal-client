@@ -7,6 +7,14 @@ on:
         description: Build and verify a merged release PR at the current main SHA (no publishing)
         required: true
         type: number
+      video-registries:
+        description: Compare video package hashes with crates.io and PyPI
+        type: boolean
+        default: false
+      video-live:
+        description: Verify WHIP credential refresh with a temporary staging dataset
+        type: boolean
+        default: false
   push:
     branches: ["main"]
   pull_request:
@@ -25,10 +33,16 @@ jobs:
 
   select:
     name: CI / Select checks
+    permissions:
+      contents: read
+      pull-requests: read
     needs: fork-check
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      versions: ${{ steps.release.outputs.batch }}
+      python-files: ${{ steps.release.outputs.python-files }}
+      maturin: ${{ steps.release.outputs.maturin }}
       lint: ${{ steps.plan.outputs.lint }}
       jobs: ${{ steps.plan.outputs.jobs }}
       matrices: ${{ steps.plan.outputs.matrices }}
@@ -37,10 +51,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Require a release build on main
+      - name: Select committed versions from the merged release PR
+        id: release
         if: github.event_name == 'workflow_dispatch'
+        env:
+          PR: ${{ inputs.release-pr }}
+          GH_TOKEN: ${{ github.token }}
+          VIDEO_REQUIRED: ${{ inputs.video-live || inputs.video-registries }}
         run: |
           [[ "$GITHUB_REPOSITORY" == nominal-io/nominal-client && "$GITHUB_REF" == refs/heads/main ]]
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | python3 ci/release_artifacts.py select >> "$GITHUB_OUTPUT"
       - run: python3 -m unittest discover -b -s ci
       - id: plan
         env:
@@ -346,6 +366,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -353,7 +375,14 @@ jobs:
           enable-cache: false
           cache-dependency-glob: "uv.lock"
       - name: Build all packages
-        run: uv build --all-packages
+        run: uv build --all-packages --no-sources
+      - name: Retain only the selected distributions
+        if: github.event_name == 'workflow_dispatch' && needs.select.outputs.python-files != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-input-python
+          path: ${{ needs.select.outputs.python-files }}
+          if-no-files-found: error
 
   validate-release-config:
     name: Release / Check config
@@ -410,11 +439,15 @@ jobs:
 
   release:
     name: Release artifacts
-    needs: approval
+    needs: [select, approval]
     if: "!cancelled() && github.event_name == 'workflow_dispatch' && needs.approval.result == 'success'"
-    permissions:
-      contents: read
-      pull-requests: read
     uses: ./.github/workflows/build-release.yml
     with:
-      release-pr: ${{ inputs.release-pr }}
+      versions: ${{ needs.select.outputs.versions }}
+      maturin: ${{ needs.select.outputs.maturin }}
+      has-python: ${{ needs.select.outputs.python-files != '' }}
+      video-registries: ${{ inputs.video-registries }}
+      video-live: ${{ inputs.video-live }}
+    secrets:
+      E2E_NOMINAL_STAGING_API_KEY: ${{ inputs.video-live && secrets.E2E_NOMINAL_STAGING_API_KEY || '' }}
+      E2E_NOMINAL_STAGING_WORKSPACE_RID: ${{ inputs.video-live && secrets.E2E_NOMINAL_STAGING_WORKSPACE_RID || '' }}

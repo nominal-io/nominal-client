@@ -9,9 +9,9 @@ import tarfile
 import tomllib
 from email import message_from_bytes
 from pathlib import Path
-from zipfile import ZipFile
 
 import video_package
+from release.wheels import check_wheel
 
 PYTHON = {
     ".": "nominal",
@@ -33,6 +33,16 @@ CLI = (
 )
 
 
+def python_packages(batch: dict[str, str]) -> list[str]:
+    """Keep only the selected wheels and sdists from the SDK build."""
+    files: list[str] = []
+    for path, name in PYTHON.items():
+        if version := batch.get(path):
+            stem = f"{name.replace('-', '_')}-{version}"
+            files.extend([f"{stem}-py3-none-any.whl", f"{stem}.tar.gz"])
+    return files
+
+
 def packages(batch: dict[str, str]) -> list[str]:
     """Require complete groups and order providers before consumers."""
     files = []
@@ -44,10 +54,7 @@ def packages(batch: dict[str, str]) -> list[str]:
     if version := batch.get("rust/client"):
         files.extend([f"nominal-{version}.crate", f"nominal-cli-{version}.crate"])
         files.extend(f"nomctl-v{version}-{target}" for target in CLI)
-    for path, name in PYTHON.items():
-        if version := batch.get(path):
-            stem = f"{name.replace('-', '_')}-{version}"
-            files.extend([f"{stem}-py3-none-any.whl", f"{stem}.tar.gz"])
+    files.extend(python_packages(batch))
     if version := batch.get("."):
         bundle = f"nominal-{version}-win-64-py3.12.tar.gz"
         files.extend([bundle, bundle + ".sha256"])
@@ -59,8 +66,6 @@ def packages(batch: dict[str, str]) -> list[str]:
 def check_jobs(batch: dict[str, str], results: dict[str, str]) -> None:
     """A skipped producer is valid only when its group is absent."""
     required = {
-        "batch": True,
-        "python": bool(PYTHON.keys() & batch.keys()),
         "crates": "streaming" in batch or "rust/client" in batch,
         "cli": "rust/client" in batch,
         "streaming": "streaming" in batch,
@@ -86,22 +91,8 @@ def changes(before: dict[str, str], after: dict[str, str]) -> dict[str, str]:
     return batch
 
 
-def select(commit: str) -> None:
-    """The merged manifest owns selection. PR text can change after review."""
-    pr = json.load(sys.stdin)
-    repo = "nominal-io/nominal-client"
-    if (
-        not pr["merged_at"]
-        or pr["merge_commit_sha"] != commit
-        or pr["base"]["repo"]["full_name"] != repo
-        or pr["base"]["ref"] != "main"
-        or pr["head"]["repo"]["full_name"] != repo
-        or pr["head"]["ref"] != "release-please--branches--main"
-        or "autorelease: pending" not in {label["name"] for label in pr["labels"]}
-        or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != commit
-    ):
-        raise ValueError("Expected the merged pending release PR at this main commit")
-
+def selected_versions() -> dict[str, str]:
+    """Check the committed manifest delta against each package source."""
     native = json.loads(Path("ci/release/native.json").read_text())
     manifest = ".release-please-manifest.json"
     before = json.loads(subprocess.check_output(["git", "show", f"HEAD^:{manifest}"]))
@@ -125,8 +116,34 @@ def select(commit: str) -> None:
             for manifest in native[path]["manifests"]:
                 if tomllib.loads((Path(path) / manifest).read_text())["package"]["version"] != version:
                     raise ValueError(f"Unexpected version in {path}/{manifest}")
+    return batch
+
+
+def select(commit: str) -> None:
+    """The merged manifest owns selection. PR text can change after review."""
+    pr = json.load(sys.stdin)
+    repo = "nominal-io/nominal-client"
+    if (
+        not pr["merged_at"]
+        or pr["merge_commit_sha"] != commit
+        or pr["base"]["repo"]["full_name"] != repo
+        or pr["base"]["ref"] != "main"
+        or pr["head"]["repo"]["full_name"] != repo
+        or pr["head"]["ref"] != "release-please--branches--main"
+        or "autorelease: pending" not in {label["name"] for label in pr["labels"]}
+        or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != commit
+    ):
+        raise ValueError("Expected the merged pending release PR at this main commit")
+
+    batch = selected_versions()
     print("batch=" + json.dumps(batch))
-    print("python=" + " ".join(name for path, name in PYTHON.items() if path in batch))
+    if os.environ.get("VIDEO_REQUIRED") == "true" and "video" not in batch:
+        raise ValueError("Video checks require a video release")
+    if PYTHON.keys() & batch.keys():
+        print("python-files<<EOF")
+        for name in python_packages(batch):
+            print("dist/" + name)
+        print("EOF")
     lock = tomllib.loads(Path("uv.lock").read_text())
     (maturin,) = [p["version"] for p in lock["package"] if p["name"] == "maturin"]
     print("maturin=v" + maturin)
@@ -174,14 +191,7 @@ def inventory(directory: Path, commit: str, batch: dict[str, str]) -> bytes:
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"Expected a regular file: {name}")
         if name.endswith(".whl"):
-            project, version, *_ = name.split("-")
-            with ZipFile(path) as wheel:
-                metadata = [p for p in wheel.namelist() if p.endswith(".dist-info/METADATA")]
-                if metadata != [f"{project}-{version}.dist-info/METADATA"]:
-                    raise ValueError(f"Unexpected wheel metadata in {name}")
-                info = message_from_bytes(wheel.read(metadata[0]))
-                if info.get_all("Name") != [project.replace("_", "-")] or info.get_all("Version") != [version]:
-                    raise ValueError(f"Wrong distribution in {name}")
+            check_wheel(path)
         elif name.endswith(".tar.gz") and name.startswith("nominal") and "-win-64-" not in name:
             stem = name.removesuffix(".tar.gz")
             with tarfile.open(path, "r:gz") as archive:

@@ -7,11 +7,10 @@ import re
 import shutil
 import subprocess
 import tomllib
-from email import message_from_bytes
 from pathlib import Path
-from zipfile import ZipFile
 
 from release.crates_io import Crate, verify_crates
+from release.wheels import check_wheel
 
 PLATFORMS = ("manylinux_2_35_x86_64", "manylinux_2_35_aarch64", "macosx_15_0_arm64", "win_amd64")
 MANIFEST = Path(__file__).resolve().parents[1] / "video/Cargo.toml"
@@ -26,25 +25,6 @@ def check_version(manifest: bytes, version: str) -> None:
         or not re.fullmatch(r"\d+\.\d+\.\d+", version)
     ):
         raise ValueError(f"Expected nominal_video {version}, found {package['name']} {package['version']}")
-
-
-def check_wheel(path: Path, version: str, platform: str) -> None:
-    """Check the distribution identity and tag independently of the artifact filename."""
-    metadata = f"nominal_video-{version}.dist-info"
-    with ZipFile(path) as wheel:
-        identity = sorted(
-            name for name in wheel.namelist() if name.endswith((".dist-info/METADATA", ".dist-info/WHEEL"))
-        )
-        if identity != [f"{metadata}/METADATA", f"{metadata}/WHEEL"]:
-            raise ValueError(f"Ambiguous or missing wheel metadata in {path}")
-        project = message_from_bytes(wheel.read(f"{metadata}/METADATA"))
-        tags = message_from_bytes(wheel.read(f"{metadata}/WHEEL")).get_all("Tag")
-    if (
-        project.get_all("Name") != ["nominal-video"]
-        or project.get_all("Version") != [version]
-        or tags != [f"cp311-abi3-{platform}"]
-    ):
-        raise ValueError(f"Unexpected wheel metadata in {path}")
 
 
 def receipt(path: Path, commit: str) -> dict[str, str]:
@@ -73,7 +53,7 @@ def check_packages(packages: dict[str, Path], commit: str, version: str, digests
     approved = Crate(version, "video", crate.stat().st_size, digests["crate"], frozenset())
     verify_crates(commit, {key: approved}, {key: crate.read_bytes()})
     for tag in PLATFORMS:
-        check_wheel(packages[tag], version, tag)
+        check_wheel(packages[tag])
 
 
 def manifest_bytes(packages: dict[str, Path], commit: str, version: str, digests: dict[str, str]) -> bytes:

@@ -42,13 +42,7 @@ test-wheels +wheels:
     set -euo pipefail
     scratch=$(mktemp -d)
     trap 'rm -rf "$scratch"' EXIT
-    export UV_PROJECT_ENVIRONMENT="$scratch/venv"
-    # Install locked third-party dependencies. All five SDK distributions must come from the supplied wheels.
-    uv sync --locked --all-packages --all-extras --no-install-workspace \
-        --no-install-package nominal-streaming --no-install-package nominal-video
-    uv pip install --directory {{quote(invocation_directory())}} --python "$UV_PROJECT_ENVIRONMENT" \
-        --no-index --only-binary :all: 'nominal[ibis,tdms,video]' "$@"
-    uv run --no-sync python -I -m pytest --import-mode=importlib --no-cov
+    bash ci/test-release.sh "$scratch" {{quote(invocation_directory())}} complete "$@"
 
 # Test with a named profile.
 [group('End-to-end tests')]
