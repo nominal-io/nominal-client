@@ -6,11 +6,12 @@ import json
 import re
 import shutil
 import subprocess
-import tarfile
 import tomllib
 from email import message_from_bytes
 from pathlib import Path
 from zipfile import ZipFile
+
+from release.crates_io import Crate, verify_crates
 
 PLATFORMS = ("manylinux_2_35_x86_64", "manylinux_2_35_aarch64", "macosx_15_0_arm64", "win_amd64")
 MANIFEST = Path(__file__).resolve().parents[1] / "video/Cargo.toml"
@@ -25,26 +26,6 @@ def check_version(manifest: bytes, version: str) -> None:
         or not re.fullmatch(r"\d+\.\d+\.\d+", version)
     ):
         raise ValueError(f"Expected nominal_video {version}, found {package['name']} {package['version']}")
-
-
-def read_crate_file(archive: tarfile.TarFile, name: str) -> bytes:
-    """Reject missing, duplicate and non-file entries before reading package metadata."""
-    matches = [member for member in archive if member.name == name]
-    if len(matches) != 1 or not matches[0].isfile():
-        raise ValueError(f"Expected one regular {name}")
-    stream = archive.extractfile(matches[0])
-    if stream is None:
-        raise ValueError(f"Cannot read {name}")
-    return stream.read()
-
-
-def check_crate(path: Path, commit: str, version: str) -> None:
-    """Require both the approved package identity and the clean source commit."""
-    with tarfile.open(path, "r:gz") as archive:
-        check_version(read_crate_file(archive, f"{path.stem}/Cargo.toml"), version)
-        source = json.loads(read_crate_file(archive, f"{path.stem}/.cargo_vcs_info.json"))
-    if source["git"]["sha1"] != commit or source["git"].get("dirty") or source["path_in_vcs"] != "video":
-        raise ValueError(f"Unexpected crate source: {source}")
 
 
 def check_wheel(path: Path, version: str, platform: str) -> None:
@@ -80,29 +61,55 @@ def verify_receipt(path: Path, commit: str) -> str:
     return record["sha256"]
 
 
+def package_names(version: str) -> dict[str, str]:
+    """Preserve the manifest order of the original producer directories."""
+    stem = f"nominal_video-{version}"
+    return {"crate": f"{stem}.crate", **{tag: f"{stem}-cp311-abi3-{tag}.whl" for tag in sorted(PLATFORMS)}}
+
+
+def check_packages(packages: dict[str, Path], commit: str, version: str, digests: dict[str, str]) -> None:
+    crate = packages["crate"]
+    key = "crates.io/nominal_video"
+    approved = Crate(version, "video", crate.stat().st_size, digests["crate"], frozenset())
+    verify_crates(commit, {key: approved}, {key: crate.read_bytes()})
+    for tag in PLATFORMS:
+        check_wheel(packages[tag], version, tag)
+
+
+def manifest_bytes(packages: dict[str, Path], commit: str, version: str, digests: dict[str, str]) -> bytes:
+    files = [{"name": path.name, "sha256": digests[tag], "size": path.stat().st_size} for tag, path in packages.items()]
+    return json.dumps({"commit": commit, "version": version, "files": files}, separators=(",", ":")).encode()
+
+
+def verify_bundle(directory: Path, commit: str, version: str, digest: str) -> None:
+    """Reconstruct the exact inventory without trusting filenames from the downloaded manifest."""
+    packages = {tag: directory / name for tag, name in package_names(version).items()}
+    manifest = directory / "manifest.json"
+    expected = {*packages.values(), manifest}
+    if set(directory.iterdir()) != expected or any(p.is_symlink() or not p.is_file() for p in expected):
+        raise ValueError("Expected one manifest, one video crate and four platform wheels")
+    raw = manifest.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("Unexpected manifest digest")
+    digests = {tag: receipt(path, commit)["sha256"] for tag, path in packages.items()}
+    if raw != manifest_bytes(packages, commit, version, digests):
+        raise ValueError("Bundle does not match the approved manifest")
+    check_packages(packages, commit, version, digests)
+
+
 def stage(source: Path, output: Path, commit: str, version: str) -> None:
     """Require exactly one package in each run artifact and emit a deterministic manifest."""
-    stem = f"nominal_video-{version}"
-    crate = source / "video-input-crate" / f"{stem}.crate"
-    wheels = {source / f"video-input-{tag}" / f"{stem}-cp311-abi3-{tag}.whl": tag for tag in PLATFORMS}
-    packages = {crate, *wheels}
-    expected = packages | {path.with_name("source.json") for path in packages}
+    packages = {tag: source / f"video-input-{tag}" / name for tag, name in package_names(version).items()}
+    expected = {*packages.values(), *(path.with_name("source.json") for path in packages.values())}
     actual = {path for path in source.rglob("*") if not path.is_dir()}
     if actual != expected:
         raise ValueError(f"Missing {expected - actual}, unexpected {actual - expected}")
-    files = [
-        {"name": path.name, "sha256": verify_receipt(path, commit), "size": path.stat().st_size}
-        for path in sorted(packages)
-    ]
-    check_crate(crate, commit, version)
-    for wheel, platform in wheels.items():
-        check_wheel(wheel, version, platform)
-
+    digests = {tag: verify_receipt(path, commit) for tag, path in packages.items()}
+    check_packages(packages, commit, version, digests)
     output.mkdir()
-    for path in packages:
+    for path in packages.values():
         shutil.copyfile(path, output / path.name)
-    manifest = {"commit": commit, "version": version, "files": files}
-    (output / "manifest.json").write_bytes(json.dumps(manifest, separators=(",", ":")).encode())
+    (output / "manifest.json").write_bytes(manifest_bytes(packages, commit, version, digests))
 
 
 if __name__ == "__main__":
@@ -115,6 +122,11 @@ if __name__ == "__main__":
     collect = commands.add_parser("collect")
     collect.add_argument("commit")
     collect.add_argument("--version", required=True)
+    replay = commands.add_parser("verify-bundle")
+    replay.add_argument("commit")
+    replay.add_argument("--version", required=True)
+    replay.add_argument("--sha256", required=True)
+    replay.add_argument("directory", type=Path)
     args = parser.parse_args()
     if args.command in {"record", "verify"}:
         # Stamp the actual producer checkout independently of the coordinator's expected revision.
@@ -125,5 +137,7 @@ if __name__ == "__main__":
             verify_receipt(args.package, head)
     else:
         check_version(MANIFEST.read_bytes(), args.version)
-        if args.command == "collect":
+        if args.command == "verify-bundle":
+            verify_bundle(args.directory, args.commit, args.version, args.sha256)
+        elif args.command == "collect":
             stage(Path("incoming"), Path("bundle"), args.commit, args.version)

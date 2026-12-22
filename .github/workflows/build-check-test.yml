@@ -366,45 +366,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Leave main free for Release Please to check out in its own worktree.
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Install Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22"
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.4"
-          enable-cache: false
-      - name: Install Release Please
-        run: |
-          npm install --prefix "$RUNNER_TEMP/release" --ignore-scripts --no-save --no-audit release-please@17.13.1
-          echo "NODE_PATH=$RUNNER_TEMP/release/node_modules" >> "$GITHUB_ENV"
-      - name: Test release proposals
-        run: node --test ci/release/plan.test.cjs
-      # Title edits rerun title lint only. Show the exact input this run rehearsed.
-      - name: Rehearse release for ${{ github.event.pull_request.title || github.sha }}
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          git worktree add --detach "$RUNNER_TEMP/batch" "$GITHUB_SHA"
-          cd "$RUNNER_TEMP/batch"
-          node ci/release/plan.cjs
-          uv lock
-          cargo update --workspace
-          uv lock --check
-          cargo metadata --locked --no-deps --format-version 1 > /dev/null
-          git diff --check
+      - name: Set up Release Please
+        uses: ./.github/actions/setup-release-please
+      - name: Test release logic
+        run: node --test ci/release/*.test.cjs
 
-      # Local mode checks out main before reading the target. Pin the tested commit
-      # so a detached PR checkout never has to fetch a moving branch by name.
+      # Local mode resets its checkout to origin/main. Keep the workflow checkout
+      # intact so GitHub can load the composite action again during cleanup.
       - name: Dry-run release-please
         run: |
+          git worktree add --detach "$RUNNER_TEMP/python-release" "$GITHUB_SHA"
           "$NODE_PATH/.bin/release-please" release-pr \
             --dry-run \
             --local \
-            --local-path . \
+            --local-path "$RUNNER_TEMP/python-release" \
             --repo-url nominal-io/nominal-client \
             --config-file release-please-config.json \
             --manifest-file .release-please-manifest.json \

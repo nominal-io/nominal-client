@@ -1,0 +1,14 @@
+name: Set up Release Please
+description: Install the pinned Release Please library and CLI for SDK releases
+runs:
+  using: composite
+  steps:
+    - name: Install Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: "22"
+    - name: Install Release Please
+      shell: bash
+      run: |
+        npm install --prefix "$RUNNER_TEMP/release" --ignore-scripts --no-save --no-audit release-please@17.13.1
+        echo "NODE_PATH=$RUNNER_TEMP/release/node_modules" >> "$GITHUB_ENV"
