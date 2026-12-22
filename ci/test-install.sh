@@ -7,7 +7,7 @@ curl() {
     case "${!#}" in
         */latest) echo "https://example.invalid/nominal-v$VERSION" ;;
         *) # For downloads the URL precedes -o and its destination.
-            [[ "${@: -3:1}" == */download/nominal-v"$VERSION"/"${ARCHIVE##*/}" ]] || return 1
+            [[ "${*: -3:1}" == */download/nominal-v"$VERSION"/"${ARCHIVE##*/}" ]] || return 1
             cp "$ARCHIVE" "${!#}" ;;
     esac
 }
