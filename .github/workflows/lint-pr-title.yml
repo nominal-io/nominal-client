@@ -4,28 +4,14 @@ on:
     types: [edited, opened, reopened, synchronize]
     branches: ["main"]
 
+permissions:
+  contents: read
+
 jobs:
   lint-pr-title:
-    name: PR / Check title
-    if: github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: depot-ubuntu-24.04-small
-    timeout-minutes: 5
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Dependencies
-        run: npm install -g @commitlint/cli@20 @commitlint/config-conventional@20
-      - name: Lint PR name
-        env:
-          # Store in an environment to guard against script injection
-          TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          echo "$TITLE" | commitlint --config .github/commitlint.config.js
-      - name: Display helpful error message
-        if: failure()
-        env:
-          # Store in an environment to guard against script injection
-          TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          echo "🚨 Your PR Title: \"${TITLE}\" did not pass linting" >> "$GITHUB_STEP_SUMMARY"
-          echo "Please update it to follow conventional commit format: https://www.conventionalcommits.org/" >> "$GITHUB_STEP_SUMMARY"
+    # A skipped call reports only PR, leaving the last PR / Check title result intact.
+    name: PR
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.base)
+    uses: ./.github/workflows/check-title.yml
