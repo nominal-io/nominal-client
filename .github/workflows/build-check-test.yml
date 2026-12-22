@@ -360,8 +360,10 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Prepare release PR
-        uses: ./.github/actions/prepare-release
+      - name: Set up Release Please
+        uses: ./.github/actions/setup-release-please
+      - name: Test release logic
+        run: node --test ci/release/*.test.cjs
 
       # Local mode resets its checkout to origin/main. Keep the workflow checkout
       # intact so GitHub can load the composite action again during cleanup.

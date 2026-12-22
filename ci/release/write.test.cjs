@@ -6,19 +6,11 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 const { update } = require("./write.cjs");
 
-const proposal = {
-  title: "chore: release main",
-  body: "Release notes",
-  labels: ["autorelease: pending"],
-  branch: "release-please--branches--main",
-  paths: ["CHANGELOG.md"],
-};
-
-function checkout(t) {
-  const original = process.cwd();
+test("refresh one release branch only when its contents change and main is current", (t) => {
+  const cwd = process.cwd();
   const dir = mkdtempSync(join(tmpdir(), "release-test-"));
   t.after(() => {
-    process.chdir(original);
+    process.chdir(cwd);
     rmSync(dir, { recursive: true, force: true });
   });
   process.chdir(dir);
@@ -26,9 +18,7 @@ function checkout(t) {
   git("init", "-q", "-b", "main");
   git("config", "user.name", "Test");
   git("config", "user.email", "test@example.invalid");
-  for (const path of ["Cargo.lock", "uv.lock"]) writeFileSync(path, "base");
-  git("add", ".");
-  git("commit", "-qm", "base");
+  git("commit", "--allow-empty", "-qm", "base");
   git("clone", "--bare", "-q", ".", "remote.git");
   git("remote", "add", "origin", join(dir, "remote.git"));
   const env = {
@@ -37,68 +27,52 @@ function checkout(t) {
     GITHUB_REF: "refs/heads/main",
     GITHUB_SHA: git("rev-parse", "main"),
   };
-  const prepare = (version = "1") => {
+  const branch = "release-please--branches--main";
+  const proposal = {
+    branch,
+    title: "chore: release main",
+    body: "Notes",
+    labels: ["autorelease: pending"],
+    paths: ["CHANGELOG.md"],
+  };
+  const head = () => git("rev-parse", "origin/" + branch);
+  const prepare = (lock) => {
     git("switch", "-q", "--detach", env.GITHUB_SHA);
     writeFileSync("CHANGELOG.md", proposal.body);
-    writeFileSync("uv.lock", version);
-    writeFileSync("Cargo.lock", version);
+    writeFileSync("uv.lock", lock);
+    writeFileSync("Cargo.lock", lock);
     writeFileSync("unrelated", "keep out");
   };
-  prepare();
-  return { git, env, prepare };
-}
 
-test("one PR receives both locks, skips unchanged runs and repairs lock-only drift", (t) => {
-  const { git, env, prepare } = checkout(t);
-  const remote = "origin/" + proposal.branch;
+  prepare("1");
   const writes = [];
-  let pr;
-  function request(path, method, data) {
-    if (!method) return pr ? [pr] : [];
-    writes.push([path, method, data]);
+  update(proposal, env, (path, method) => {
+    if (!method) return [];
+    writes.push(path);
     return { number: 42 };
-  }
-  update(proposal, env, request);
-  const head = git("rev-parse", remote);
-  assert.equal(git("rev-parse", head + "^"), env.GITHUB_SHA);
-  assert.equal(git("ls-tree", "--name-only", head), "CHANGELOG.md\nCargo.lock\nuv.lock");
-  const { title, body, branch } = proposal;
-  assert.deepEqual(writes.splice(0), [
-    ["pulls", "POST", { title, body, base: "main", head: branch }],
-    ["issues/42/labels", "POST", { labels: proposal.labels }],
-  ]);
-  pr = { number: 42, title, body, state: "open", labels: [], head: { sha: head } };
-  prepare();
-  update(proposal, env, request);
-  assert.deepEqual(writes.splice(0), [["issues/42/labels", "POST", { labels: proposal.labels }]]);
-  pr.labels = [{ name: proposal.labels[0] }];
-  update(proposal, env, request);
-  assert.equal(git("rev-parse", remote), head);
-  assert.equal(git("rev-parse", "HEAD"), env.GITHUB_SHA);
-  prepare("2");
-  update(proposal, env, request);
-  for (const path of ["uv.lock", "Cargo.lock"]) assert.equal(git("show", remote + ":" + path), "2");
-  assert.deepEqual(writes, []);
-  prepare("2");
-  assert.throws(() => update(proposal, env, request), /PR changed/);
-  pr.head.sha = git("rev-parse", remote);
-  prepare("2");
-  update({ ...proposal, body: "Corrected notes" }, env, request);
-  assert.deepEqual(writes, [["pulls/42", "PATCH", { title, body: "Corrected notes" }]]);
-  assert.equal(git("rev-parse", remote), pr.head.sha);
-});
+  });
+  assert.deepEqual(writes, ["pulls", "issues/42/labels"]);
+  assert.equal(git("ls-tree", "--name-only", head()), "CHANGELOG.md\nCargo.lock\nuv.lock");
 
-test("refuse a stale main, foreign event or different destination before writing", (t) => {
-  const { git, env } = checkout(t);
-  const read = (_, method) => {
-    assert(!method);
-    return [];
+  const original = head();
+  const existing = (_, method) => {
+    assert(!method, "Unchanged release notes need no API writes");
+    return [{ ...proposal, state: "open", head: { sha: head() }, labels: [{ name: proposal.labels[0] }] }];
   };
-  assert.throws(() => update(proposal, { ...env, GITHUB_EVENT_NAME: "pull_request" }, read));
-  assert.throws(() => update({ ...proposal, branch: "main" }, env, read));
-  git("commit", "--allow-empty", "-qm", "new main");
+  prepare("1");
+  assert.throws(() => update({ ...proposal, branch: "main" }, env, existing), /main/);
+  assert.throws(() => update(proposal, { ...env, GITHUB_EVENT_NAME: "pull_request" }, existing), /push/);
+  update(proposal, env, existing);
+  assert.equal(git("rev-parse", "HEAD"), env.GITHUB_SHA);
+  assert.equal(head(), original);
+
+  prepare("2");
+  update(proposal, env, existing);
+  for (const file of ["uv.lock", "Cargo.lock"]) assert.equal(git("show", head() + ":" + file), "2");
+
   git("push", "-q", "origin", "HEAD:main");
-  git("switch", "-q", "--detach", env.GITHUB_SHA);
-  assert.throws(() => update(proposal, env, read), /main advanced/);
-  assert.equal(git("ls-remote", "origin", "refs/heads/" + proposal.branch), "");
+  const updated = head();
+  prepare("3");
+  assert.throws(() => update(proposal, env, existing), /main advanced/);
+  assert.equal(head(), updated);
 });

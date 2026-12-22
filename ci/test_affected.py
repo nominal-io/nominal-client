@@ -45,7 +45,7 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(verification_jobs({".github/workflows/python-docs.yml"}), {"docs"})
 
     def test_native_release_inputs(self) -> None:
-        """Native version files and release notes need the rehearsal without the full SDK suite."""
+        """Native version files and release notes need release validation without the full SDK suite."""
         for path in (
             "Cargo.toml",
             "streaming/nominal-streaming/Cargo.toml",
@@ -113,7 +113,7 @@ class VerificationTests(unittest.TestCase):
         for paths, expected in (
             ({"ci/release/plan.cjs"}, {"validate-release-config"}),
             ({"ci/release/crates_io.py"}, {"lint-python", "validate-release-config"}),
-            ({".github/actions/prepare-release/action.yml"}, {"lint-config", "validate-release-config"}),
+            ({".github/actions/setup-release-please/action.yml"}, {"lint-config", "validate-release-config"}),
             ({".github/workflows/publish-pypi.yml"}, {"lint-config", "build-packages", "validate-release-config"}),
             ({".github/workflows/video-release.yml"}, {"lint-config", "validate-release-config", "video", "wheel"}),
             ({"ci/release/native.json"}, {"validate-release-config"}),

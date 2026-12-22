@@ -53,7 +53,7 @@ RUST_DOC_INPUTS = NATIVE_DOC_INPUTS | {
     ".github/workflows/rust-client-site.yml",
 }
 WORKFLOW_JOBS = {
-    ".github/actions/prepare-release/action.yml": {"validate-release-config"},
+    ".github/actions/setup-release-please/action.yml": {"validate-release-config"},
     ".github/workflows/e2e-tests.yml": {"staging"},
     ".github/workflows/publish-pypi.yml": {"build-packages", "validate-release-config"},
     ".github/workflows/release-please.yml": {"validate-release-config"},

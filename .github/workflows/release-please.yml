@@ -30,10 +30,31 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Prepare release PR
+      - name: Set up Release Please
+        if: env.ROLLING == 'true'
+        uses: ./.github/actions/setup-release-please
+
+      - name: Install uv
+        if: env.ROLLING == 'true'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+          enable-cache: false
+
+      - name: Prepare coordinated release PR
         id: prepare
         if: env.ROLLING == 'true'
-        uses: ./.github/actions/prepare-release
+        env:
+          PROPOSAL_FILE: ${{ runner.temp }}/release-pr.json
+        run: |
+          node ci/release/plan.cjs
+          [[ -s "$PROPOSAL_FILE" ]] || exit 0
+          uv lock
+          cargo update --workspace
+          uv lock --check
+          cargo metadata --locked --no-deps --format-version 1 > /dev/null
+          git diff --check
+          echo "proposed=true" >> "$GITHUB_OUTPUT"
 
       # A GitHub App installation gets its own API rate limit, rather than sharing
       # the bot user's limit with every other repo. Release-please pages through
@@ -54,10 +75,9 @@ jobs:
 
       - name: Update coordinated release PR
         if: env.ROLLING == 'true' && steps.prepare.outputs.proposed == 'true'
-        working-directory: ${{ runner.temp }}/batch
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.NOMBOT_CLASSIC_PERSONAL_ACCESS_TOKEN }}
           PROPOSAL_FILE: ${{ runner.temp }}/release-pr.json
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.NOMBOT_CLASSIC_PERSONAL_ACCESS_TOKEN }}
         run: node ci/release/write.cjs
 
       - uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
