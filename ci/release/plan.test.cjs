@@ -85,6 +85,7 @@ test("both providers bump consumers once and the next cycle starts at the new ta
   });
   assert.match(second["Cargo.toml"], /^nominal-streaming = .*version = "=0\.12\.3"/m);
   assert.match(second["Cargo.toml"], /^nominal = .*version = "=0\.8\.4"/m);
+  assert(second["streaming/CHANGELOG.md"].includes("/compare/streaming-v0.12.2...streaming-v0.12.3)"));
 });
 
 test("a pending feature survives adoption across the Python directory move", async () => {
@@ -150,6 +151,20 @@ test("only root files shipped with the SDK trigger a release", async () => {
   assert.equal(await preview(fixture, fix("uv.lock")), undefined);
   assert.equal(await preview(fixture, fix("Cargo.toml")), undefined);
   assert.equal(await preview(fixture, { ...fix(streaming), message: "chore: reformat" }), undefined);
+});
+
+test("first native comparisons start at the import commits in both the proposal and changelogs", async () => {
+  const input = snapshot({ ".": versions["."] }, fix(streaming), { ...fix(video), sha: "c".repeat(40) });
+  for (const { sha } of Object.values(native)) input.commits.push({ ...prior, sha });
+
+  const { body, changes } = await plan(input, (path) => fixture[path]);
+  const next = JSON.parse(changes.get(manifest).content);
+  for (const [path, { component, sha }] of Object.entries(native)) {
+    const link = `/compare/${sha}...${component}-v${next[path]})`;
+    assert(body.includes(link), link);
+    assert(changes.get(path + "/CHANGELOG.md").content.includes(link), link);
+  }
+  assert(body.includes("/compare/v1.2.3...v1.2.4)"));
 });
 
 test("real tags take precedence over native import boundaries", async () => {

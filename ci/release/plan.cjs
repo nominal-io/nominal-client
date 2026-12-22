@@ -56,6 +56,7 @@ async function plan({ commits, tags }, file = read) {
   // can only stop at tags present in the same first-parent history it reads.
   const historyShas = new Set(commits.map((commit) => commit.sha));
   const boundaries = tags.filter((tag) => historyShas.has(tag.sha));
+  const imports = [];
   // Move the native groups into the standard config and manifest at cutover.
   // Delete the import boundaries once each group has a real release tag.
   for (const [path, group] of Object.entries(native)) {
@@ -69,7 +70,7 @@ async function plan({ commits, tags }, file = read) {
     const name = group.component + "-v" + group.version;
     if (versions[path] === group.version && !tags.some((tag) => tag.name === name)) {
       assert(historyShas.has(group.sha), "Missing import commit for " + path);
-      boundaries.push({ name, sha: group.sha });
+      imports.push({ path, name, sha: group.sha });
     }
   }
 
@@ -102,12 +103,23 @@ async function plan({ commits, tags }, file = read) {
     async *releaseIterator() {},
     async *tagIterator() {
       yield* boundaries;
+      yield* imports;
     },
   });
   const pr = await propose(client);
   if (!pr) return;
   const changes = await client.buildChangeSet(pr.updates, commits[0].sha);
-  return { body: pr.body.toString(), changes };
+  let body = pr.body.toString();
+  // Release Please needs a versioned tag for history, but only its import SHA exists on GitHub.
+  for (const { path, name, sha } of imports) {
+    const changelog = changes.get(path + "/CHANGELOG.md");
+    if (!changelog) continue;
+    const from = `/compare/${name}...`;
+    const to = `/compare/${sha}...`;
+    body = body.replace(from, to);
+    changelog.content = changelog.content.replace(from, to);
+  }
+  return { body, changes };
 }
 
 async function rehearse() {
