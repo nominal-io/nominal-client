@@ -1816,7 +1816,7 @@ wheels = [
 
 [[package]]
 name = "nominal"
-version = "1.192.1"
+version = "1.193.0"
 source = { editable = "." }
 default-groups = ["dev", "sdk"]
 dependencies = [
