@@ -118,6 +118,8 @@ async function plan({ commits, tags }, file = read) {
 }
 
 async function prepare() {
+  const output = process.env.PROPOSAL_FILE;
+  assert(output && !existsSync(output), "PROPOSAL_FILE must point to a new file");
   assert.equal(git("rev-parse", "HEAD").trim(), process.env.GITHUB_SHA, "Expected the workflow revision");
   assert(!git("status", "--porcelain").trim(), "Expected a clean checkout");
   const result = await plan(history());
@@ -127,7 +129,7 @@ async function prepare() {
     writeFileSync(path, content);
   }
   const { changes, ...proposal } = result;
-  writeFileSync(process.env.PROPOSAL_FILE, JSON.stringify({ ...proposal, paths: [...changes.keys()] }), {
+  writeFileSync(output, JSON.stringify({ ...proposal, paths: [...changes.keys()] }), {
     flag: "wx",
   });
 }
