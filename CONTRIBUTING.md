@@ -8,8 +8,8 @@ Explore a module with `just --list rust`, `just --list streaming` or `just --lis
 | Streaming library and Python binding | `just streaming::build` | `just streaming::test` | `just streaming::verify` |
 | Video library and Python binding | `just video::build` | `just video::test` | `just video::verify` |
 
-With [uv](https://docs.astral.sh/uv/) and just installed, run `just verify` for Python
-alone. Add the Rust SDK and CLI with `just verify rust::verify`. For changes to the
+With [uv](https://docs.astral.sh/uv/), just and stable Rust installed, run `just verify`
+for the Python SDK. Add the Rust SDK and CLI with `just verify rust::verify`. For changes to the
 streaming crate, run `just rust::verify streaming::verify` to check its Rust consumers too.
 
 For native checks, use [Rustup](https://rustup.rs/) with Clippy and rustfmt. Make sure
@@ -42,8 +42,10 @@ workflow checks, install actionlint or keep passing `--install-tools`. Python to
 Run `just lint --explain` to preview the jobs for a PR to main. The SDK and all
 extensions under `python/packages/` share one Python matrix. Changes to their code,
 tests or workspace dependencies run types and unit tests on every supported Python
-version. The matrix installs released streaming and video wheels. Changes confined
-to docs or native sources skip it. Use the binding recipes above to exercise local edits.
+version. The matrix, docs and staging jobs reuse the same pair of Linux wheels.
+CI builds each from this checkout on a cache miss. Streaming changes run the SDK
+matrix. Video changes run the binding and SDK adapter tests on Ubuntu 22 and 24.
+Release builds never use the test wheel cache.
 
 Use `just check-types` for the same package discovery as CI. It finds typed extension
 packages under `python/packages/*/nominal/*/__init__.py`. A new extension following
@@ -57,10 +59,15 @@ The Pages workflow builds the Python docs on main.
 
 ## Python
 
-Run `uv sync` or `just install` at the root. Both install the SDK extras and
-keep the published streaming and video wheels installed across syncs.
-You can work on the Python SDK without installing Rust or GStreamer.
-Running video streams requires the [GStreamer runtime](https://github.com/nominal-io/nominal-client/blob/main/video/README.md#prerequisites-gstreamer).
+Run `uv sync` or `just install` at the root. The first sync compiles the local
+streaming binding with Cargo. Subsequent syncs reuse it until build inputs change.
+Run `uv sync` again after editing Rust. If needed, force a rebuild with
+`uv sync --reinstall-package nominal-streaming`.
+
+Video is opt-in. Install the [GStreamer prerequisites](https://github.com/nominal-io/nominal-client/blob/main/video/CONTRIBUTING.md)
+and run `just install-video` (or `uv sync --extra video`) to build the local binding.
+A plain `uv sync` restores the default environment and can remove video.
+Use `just install-video test` to include the video tests locally.
 
 The full Python development environment supports macOS 15+ on Apple Silicon,
 Ubuntu 22.04+ on x86-64 or ARM64, and Windows x64. The Linux video wheels
@@ -76,8 +83,7 @@ Both bindings share Maturin through the `bindings` group. Use
 `uv add --group streaming PACKAGE` for a streaming-only test dependency.
 The [streaming](https://github.com/nominal-io/nominal-client/blob/main/streaming/CONTRIBUTING.md#python-bindings)
 and [video](https://github.com/nominal-io/nominal-client/blob/main/video/CONTRIBUTING.md#python)
-environments install local extensions separately so `uv sync` and `just verify`
-can use released wheels without compiling Rust.
+guides cover binding-specific tests in isolated environments.
 
 uv prefers one version of each dependency across the workspace. For tools used by
 multiple groups, declare the requirement once and reuse it with `include-group`.
@@ -87,8 +93,7 @@ pins. Use `uv tree --locked --all-groups --invert --package numpy` to trace a sh
 
 We use `ruff` for formatting and imports, `mypy` for static typing, and `pytest` for testing.
 
-`just verify` runs Python checks and unit tests with the published streaming and
-video wheels on supported platforms. It does not compile Rust. To include live tests, use
+Use `just verify` for the default SDK checks. To include live tests, use
 `just verify-e2e <profile>` (Nominal developers only).
 
 To test a packaged release, put the SDK, Ibis, TDMS, and compatible native wheels
@@ -146,12 +151,17 @@ See the [streaming contributor guide](https://github.com/nominal-io/nominal-clie
 Run `just video::test` to test the Rust crate, Python binding and SDK adapter together.
 Use `just video::check-python` for a fast Ruff check without GStreamer or a native build.
 See the [video contributor guide](https://github.com/nominal-io/nominal-client/blob/main/video/CONTRIBUTING.md)
-for prerequisites and local builds. The SDK's `video` extra installs the published wheel.
+for prerequisites and local builds. PyPI installations use the published wheel.
 
 ## Docs
 
 Build or preview each Sphinx site from the repository root. All three use the root
-`uv.lock` and need Python 3.12 or later. For Rust or streaming, run
+`uv.lock` and need Python 3.12 or later. The Python docs and `just notebook` install all
+extras, including the local video binding. Install stable Rust and the
+[GStreamer development packages](https://github.com/nominal-io/nominal-client/blob/main/video/CONTRIBUTING.md),
+then run `just install-video` before building or serving the Python docs.
+
+For Rust or streaming, run
 `rustup toolchain install 1.98.1 --profile minimal` once. These builds select that
 toolchain for the JSON format supported by `sphinx-rustdoc`.
 

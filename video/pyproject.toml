@@ -29,3 +29,14 @@ features = ["python"]
 
 [tool.maturin.target.aarch64-apple-darwin]
 macos-deployment-target = "15.0"
+
+[tool.uv]
+# Editable installs still need a rebuild when compiled inputs change.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "src/**/*.rs" },
+    { file = "build.rs" },
+    { file = "../Cargo.toml" },
+    { file = "../Cargo.lock" },
+]

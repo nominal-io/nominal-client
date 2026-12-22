@@ -1,6 +1,6 @@
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
-# Keep the checkout's native module out of the SDK's environment.
+# Use a separate environment for binding tests and tools.
 export UV_PROJECT_ENVIRONMENT := source_directory() / ".venv"
 run := "uv run --project .. --no-sync"
 tools := "uv run --directory py-nominal-streaming --project ../.. --only-group dev --locked"

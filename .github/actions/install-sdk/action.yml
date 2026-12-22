@@ -1,0 +1,33 @@
+name: Install SDK with this run's native wheels
+description: Install the locked environment once, then keep uv run from rebuilding Maturin projects.
+inputs:
+  docs:
+    description: Include documentation tools
+    default: "false"
+  editable:
+    description: Use the checked-out Python SDK
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: candidate-*-wheel
+        merge-multiple: true
+        path: ${{ runner.temp }}/wheels
+    - shell: bash
+      env:
+        DOCS: ${{ inputs.docs }}
+        EDITABLE: ${{ inputs.editable }}
+      run: |
+        set -euo pipefail
+        flags=(--locked --all-packages --all-extras)
+        if [[ "$DOCS" == true ]]; then flags+=(--group docs); fi
+        if [[ "$EDITABLE" == false ]]; then flags+=(--no-editable); fi
+        uv sync "${flags[@]}" \
+          --no-install-package nominal-streaming --no-install-package nominal-video
+        # Resolve the extra explicitly. A plain pip check ignores optional requirements.
+        uv pip install --python .venv/bin/python --no-index --only-binary :all: 'nominal[video]' \
+          "$RUNNER_TEMP"/wheels/nominal_streaming-*.whl "$RUNNER_TEMP"/wheels/nominal_video-*.whl
+        uv pip check --python .venv/bin/python
+        echo "UV_NO_SYNC=1" >> "$GITHUB_ENV"

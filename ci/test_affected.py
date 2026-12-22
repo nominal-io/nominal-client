@@ -33,7 +33,7 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(verification_jobs({"release-please-config.json"}), {"validate-release-config"})
 
     def test_mixed_changes(self) -> None:
-        """Mixing documentation and native changes does not select the released-wheel matrix."""
+        """Native consumers are selected separately from direct Python inputs."""
         native = {"rust/client/nominal/src/lib.rs", "streaming/nominal-streaming/src/lib.rs", "video/src/lib.rs"}
         self.assertEqual(verification_jobs(native), set())
         self.assertEqual(verification_jobs(native | {"python/docs/conf.py"}), {"docs"})
@@ -55,6 +55,8 @@ class VerificationTests(unittest.TestCase):
             "streaming/python.just",
             "new/input",
             ".github/workflows/build-check-test.yml",
+            ".github/workflows/sdk-wheels.yml",
+            ".github/actions/install-sdk/action.yml",
         ):
             with self.subTest(path=path):
                 self.assertEqual(verification_jobs({"python/docs/guide.md", path}), VERIFICATION)
@@ -68,13 +70,14 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(jobs("rust/client/nominal-cli/src/main.rs"), {"lint-rust", "rust", "rust-compat", "rust-docs"})
         self.assertEqual(jobs("rust/client/nominal/src/lib.rs"), {"lint-rust", "rust", "rust-compat", "rust-docs"})
         self.assertEqual(
-            jobs("streaming/nominal-streaming/src/lib.rs"), LINT_JOBS | (NATIVE_JOBS - {"video", "video-rust"})
+            jobs("streaming/nominal-streaming/src/lib.rs"),
+            LINT_JOBS | {"python"} | (NATIVE_JOBS - {"video", "video-rust"}),
         )
-        binding_checks = {"wheel", "wheel-tests"}
+        binding_checks = {"wheel", "wheel-tests", "python"}
         self.assertEqual(jobs("streaming/py-nominal-streaming/src/lib.rs"), LINT_JOBS | binding_checks | {"bindings"})
         self.assertEqual(jobs("streaming/py-nominal-streaming/tests/test.py"), {"lint-python"} | binding_checks)
         self.assertEqual(jobs("streaming/README.md"), {"streaming-docs"})
-        self.assertEqual(jobs("streaming/py-nominal-streaming/README.md"), binding_checks)
+        self.assertEqual(jobs("streaming/py-nominal-streaming/README.md"), {"wheel", "wheel-tests"})
         self.assertEqual(
             jobs("streaming/py-nominal-streaming/python/nominal_streaming/__init__.py"),
             binding_checks | {"lint-python", "streaming-docs"},
@@ -96,12 +99,12 @@ class VerificationTests(unittest.TestCase):
         for paths, expected in (
             ({"release-please-config.json"}, {"validate-release-config"}),
             ({".release-please-manifest.json"}, {"validate-release-config"}),
-            ({"LICENSE"}, {"build-packages", "docs"}),
-            ({"NOTICE"}, {"build-packages", "docs"}),
+            ({"LICENSE"}, {"build-packages", "docs", "wheel"}),
+            ({"NOTICE"}, {"build-packages", "docs", "wheel"}),
             ({"skills-lock.json"}, set()),
             (
                 {"release-please-config.json", "video/tests/check_wheel.py"},
-                {"validate-release-config", "lint-python", "video"},
+                {"validate-release-config", "lint-python", "video", "wheel"},
             ),
             ({"skills-lock.json", "new/build-input"}, LINT_JOBS | VERIFICATION | NATIVE_JOBS),
         ):
@@ -109,7 +112,8 @@ class VerificationTests(unittest.TestCase):
                 self.assertEqual(selected_jobs(paths, select(paths), main_push=False, skip_staging=False), expected)
         paths = {"skills-lock.json", "NOTICE", ".release-please-manifest.json"}
         self.assertEqual(
-            selected_jobs(paths, select(paths), main_push=True, skip_staging=False), VERIFICATION - {"docs"}
+            selected_jobs(paths, select(paths), main_push=True, skip_staging=False),
+            (VERIFICATION - {"docs"}) | {"wheel"},
         )
 
     def test_video_selection(self) -> None:
@@ -149,7 +153,7 @@ class VerificationTests(unittest.TestCase):
         """Shared recipes retain full coverage, but the video module only tests its own consumers."""
         paths = {"video/justfile", ".github/workflows/video-wheels.yml"}
         jobs = selected_jobs(paths, select(paths), main_push=False, skip_staging=False)
-        self.assertEqual(jobs, LINT_JOBS | {"video", "video-rust"})
+        self.assertEqual(jobs, LINT_JOBS | {"video", "video-rust", "wheel"})
         self.assertEqual(verification_jobs(paths | {"python/tests/conftest.py"}), {"python", "staging"})
 
     def test_video_packaging_scope(self) -> None:
@@ -159,17 +163,17 @@ class VerificationTests(unittest.TestCase):
             self.assertEqual(jobs, {"lint-python"})
         paths = {"ci/video_package.py", "python/tests/test_client.py"}
         jobs = selected_jobs(paths, select(paths), main_push=False, skip_staging=False)
-        self.assertEqual(jobs, {"lint-python", "python"})
+        self.assertEqual(jobs, {"lint-python", "python", "wheel"})
         paths = {".github/workflows/video-package.yml"}
         jobs = selected_jobs(paths, select(paths), main_push=False, skip_staging=False)
-        self.assertEqual(jobs, {"lint-config", "video", "video-rust"})
+        self.assertEqual(jobs, {"lint-config", "video", "video-rust", "wheel"})
 
     def test_event_plan(self) -> None:
         """Pushes retain baseline checks and Dependabot PRs skip only secret-dependent staging."""
         paths = {"python/docs/guide.md"}
         self.assertEqual(
             selected_jobs(paths, select(paths), main_push=True, skip_staging=False),
-            {"python", "build-packages", "validate-release-config", "staging"},
+            {"python", "build-packages", "validate-release-config", "staging", "wheel"},
         )
         full = selected_jobs(None, select(None), main_push=False, skip_staging=False)
         self.assertEqual(full, LINT_JOBS | VERIFICATION | NATIVE_JOBS)

@@ -32,8 +32,8 @@ run `cargo publish --dry-run --locked --registry crates-io -p nominal_video`.
 
 Run `just video::test` to rebuild the extension and run the Rust, Python and SDK
 video tests. The recipe uses the root `uv.lock` and `Cargo.lock` and installs the
-SDK and local binding into `video/.venv`. The root SDK environment keeps its
-published wheel.
+SDK and local binding into `video/.venv`. To include the local binding in the root SDK
+environment, run `just install-video`.
 
 To run one test file, rebuild after editing Rust and use the same environment.
 `--no-sync` keeps uv from removing the local binding.
@@ -72,8 +72,8 @@ With Maturin already on `PATH`, you can also run
 On pull requests to main and pushes to main, SDK checks select a single Linux
 x86-64 wheel for changes to video, the SDK video adapter, the shared SDK
 exceptions module or shared build inputs. Changes affecting the Rust crate
-also run `just video::test-rust` in parallel. Ordinary Python jobs keep using
-the released SDK dependencies.
+also run `just video::test-rust` in parallel. Python SDK jobs install the same Linux wheel
+alongside the streaming wheel from this checkout.
 
 Ubuntu 22.04 and 24.04 download the same wheel and run their tests in parallel.
 Both verify the installed wheel and run the SDK adapter tests. On PRs, Ubuntu
@@ -96,8 +96,8 @@ For coordinated releases, first install the staged SDK with its video extra
 and the staged wheels using normal dependency resolution. Activate that test
 environment with pytest and pytest-cov available. From the root, run
 `just video::test-installed PLATFORM_TAG WHEEL_PATH` to test the installed
-packages without modifying the environment. The ordinary candidate checks
-allow an unreleased video version ahead of the SDK pin.
+packages without modifying the environment. The standalone `test-wheel` recipe allows
+a version ahead of the SDK pin. Shared SDK checks enforce the pin.
 
 ### Rehearsing the four wheels
 

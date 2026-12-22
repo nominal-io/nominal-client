@@ -20,9 +20,16 @@ permissions:
   statuses: write
 
 jobs:
+  wheels:
+    name: Python
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sdk-wheels.yml
+
   build:
     name: Docs
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: wheels
     uses: ./.github/workflows/python-docs.yml
 
   # Deployment job
