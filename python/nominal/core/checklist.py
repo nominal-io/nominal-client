@@ -3,12 +3,9 @@ from __future__ import annotations
 import warnings
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Mapping, Protocol, Self, Sequence
+from typing import Mapping, Self, Sequence
 
-from nominal_api import (
-    scout_checklistexecution_api,
-    scout_checks_api,
-)
+from nominal_api import scout_checks_api
 
 from nominal._utils.iterator_tools import batched
 from nominal.core import _display
@@ -25,10 +22,22 @@ from nominal.core.streaming_checklist import (
     StreamingNotificationConfig,
 )
 from nominal.exceptions import NominalChecklistNotPublishedError
+from nominal.protos.checklistexecutions.v1 import checklist_executions_pb2
 from nominal.protos.datareview.v2 import data_review_pb2
-from nominal.ts import IntegralNanosecondsDuration, _to_api_duration
+from nominal.protos.types import common_pb2
+from nominal.ts import IntegralNanosecondsDuration, _to_proto_duration
 
 _LIVE_STATUS_BATCH_SIZE = 10_000
+
+
+def _streaming_asset_rids(assets: Sequence[Asset | str]) -> list[str]:
+    """Keep each configuration change in one request."""
+    if not 1 <= len(assets) <= 1_000:
+        raise ValueError("Supply between 1 and 1,000 assets per request")
+    rids = [rid_from_instance_or_string(asset) for asset in assets]
+    if len(set(rids)) != len(rids):
+        raise ValueError("Supply each asset only once")
+    return rids
 
 
 @dataclass(frozen=True)
@@ -40,7 +49,7 @@ class Checklist(HasRid, RefreshableConjureMixin[scout_checks_api.VersionedCheckl
     description: str
     properties: Mapping[str, str]
     labels: Sequence[str]
-    _clients: _Clients = field(repr=False)
+    _clients: DataReview._Clients = field(repr=False)
     author_rid: str | None = field(default=None, repr=False)
     commit_id: str | None = None
     """Loaded version ID; pass explicitly to execution to pin a review. None for unloaded manual instances."""
@@ -51,16 +60,10 @@ class Checklist(HasRid, RefreshableConjureMixin[scout_checks_api.VersionedCheckl
     commit_message: str | None = None
     """Message written when the loaded version was committed. None for unloaded manual instances."""
 
-    class _Clients(DataReview._Clients, Protocol):
-        @property
-        def checklist(self) -> scout_checks_api.ChecklistService: ...
-        @property
-        def checklist_execution(self) -> scout_checklistexecution_api.ChecklistExecutionService: ...
-
     @classmethod
     def _from_conjure(
         cls,
-        clients: _Clients,
+        clients: DataReview._Clients,
         checklist: scout_checks_api.VersionedChecklist | scout_checks_api.SearchVersionedChecklist,
     ) -> Self:
         # TODO(ritwikdixit): support draft checklists with VCS
@@ -140,7 +143,7 @@ class Checklist(HasRid, RefreshableConjureMixin[scout_checks_api.VersionedCheckl
         use `get_streaming_status` to inspect execution. It does not confirm notification delivery.
 
         Args:
-            assets: Assets or their RIDs to run this published checklist against.
+            assets: Between 1 and 1,000 distinct assets or their RIDs.
             integration_rids: Notification integration RIDs with default settings. Existing positional
                 and keyword calls remain supported but emit a deprecation warning. Pass these RIDs
                 through ``notifications`` instead.
@@ -153,7 +156,8 @@ class Checklist(HasRid, RefreshableConjureMixin[scout_checks_api.VersionedCheckl
             auto_create_events: Create events when checks fail and update them when checks recover.
 
         Raises:
-            ValueError: Both notification arguments are supplied, or a mute deadline lacks a timezone.
+            ValueError: The asset count is outside 1–1,000, an asset appears twice, both notification
+                arguments are supplied, or a mute deadline lacks a timezone.
 
         Note:
             This replaces all streaming settings for the specified assets, including existing notification
@@ -167,37 +171,49 @@ class Checklist(HasRid, RefreshableConjureMixin[scout_checks_api.VersionedCheckl
                 UserWarning,
                 stacklevel=2,
             )
+        asset_rids = _streaming_asset_rids(assets)
         if notifications is None:
             notifications = integration_rids or ()
-        self._clients.checklist_execution.execute_streaming_checklist(
-            self._clients.auth_header,
-            scout_checklistexecution_api.ExecuteChecklistForAssetsRequest(
-                assets=[rid_from_instance_or_string(asset) for asset in assets],
-                checklist=self.rid,
-                notification_configurations=[
-                    (
-                        notification
-                        if isinstance(notification, StreamingNotificationConfig)
-                        else StreamingNotificationConfig(notification)
-                    )._to_conjure()
-                    for notification in notifications
-                ],
-                evaluation_delay=_to_api_duration(evaluation_delay),
-                recovery_delay=_to_api_duration(recovery_delay),
-                auto_create_events=auto_create_events,
-            ),
+        destinations = [
+            (n if isinstance(n, StreamingNotificationConfig) else StreamingNotificationConfig(n))._to_proto()
+            for n in notifications
+        ]
+        evaluation = _to_proto_duration(evaluation_delay, common_pb2.Duration)
+        recovery = _to_proto_duration(recovery_delay, common_pb2.Duration)
+        request = checklist_executions_pb2.BatchCreateAssetStreamingConfigurationsRequest(
+            checklist_rid=self.rid,
+            asset_streaming_configurations=[
+                checklist_executions_pb2.AssetStreamingConfiguration(
+                    asset_rid=rid,
+                    notification_configurations=destinations,
+                    evaluation_delay=evaluation,
+                    recovery_delay=recovery,
+                    auto_create_events=auto_create_events,
+                )
+                for rid in asset_rids
+            ],
         )
+        with translate_grpc_errors():
+            self._clients.checklist_execution.BatchCreateAssetStreamingConfigurations(request)
 
     def get_streaming_configurations(self) -> Mapping[str, StreamingChecklistConfiguration]:
         """Fetch streaming settings keyed by asset RID.
 
         Notification destinations and workbooks are returned as RIDs without fetching those resources.
         A checklist with no streaming configuration raises the service's not-found error.
+
+        Raises:
+            ValueError: The checklist runs on more than 1,000 assets. The service cannot return
+                all configurations, so this method raises instead of returning a partial mapping.
         """
-        info = self._clients.checklist_execution.get_streaming_checklist(self._clients.auth_header, self.rid)
+        request = checklist_executions_pb2.GetStreamingChecklistRequest(checklist_rid=self.rid)
+        with translate_grpc_errors():
+            info = self._clients.checklist_execution.GetStreamingChecklist(request).streaming_checklist
+        if info.asset_streaming_configurations_truncated:
+            raise ValueError("Cannot retrieve all streaming configurations for a checklist with more than 1,000 assets")
         return {
-            asset_rid: StreamingChecklistConfiguration._from_conjure(config)
-            for asset_rid, config in info.asset_configurations.items()
+            config.asset_rid: StreamingChecklistConfiguration._from_proto(config)
+            for config in info.asset_streaming_configurations
         }
 
     def get_streaming_status(self, assets: Sequence[Asset | str]) -> Mapping[str, StreamingChecklistStatus]:
@@ -220,38 +236,48 @@ class Checklist(HasRid, RefreshableConjureMixin[scout_checks_api.VersionedCheckl
         """
         statuses: dict[str, StreamingChecklistStatus] = {}
         for asset_batch in batched(assets, _LIVE_STATUS_BATCH_SIZE):
-            request = scout_checklistexecution_api.BatchChecklistLiveStatusRequest(
-                requests=[
-                    scout_checklistexecution_api.ChecklistLiveStatusRequest(
+            request = checklist_executions_pb2.BatchGetChecklistLiveStatusesRequest(
+                streaming_checklist_assets=[
+                    checklist_executions_pb2.StreamingChecklistAsset(
                         asset_rid=rid_from_instance_or_string(asset), checklist_rid=self.rid
                     )
                     for asset in asset_batch
                 ]
             )
-            response = self._clients.checklist_execution.checklist_live_status(self._clients.auth_header, request)
+            with translate_grpc_errors():
+                response = self._clients.checklist_execution.BatchGetChecklistLiveStatuses(request)
             statuses.update(
-                (result.asset_rid, StreamingChecklistStatus._from_conjure(result.status))
-                for result in response.checklist_live_status_responses
+                (result.asset_rid, StreamingChecklistStatus._from_proto(result))
+                for result in response.checklist_live_statuses
             )
         return statuses
 
     def stop_streaming(self) -> None:
-        """Stop the checklist."""
-        self._clients.checklist_execution.stop_streaming_checklist(self._clients.auth_header, self.rid)
+        """Stop the checklist on all assets."""
+        request = checklist_executions_pb2.DeleteStreamingChecklistRequest(checklist_rid=self.rid)
+        with translate_grpc_errors():
+            self._clients.checklist_execution.DeleteStreamingChecklist(request)
 
     def stop_streaming_for_assets(self, assets: Sequence[Asset | str]) -> None:
-        """Stop the checklist for the given assets."""
-        self._clients.checklist_execution.stop_streaming_checklist_for_assets(
-            self._clients.auth_header,
-            scout_checklistexecution_api.StopStreamingChecklistForAssetsRequest(
-                assets=[rid_from_instance_or_string(asset) for asset in assets],
-                checklist=self.rid,
-            ),
+        """Stop the checklist for the given assets.
+
+        Args:
+            assets: Between 1 and 1,000 distinct assets or their RIDs.
+
+        Raises:
+            ValueError: The asset count is outside 1–1,000 or an asset appears twice.
+        """
+        request = checklist_executions_pb2.BatchDeleteAssetStreamingConfigurationsRequest(
+            checklist_rid=self.rid, asset_rids=_streaming_asset_rids(assets)
         )
+        with translate_grpc_errors():
+            self._clients.checklist_execution.BatchDeleteAssetStreamingConfigurations(request)
 
     def reload_streaming(self) -> None:
         """Reload the checklist."""
-        self._clients.checklist_execution.reload_streaming_checklist(self._clients.auth_header, self.rid)
+        request = checklist_executions_pb2.ReloadStreamingChecklistRequest(checklist_rid=self.rid)
+        with translate_grpc_errors():
+            self._clients.checklist_execution.ReloadStreamingChecklist(request)
 
     def archive(self) -> None:
         """Archive this checklist.

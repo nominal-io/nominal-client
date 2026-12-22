@@ -7,7 +7,6 @@ from time import sleep
 from typing import TYPE_CHECKING, Iterable, Protocol, Self, Sequence
 
 from nominal_api import (
-    scout_checklistexecution_api,
     scout_checks_api,
 )
 from typing_extensions import deprecated
@@ -22,6 +21,7 @@ from nominal.core._utils.pagination_tools import search_data_reviews_paginated
 from nominal.core._utils.query_tools import ArchiveStatusFilter
 from nominal.core.event import Event, _get_events
 from nominal.core.run import _get_run
+from nominal.protos.checklistexecutions.v1 import checklist_executions_pb2_grpc
 from nominal.protos.datareview.v2 import data_review_pb2, data_review_pb2_grpc
 from nominal.protos.event.v2 import event_pb2_grpc
 from nominal.protos.run.v1 import run_service_pb2_grpc
@@ -56,7 +56,7 @@ class DataReview(HasRid, RefreshableGrpcMixin[data_review_pb2.DataReview]):
         @property
         def checklist(self) -> scout_checks_api.ChecklistService: ...
         @property
-        def checklist_execution(self) -> scout_checklistexecution_api.ChecklistExecutionService: ...
+        def checklist_execution(self) -> checklist_executions_pb2_grpc.ChecklistExecutionServiceStub: ...
         @property
         def event(self) -> event_pb2_grpc.EventServiceStub: ...
         @property

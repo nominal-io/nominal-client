@@ -39,6 +39,8 @@ from nominal.core._utils.multipart import (
 from nominal.core._utils.networking import HeaderProvider, normalize_header_provider
 from nominal.core._utils.pagination_tools import (
     list_integrations_paginated,
+    list_streaming_checklists_for_asset_paginated,
+    list_streaming_checklists_paginated,
     search_assets_paginated,
     search_checklists_paginated,
     search_datasets_paginated,
@@ -118,7 +120,6 @@ from nominal.core.marking import (
 )
 from nominal.core.run import Run, _create_run, _get_run, _get_runs
 from nominal.core.secret import Secret
-from nominal.core.streaming_checklist import _iter_list_streaming_checklists
 from nominal.core.unit import Unit, _available_units
 from nominal.core.user import User
 from nominal.core.video import Video, _create_video, _get_videos
@@ -1609,8 +1610,10 @@ class NominalClient:
         Returns:
             All streaming checklist RIDs that match the provided conditions
         """
-        asset_rid = None if asset is None else rid_from_instance_or_string(asset)
-        return list(_iter_list_streaming_checklists(self._clients, asset_rid))
+        client = self._clients.checklist_execution
+        if asset is None:
+            return list(list_streaming_checklists_paginated(client))
+        return list(list_streaming_checklists_for_asset_paginated(client, rid_from_instance_or_string(asset)))
 
     def data_review_builder(self) -> DataReviewBuilder:
         return DataReviewBuilder([], [], [], _clients=self._clients)
