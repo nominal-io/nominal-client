@@ -1,0 +1,18 @@
+name: Validate PR title
+on:
+  workflow_call:
+
+jobs:
+  lint-pr-title:
+    name: Check title
+    runs-on: depot-ubuntu-24.04-small
+    timeout-minutes: 5
+    steps:
+      - name: Install commitlint
+        run: npm install -g @commitlint/cli@20 @commitlint/config-conventional@20
+      - name: Lint PR title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          printf '%s\n' "$TITLE" | commitlint --extends @commitlint/config-conventional \
+            --help-url https://www.conventionalcommits.org/
