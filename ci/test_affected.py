@@ -112,6 +112,9 @@ class VerificationTests(unittest.TestCase):
         """Known metadata adds its own checks without masking video or unknown inputs."""
         for paths, expected in (
             ({"ci/release/plan.cjs"}, {"validate-release-config"}),
+            ({"ci/release/crates_io.py"}, {"lint-python", "validate-release-config"}),
+            ({".github/workflows/publish-pypi.yml"}, {"lint-config", "build-packages", "validate-release-config"}),
+            ({".github/workflows/video-release.yml"}, {"lint-config", "validate-release-config", "video", "wheel"}),
             ({"ci/release/native.json"}, {"validate-release-config"}),
             ({"release-please-config.json"}, {"validate-release-config"}),
             ({".release-please-manifest.json"}, {"validate-release-config"}),

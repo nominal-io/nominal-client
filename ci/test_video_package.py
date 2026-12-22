@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from zipfile import ZipFile
 
-from video_package import MANIFEST, PLATFORMS, check_version, receipt, stage
+from video_package import MANIFEST, PLATFORMS, check_version, receipt, stage, verify_bundle
 
 COMMIT = "a" * 40
 VERSION = "1.2.3"
@@ -26,7 +26,7 @@ class VideoPackageTests(unittest.TestCase):
         self.output = Path(tmp.name) / "bundle"
         self.crate = self.source / "video-input-crate" / f"{STEM}.crate"
         self.crate.parent.mkdir(parents=True)
-        self.write_crate(f'[package]\nname = "nominal_video"\nversion = "{VERSION}"')
+        self.write_crate(f'[package]\nname = "nominal_video"\nversion = "{VERSION}"\nreadme = false')
         self.packages = [self.crate]
         for platform in PLATFORMS:
             self.packages.append(self.write_wheel(platform))
@@ -45,6 +45,7 @@ class VideoPackageTests(unittest.TestCase):
     def write_crate(self, manifest: str | None) -> None:
         """Produce a matching VCS stamp and digest even for a mislabeled package."""
         files = {".cargo_vcs_info.json": json.dumps({"git": {"sha1": COMMIT}, "path_in_vcs": "video"})}
+        files["Cargo.lock"] = f'[[package]]\nname = "nominal_video"\nversion = "{VERSION}"'
         if manifest is not None:
             files["Cargo.toml"] = manifest
         with tarfile.open(self.crate, "w:gz") as archive:
@@ -92,6 +93,41 @@ class VideoPackageTests(unittest.TestCase):
             self.assertEqual(item["sha256"], hashlib.sha256(content).hexdigest())
             self.assertEqual(item["size"], len(content))
 
+    def test_replay(self) -> None:
+        """A retry needs the exact original commit, manifest and payloads even for the same version."""
+        stage(self.source, self.output, COMMIT, VERSION)
+        manifest = self.output / "manifest.json"
+        digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        verify_bundle(self.output, COMMIT, VERSION, digest)
+        with self.assertRaisesRegex(ValueError, "manifest digest"):
+            verify_bundle(self.output, COMMIT, VERSION, "0" * 64)
+        with self.assertRaisesRegex(ValueError, "approved manifest"):
+            verify_bundle(self.output, "b" * 40, VERSION, digest)
+        for original in self.packages:
+            path = self.output / original.name
+            data = path.read_bytes()
+            path.write_bytes(b"!" + data[1:])
+            with self.subTest(file=path.name), self.assertRaisesRegex(ValueError, "approved manifest"):
+                verify_bundle(self.output, COMMIT, VERSION, digest)
+            path.write_bytes(data)
+
+    def test_replay_inventory(self) -> None:
+        """Refuse an extra, missing or substituted target before opening any archives."""
+        stage(self.source, self.output, COMMIT, VERSION)
+        manifest = self.output / "manifest.json"
+        digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(ValueError, "four platform"):
+            verify_bundle(self.output, COMMIT, "1.2.4", digest)
+        extra = self.output / "old.whl"
+        extra.touch()
+        with self.assertRaisesRegex(ValueError, "four platform"):
+            verify_bundle(self.output, COMMIT, VERSION, digest)
+        extra.unlink()
+        wheel = self.output / self.packages[-1].name
+        wheel.unlink()
+        with self.assertRaisesRegex(ValueError, "four platform"):
+            verify_bundle(self.output, COMMIT, VERSION, digest)
+
     def test_missing_or_extra(self) -> None:
         """A stale file cannot silently replace a missing platform."""
         wheel = self.packages[-1]
@@ -117,7 +153,7 @@ class VideoPackageTests(unittest.TestCase):
         other = "b" * 40
         for path in self.packages:
             path.with_name("source.json").write_text(json.dumps(receipt(path, other)))
-        with self.assertRaisesRegex(ValueError, "crate source"):
+        with self.assertRaisesRegex(ValueError, "Wrong source"):
             stage(self.source, self.output, other, VERSION)
 
     def test_conflicting_version(self) -> None:

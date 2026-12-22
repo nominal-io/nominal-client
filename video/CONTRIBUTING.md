@@ -130,3 +130,43 @@ each filename, size and digest before installation.
 
 For promotion retries, download the original bundle by artifact ID. The
 coordinator owns staged dependency installation, approval and publishing.
+
+### Rehearse the release handoff
+
+Use **Rehearse video release** on `main` after the SDK video extra and
+`video/Cargo.toml` agree. From a checkout of that revision, run
+
+```sh
+version=$(python3 -c 'import tomllib; print(tomllib.load(open("video/Cargo.toml", "rb"))["package"]["version"])')
+gh workflow run video-release.yml --ref main -f version="$version"
+```
+
+The version is an assertion, not an override. The run packages the exact
+main commit, tests the four wheels and downloads the resulting bundle by
+artifact ID. It checks the manifest digest, package identities and archived
+Cargo lock before installing the Linux x86-64 wheel with a non-editable SDK.
+Streaming builds from the same checkout. This checks the video handoff only.
+A coordinated release must also test all selected SDK and native wheels together.
+
+Two optional inputs add checks to the same run.
+
+- `-f live=true` uses the staging credentials to send a test pattern in two
+  sessions. It requires WHIP credential refresh and verifies that the segments
+  land in one series. The fixture archives its temporary dataset. This does
+  not exercise a physical camera or an unexpected network disconnect.
+- `-f registries=true` compares the bundle with crates.io and PyPI. Use it for
+  a new version or an exact retry. A rebuild of a version already published by
+  the legacy repository can legitimately differ and will fail this check.
+  A missing version may reflect registry lag. Recheck before promotion.
+
+Save the run URL, artifact ID, main SHA and manifest digest from the summary.
+To repeat acceptance, rerun only **Verify and install the staged bundle** in
+the original run. A new dispatch rebuilds the packages. Stop if the original
+artifact is unavailable or any hash differs.
+
+The rehearsal cannot push tags, publish files or create GitHub Releases.
+Keep the legacy publisher active until the coordinator verifies the exact
+main commit and the staged SDK installation, establishes ownership of
+`nominal_video` on crates.io and transfers PyPI trust for `nominal-video`.
+Only the coordinator should create `video-vX.Y.Z` and attach the verified
+assets after confirming both registries.

@@ -1,0 +1,107 @@
+name: Rehearse video release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Expected version in video/Cargo.toml on main
+        required: true
+        type: string
+      live:
+        description: Create a temporary staging dataset and require WHIP credential refresh
+        type: boolean
+        default: false
+      registries:
+        description: Require missing or byte-identical files on crates.io and PyPI
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    # The reusable workflow rejects other repositories, refs, revisions and versions.
+    uses: ./.github/workflows/video-package.yml
+    with:
+      commit: ${{ github.sha }}
+      version: ${{ inputs.version }}
+
+  accept:
+    name: Verify and install the staged bundle
+    needs: package
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 25
+    env:
+      ARTIFACT_ID: ${{ needs.package.outputs.artifact-id }}
+      DIGEST: ${{ needs.package.outputs.manifest-sha256 }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require the bundle from this run
+        env:
+          NAME: ${{ needs.package.outputs.artifact-name }}
+          MANIFEST: ${{ needs.package.outputs.manifest }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$NAME" == "video-packages-$GITHUB_SHA" ]]
+          [[ -n "$MANIFEST" && "$(printf %s "$MANIFEST" | sha256sum | cut -d' ' -f1)" == "$DIGEST" ]]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/bundle
+      - name: Verify all five payloads before installing any of them
+        run: |
+          python3 ci/video_package.py verify-bundle "$GITHUB_SHA" "$RUNNER_TEMP/bundle" \
+            --version="$VERSION" --sha256="$DIGEST"
+          {
+            echo "### Video $VERSION at $GITHUB_SHA"
+            echo "Artifact $ARTIFACT_ID · Manifest SHA-256 $DIGEST"
+            echo "Registry comparison requested: ${{ inputs.registries }} · Live staging requested: ${{ inputs.live }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare candidate hashes with published files
+        if: inputs.registries
+        run: python3 ci/release/video_registries.py "$RUNNER_TEMP/bundle/manifest.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+          enable-cache: false
+          python-version: "3.11"
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+          rustflags: ""
+      - name: Install GStreamer and the non-editable SDK with the staged video wheel
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-nice gstreamer1.0-x
+          uv sync --locked --no-editable --extra video --no-install-package nominal-video
+          wheel="$RUNNER_TEMP/bundle/nominal_video-$VERSION-cp311-abi3-manylinux_2_35_x86_64.whl"
+          uv pip install --no-index --only-binary :all: 'nominal[video]' "$wheel"
+          uv pip check
+          .venv/bin/python -I video/tests/check_wheel.py manylinux_2_35_x86_64 --installed "$wheel" --suite smoke
+      - name: Require live WHIP refresh and channel continuity in staging
+        if: inputs.live && github.ref == 'refs/heads/main' && github.repository == 'nominal-io/nominal-client'
+        env:
+          NOMINAL_E2E_TOKEN: ${{ secrets.E2E_NOMINAL_STAGING_API_KEY }}
+          NOMINAL_E2E_WORKSPACE_RID: ${{ secrets.E2E_NOMINAL_STAGING_WORKSPACE_RID }}
+        run: |
+          .venv/bin/nom config profile add video-rehearsal \
+            --base-url https://api-staging.gov.nominal.io/api \
+            --workspace-rid "${NOMINAL_E2E_WORKSPACE_RID:?Missing staging workspace}" \
+            --token "${NOMINAL_E2E_TOKEN:?Missing staging key}" --validate
+          unset NOMINAL_E2E_TOKEN NOMINAL_E2E_WORKSPACE_RID
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE/.venv/bin/python" -I -m pytest --import-mode=importlib --no-cov \
+            --profile video-rehearsal --temporary-api-key --junitxml=whip.xml \
+            "$GITHUB_WORKSPACE/python/tests/e2e/test_video_stream.py::test_refreshed_stream_lands_in_the_same_series"
+          python3 - <<'PYTHON'
+          import xml.etree.ElementTree as ET
+          tests = ET.parse("whip.xml").findall(".//testcase")
+          if len(tests) != 1 or tests[0].find("skipped") is not None:
+              raise SystemExit("The live WHIP test must run and pass")
+          PYTHON
