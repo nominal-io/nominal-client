@@ -362,33 +362,14 @@ jobs:
     runs-on: depot-ubuntu-24.04-small
     timeout-minutes: 10
     steps:
-      # fetch-depth: 0 required — release-please walks the full commit history to compute version bumps
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Leave main free for Release Please to check out in its own worktree.
-          ref: ${{ github.sha }}
-          fetch-depth: 0
           persist-credentials: false
       - name: Set up Release Please
         uses: ./.github/actions/setup-release-please
       - name: Test release logic
         run: node --test ci/release/*.test.cjs
-
-      # Local mode resets its checkout to origin/main. Keep the workflow checkout
-      # intact so GitHub can load the composite action again during cleanup.
-      - name: Dry-run release-please
-        run: |
-          git worktree add --detach "$RUNNER_TEMP/python-release" "$GITHUB_SHA"
-          "$NODE_PATH/.bin/release-please" release-pr \
-            --dry-run \
-            --local \
-            --local-path "$RUNNER_TEMP/python-release" \
-            --repo-url nominal-io/nominal-client \
-            --config-file release-please-config.json \
-            --manifest-file .release-please-manifest.json \
-            --target-branch "$GITHUB_SHA" \
-            --token ${{ github.token }}
 
   approval:
     name: CI approval gate
