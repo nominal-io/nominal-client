@@ -130,6 +130,8 @@ pub enum Error {
     #[error("ingest error: {details}")]
     Ingest { details: String },
 
+    #[error("TLS error: {details}")]
+    Tls { details: String },
     #[error("unexpected API response: missing required field '{field}'")]
     UnexpectedResponse { field: &'static str },
 
