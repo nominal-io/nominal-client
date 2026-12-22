@@ -111,8 +111,8 @@ impl PyNominalDatasetStream {
     fn push_one(&self, py: Python<'_>, ch: ChannelDescriptor, points: PointsType) -> PyResult<()> {
         self.check_accepting()?;
         let stream = self.stream()?;
-        py.detach(|| stream.enqueue(&ch, points));
-        Ok(())
+        py.detach(|| stream.enqueue(&ch, points))
+            .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))
     }
 
     /// Push many channels' points into the stream as one unit, releasing the GIL for the call.
@@ -123,8 +123,8 @@ impl PyNominalDatasetStream {
     ) -> PyResult<()> {
         self.check_accepting()?;
         let stream = self.stream()?;
-        py.detach(|| stream.enqueue_many(entries));
-        Ok(())
+        py.detach(|| stream.enqueue_many(entries))
+            .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))
     }
 }
 
@@ -277,11 +277,11 @@ impl PyNominalDatasetStream {
         &self,
         py: Python<'_>,
         channel_name: &str,
-        timestamp: u64,
+        timestamp: i64,
         value: &Bound<'_, PyAny>,
         tags: Option<HashMap<String, String>>,
     ) -> PyResult<()> {
-        let ts = parse_timestamp(timestamp);
+        let ts = timestamp.into_timestamp();
         let ch = description_with_tags(channel_name, tags);
         self.push_one(py, ch, extract_single_points(ts, value)?)
     }
@@ -304,11 +304,11 @@ impl PyNominalDatasetStream {
     pub fn enqueue_from_dict(
         &self,
         py: Python<'_>,
-        timestamp: u64,
+        timestamp: i64,
         channel_values: &Bound<'_, PyDict>,
         tags: Option<HashMap<String, String>>,
     ) -> PyResult<()> {
-        let ts = parse_timestamp(timestamp);
+        let ts = timestamp.into_timestamp();
         let start = self
             .builder
             .opts
@@ -356,7 +356,7 @@ impl PyNominalDatasetStream {
         &self,
         py: Python<'_>,
         channel_name: &str,
-        timestamp: u64,
+        timestamp: i64,
         value: &Bound<'_, PyAny>,
         tags: Option<HashMap<String, String>>,
     ) -> PyResult<()> {
@@ -364,7 +364,7 @@ impl PyNominalDatasetStream {
         kwargs.set_item("allow_nan", false)?;
         let json_string: String = json_dumps(py)?.call((value,), Some(&kwargs))?.extract()?;
 
-        let ts = parse_timestamp(timestamp);
+        let ts = timestamp.into_timestamp();
         let ch = description_with_tags(channel_name, tags);
         self.push_one(py, ch, single_struct(ts, json_string))
     }
@@ -377,11 +377,11 @@ impl PyNominalDatasetStream {
         &self,
         py: Python<'_>,
         channel_name: &str,
-        timestamp: u64,
+        timestamp: i64,
         value: Vec<f64>,
         tags: Option<HashMap<String, String>>,
     ) -> PyResult<()> {
-        let ts = parse_timestamp(timestamp);
+        let ts = timestamp.into_timestamp();
         let ch = description_with_tags(channel_name, tags);
         self.push_one(py, ch, single_double_array(ts, value))
     }
@@ -394,11 +394,11 @@ impl PyNominalDatasetStream {
         &self,
         py: Python<'_>,
         channel_name: &str,
-        timestamp: u64,
+        timestamp: i64,
         value: Vec<String>,
         tags: Option<HashMap<String, String>>,
     ) -> PyResult<()> {
-        let ts = parse_timestamp(timestamp);
+        let ts = timestamp.into_timestamp();
         let ch = description_with_tags(channel_name, tags);
         self.push_one(py, ch, single_string_array(ts, value))
     }
