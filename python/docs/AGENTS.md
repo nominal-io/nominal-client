@@ -36,7 +36,7 @@
   - `examples/` pages belong to Examples, `ref/` pages to Reference, everything else to Guides.
   - Keep each captioned root toctree within one section.
 - Keep retired public URLs in `src/redirects.txt`. `sphinxext.rediraffe` builds the redirects, keeping query strings and section anchors. The entries record moved URLs, not an API inventory.
-- `_static/custom.css` keeps recordings within the content column. The shared theme owns all other styling.
+- `_static/custom.css` keeps recordings within the content column. The shared theme owns all other styling, with one exception: the landing page's "Join us on Discord" link, until it moves into the theme ([nominal-sphinx-theme#80](https://github.com/nominal-io/nominal-sphinx-theme/issues/80)).
 
 ## Guides
 

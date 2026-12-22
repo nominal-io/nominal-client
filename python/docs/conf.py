@@ -214,7 +214,8 @@ html_sidebars = {"**": ["sidebars/localtoc.html", "sidebars/contribute.html"]}
 html_theme_options = theme_options(
     github_url="https://github.com/nominal-io/nominal-client",
     toctree_maxdepth=1,
-    nav_socials=["github"],
+    discord_url="https://discord.gg/9jsv3SreJA",
+    nav_socials=["github", "discord"],
     nav_links=[
         {"title": "Guides", "url": "index"},
         {"title": "Examples", "url": "examples/index"},
