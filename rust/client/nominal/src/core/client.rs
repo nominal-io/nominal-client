@@ -22,6 +22,7 @@ const DEFAULT_BASE_URL: &str = "https://api.gov.nominal.io/api";
 #[derive(Clone)]
 pub struct NominalClient {
     client: ConjureClient,
+    mutation_client: ConjureClient,
     runtime: Arc<ConjureRuntime>,
     token: BearerToken,
     workspace_rid: Option<WorkspaceRid>,
@@ -195,6 +196,9 @@ impl NominalClient {
             &self.runtime,
             self.token.clone(),
             self.workspace_rid.clone(),
+            self.extractors(),
+            api_base_url_to_app_base_url(&self.base_url),
+            self.mutation_client.clone(),
         )
     }
 }
@@ -255,7 +259,8 @@ impl NominalClientBuilder {
                 reason: e.to_string(),
             })?;
         let bearer_token = create_bearer_token(&self.token)?;
-        let client = create_client(&self.base_url, &user_agent)?;
+        let client = create_client(&self.base_url, &user_agent, 4)?;
+        let mutation_client = create_client(&self.base_url, &user_agent, 0)?;
         let grpc = crate::core::grpc::GrpcConnection::connect_lazy(
             &self.base_url,
             &bearer_token,
@@ -268,6 +273,7 @@ impl NominalClientBuilder {
             .transpose()?;
         Ok(NominalClient {
             client,
+            mutation_client,
             runtime: Arc::new(ConjureRuntime::default()),
             token: bearer_token,
             workspace_rid,
@@ -283,7 +289,7 @@ fn create_bearer_token(token: &str) -> Result<BearerToken> {
     })
 }
 
-fn create_client(url: &str, user_agent: &ProductAgent) -> Result<ConjureClient> {
+fn create_client(url: &str, user_agent: &ProductAgent, max_retries: u32) -> Result<ConjureClient> {
     let uri = url.try_into().map_err(|e| Error::InvalidServiceUrl {
         url: url.to_string(),
         reason: format!("{e:?}"),
@@ -296,6 +302,7 @@ fn create_client(url: &str, user_agent: &ProductAgent) -> Result<ConjureClient> 
             user_agent.version(),
         )))
         .uri(uri)
+        .max_num_retries(max_retries)
         .build()?;
     Ok(ConjureClient::new(client))
 }
