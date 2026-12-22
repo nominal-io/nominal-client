@@ -264,7 +264,7 @@ def selected_jobs(paths: set[str] | None, checks: Checks, *, main_push: bool, sk
         jobs.add("bindings")
     if checks.binding or "streaming/py-nominal-streaming/README.md" in paths:
         jobs.add("wheel-tests")
-    if checks.binding:
+    if checks.binding or any(path.startswith("video/python/") for path in paths):
         jobs.add("python")
 
     jobs.update(video_jobs(paths, checks))
