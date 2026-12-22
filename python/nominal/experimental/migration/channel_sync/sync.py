@@ -42,7 +42,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 import polars as pl
 
@@ -78,6 +78,9 @@ ONE_HOUR_NS = 3_600_000_000_000
 # The exporter returns epoch timestamps as Float64, which rounds nanoseconds and which write streams
 # reject. ISO 8601 keeps every nanosecond; _stream_file converts it back to integers.
 _TIMESTAMP_TYPE: Literal["iso_8601"] = "iso_8601"
+
+
+Phase = Literal["all", "plan", "download", "stream"]
 
 
 @dataclass(frozen=True)
@@ -126,7 +129,7 @@ class ChannelSyncOptions:
     output_dir: Path | None = None
     """Directory for exported CSVs; a temporary directory is used (and cleaned up) when omitted.
     Required when ``phase`` is ``"download"`` or ``"stream"`` (those phases must persist/read files)."""
-    phase: Literal["all", "plan", "download", "stream"] = "all"
+    phase: Phase = "all"
     """Which stage(s) to run. ``"all"`` (default) detects, downloads+streams (pipelined), then settles
     and re-detects/retries. ``"plan"`` only detects and reports what would sync. ``"download"`` detects
     and exports the missing ranges to ``output_dir`` without streaming (files are kept). ``"stream"``
@@ -134,8 +137,8 @@ class ChannelSyncOptions:
     single-stage phases run once with no settle/retry loop, and compose across separate invocations."""
     stream_skip_covered_buckets: bool = True
     """Stream-phase gate: before streaming, count the destination per bucket and skip any file rows
-    in buckets the destination already fully covers (``dest_count >= that bucket's row count in the
-    file``). Detection's shortfall rule over-downloads when the *source* holds overlapping duplicate
+    in buckets the destination already fully covers (``dest_count >= that bucket's row count across
+    the files``). Detection's shortfall rule over-downloads when the *source* holds overlapping duplicate
     ingest sessions (per-bucket counts sum across matching series, so a duplicated source reads as
     "short" against a complete destination) -- without this gate, streaming those buckets would
     append duplicate points. The downloaded files hold merged/deduplicated data, so the comparison
@@ -145,6 +148,11 @@ class ChannelSyncOptions:
     """If set, only channels whose names are in this set are processed. All others are skipped before
     detection and download. Used internally by :func:`sync_missing_channel_data_for_tag_filters` with
     ``expand_underconstrained=True`` to route each channel to exactly one fully-constraining filter pass."""
+
+    def __post_init__(self) -> None:
+        """Reject an unknown phase, which would otherwise run a full sync."""
+        if self.phase not in get_args(Phase):
+            raise ValueError(f"phase must be one of {get_args(Phase)}, got {self.phase!r}")
 
 
 @dataclass(frozen=True)
@@ -168,6 +176,10 @@ class ChannelSyncReport:
     """Channels that started short and ended fully filled."""
     points_streamed: int = 0
     still_short: list[StillShort] = field(default_factory=list)
+    unverified: list[str] = field(default_factory=list)
+    """Channels that hold data on both sides but could not be counted on one of them, so the sync cannot
+    tell whether the destination is complete. Data is not streamed again to a channel that cannot be
+    counted in the destination, because that would append duplicates."""
     planned_ranges: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
     """For ``phase="plan"``: ``{channel_name: [(start, end), ...]}`` of the missing ranges that a full
     run would sync. Empty for the other phases."""
@@ -459,12 +471,15 @@ def sync_missing_channel_data(  # noqa: PLR0912, PLR0915 - linear phase dispatch
     non_precise = {name for name, counts in source_counts.items() if not counts.precise or counts.high_cardinality}
     # When destination is None, _detect_missing treats it as empty: any source bucket with data > 0
     # is flagged as missing, so channels with zero source data are silently skipped.
-    missing = _detect_missing(source_counts, destination_dataset, start, end, options)
+    missing, unverified = _detect_missing(source_counts, destination_dataset, start, end, options)
 
     report.channels_missing = len(missing)
-    report.channels_already_present = sorted(set(source_counts) - set(missing))
+    report.channels_already_present = sorted(set(source_counts) - set(missing) - unverified)
+    report.unverified = sorted(unverified)
+    if unverified:
+        logger.warning("Cannot verify that %d channel(s) are complete: %s", len(unverified), report.unverified)
     if not missing:
-        logger.info("Destination is already complete over the window; nothing to sync")
+        logger.info("Found no missing data over the window; nothing to sync")
         return report
 
     # phase="plan": report what a full run would sync and stop before touching the destination.
@@ -492,7 +507,7 @@ def sync_missing_channel_data(  # noqa: PLR0912, PLR0915 - linear phase dispatch
         _stream_missing(handler, destination_dataset, missing, source_by_name, non_precise, options, download_only=True)
         # Trust nothing: verify the files on disk actually cover every detected-short bucket, and
         # surface what they don't in the report (the retry loop can bottom out and leave holes).
-        report.still_short.extend(_reconcile_downloaded_files(missing, options))
+        report.still_short.extend(_reconcile_downloaded_files(missing, source_counts, source_by_name, options))
         if report.still_short:
             affected = sorted({s.channel for s in report.still_short})
             logger.warning(
@@ -528,8 +543,10 @@ def _sync_and_retry(
     report: ChannelSyncReport,
 ) -> None:
     """Stream the missing ranges, then settle + re-detect + re-stream until nothing is short or retries
-    are exhausted. Mutates ``report`` (points_streamed, channels_synced, still_short).
+    are exhausted. Mutates ``report`` (points_streamed, channels_synced, still_short, unverified).
     """
+    initially_missing = set(missing)
+    unverified = set(report.unverified)
     for attempt in range(options.max_retries + 1):
         if attempt == 0:
             logger.info("Syncing %d channel(s) with missing data", len(missing))
@@ -547,11 +564,16 @@ def _sync_and_retry(
             time.sleep(options.settle_seconds)
 
         retry_channels = [source_by_name[name] for name in missing]
-        missing = _detect_missing(source_counts, destination_dataset, start, end, options, only=retry_channels)
+        unverified -= set(missing)
+        missing, still_unverified = _detect_missing(
+            source_counts, destination_dataset, start, end, options, only=retry_channels
+        )
+        unverified |= still_unverified
         if not missing:
             break
 
-    report.channels_synced = report.channels_missing - len(missing)
+    report.unverified = sorted(unverified)
+    report.channels_synced = len(initially_missing - set(missing) - unverified)
     base_tags = dict(options.tags or {})
     for name, ranges in missing.items():
         for time_range in ranges:
@@ -573,8 +595,12 @@ def _detect_missing(
     end: IntegralNanosecondsUTC,
     options: ChannelSyncOptions,
     only: Sequence[Channel] | None = None,
-) -> dict[str, list[tuple[int, int]]]:
-    """Return ``{channel_name: missing_ranges}`` for channels short in the destination.
+) -> tuple[dict[str, list[tuple[int, int]]], set[str]]:
+    """Return ``{channel_name: missing_ranges}`` and the names of channels that cannot be verified.
+
+    A channel is unverified when it could not be counted on one side but holds data on both. An
+    uncountable destination reads as empty the first time. On a retry its data has already been
+    streamed, and streaming it again would append duplicates, so it is only reported.
 
     ``only`` restricts the comparison to the given channels (used on retries); otherwise every
     channel in ``source_counts`` is checked. Destination channels are looked up fresh each call so
@@ -614,20 +640,26 @@ def _detect_missing(
                 on_advance=advance,
                 # A presence probe is anti-conservative on the destination: any data at all (e.g.
                 # recent live ingest) would read as "every bucket covered" and silently mask real
-                # gaps. Treat imprecisely-countable destination channels as empty instead -- the
-                # worst case becomes a re-download, never a silent skip.
+                # gaps. Treat imprecisely-countable destination channels as empty instead.
                 presence_fallback="empty",
             )
 
     missing: dict[str, list[tuple[int, int]]] = {}
+    unverified: set[str] = set()
     for name in scope_names:
         src = source_counts[name]
         # Channel absent in the destination (not in dest_counts) -> zero data everywhere.
-        dest = dest_counts.get(name) or ChannelBucketCounts(name, {}, src.precise)
+        dest = dest_counts.get(name) or ChannelBucketCounts(name, {}, precise=True)
+        if not dest.precise:
+            unverified.add(name)
+            if only is not None:
+                continue
+        elif not src.precise and any(n and dest.counts.get(b) for b, n in src.counts.items()):
+            unverified.add(name)
         short = shortfall_buckets(src, dest)
         if short:
             missing[name] = _clip_ranges(merge_bucket_ranges(short, options.bucket), start, end)
-    return missing
+    return missing, unverified
 
 
 def _buckets_in_range(range_start: int, range_end: int, bucket: IntegralNanosecondsUTC) -> int:
@@ -698,9 +730,10 @@ def _stream_missing(
         for group_idx, (signature, channels) in enumerate(groups.items())
         for range_start, range_end in signature
     ]
+    # Indexes continue after the groups: they name the files, so the two kinds must not share one.
     fallback_tasks = [
         (ch_idx, channel, range_start, range_end)
-        for ch_idx, (channel, ranges) in enumerate(fallback)
+        for ch_idx, (channel, ranges) in enumerate(fallback, start=len(groups))
         for range_start, range_end in ranges
     ]
 
@@ -781,63 +814,56 @@ def _stream_missing(
 
 def _reconcile_downloaded_files(
     missing: Mapping[str, list[tuple[int, int]]],
+    source_counts: Mapping[str, ChannelBucketCounts],
+    source_by_name: Mapping[str, Channel],
     options: ChannelSyncOptions,
 ) -> list[StillShort]:
     """Verify the files in ``output_dir`` cover every detected-short bucket; return what they don't.
 
     The download loop retries failures, but retries can bottom out (a single-bucket export that keeps
-    failing is left short) -- this pass makes those holes loud instead of trusting the loop. Each
-    downloaded file's time span comes from its name (``sync_<start>_<end>_...``) and its channels from
-    the CSV header; a short bucket counts as covered when any file containing the channel overlaps it.
+    failing is left short) -- this pass makes those holes loud instead of trusting the loop. A short
+    bucket is covered when the files hold at least one point for the channel in it. A channel that was
+    only probed for presence may have no source data in some buckets, so one point covers its range.
 
     Returns:
         One :class:`StillShort` per (channel, contiguous uncovered range), empty when fully covered.
     """
     assert options.output_dir is not None
-    bucket = int(options.bucket)
-
-    files = sorted(options.output_dir.glob("sync_*.csv.gz"))
-
-    def _spans_entry(path: Path) -> tuple[list[str], tuple[int, int]] | None:
-        parts = path.name.split("_")
-        try:
-            span = (int(parts[1]), int(parts[2]))
-        except (IndexError, ValueError):
-            return None
-        try:
-            with gzip.open(path, "rt") as fh:
-                header = fh.readline().strip()
-        except OSError:
-            logger.warning("Unreadable downloaded file skipped during reconciliation: %s", path)
-            return None
-        return _csv_header_channel_names(header), span
-
-    spans_by_channel: dict[str, list[tuple[int, int]]] = {}
-    with ThreadPoolExecutor(max_workers=max(4, options.download_workers)) as pool:
-        for entry in pool.map(_spans_entry, files):
-            if entry is None:
-                continue
-            names, span = entry
-            for name in names:
-                spans_by_channel.setdefault(name, []).append(span)
+    type_by_name = {name: dt for name in missing if (dt := source_by_name[name].data_type) is not None}
+    rows = _count_file_rows(sorted(options.output_dir.glob("sync_*.csv.gz")), type_by_name, options.bucket)
 
     still: list[StillShort] = []
     tags = dict(options.tags or {})
     for name, ranges in missing.items():
-        spans = sorted(spans_by_channel.get(name, []))
-        uncovered: list[int] = []
-        idx = 0
-        for range_start, range_end in sorted(ranges):
-            for b in _iter_bucket_starts(range_start, range_end, bucket):
-                # Spans and buckets are both sorted: walk the span pointer forward past spans that
-                # end at or before this bucket, then check the current span for overlap.
-                while idx < len(spans) and spans[idx][1] <= b:
-                    idx += 1
-                if not (idx < len(spans) and spans[idx][0] < b + bucket):
-                    uncovered.append(b)
-        for urs, ure in merge_bucket_ranges(uncovered, bucket):
-            still.append(StillShort(name, tags, (urs, ure)))
+        downloaded = rows.get(name, {})
+        for range_start, range_end in ranges:
+            uncovered = [b for b in _iter_bucket_starts(range_start, range_end, options.bucket) if b not in downloaded]
+            if not source_counts[name].precise and len(uncovered) < _buckets_in_range(
+                range_start, range_end, options.bucket
+            ):
+                continue
+            holes = _clip_ranges(merge_bucket_ranges(uncovered, options.bucket), range_start, range_end)
+            still.extend(StillShort(name, tags, hole) for hole in holes)
     return still
+
+
+def _count_file_rows(
+    paths: Sequence[Path], type_by_name: Mapping[str, ChannelDataType], bucket: IntegralNanosecondsUTC
+) -> dict[str, dict[int, int]]:
+    """Count the points per channel and bucket across exported files. Buckets without points are omitted."""
+    totals: dict[str, dict[int, int]] = {}
+    for path in paths:
+        try:
+            frame, time_col, data_columns = _read_export(path, type_by_name)
+        except Exception:
+            logger.warning("Could not read exported file %s; ignoring it", path, exc_info=True)
+            continue
+        starts = frame[time_col] // int(bucket) * int(bucket)
+        for name in data_columns:
+            channel_totals = totals.setdefault(name, {})
+            for bucket_start, count in starts.filter(frame[name].is_not_null()).value_counts().iter_rows():
+                channel_totals[bucket_start] = channel_totals.get(bucket_start, 0) + count
+    return totals
 
 
 def _export_and_stream(
@@ -852,10 +878,14 @@ def _export_and_stream(
     *,
     skip_rate_estimation: bool = False,
     group_idx: int = 0,
+    stream_after_export: bool = False,
 ) -> int:
     """Export ``channels`` over ``[range_start, range_end)`` to CSV, streaming each file the instant it
     finishes downloading. Returns points streamed; **re-raises** any whole-export failure so callers can
     decide how to handle it. A single-file *streaming* failure is non-fatal (logged, range left short).
+
+    ``stream_after_export`` holds every file back until the whole export succeeds. A caller that exports
+    the range again after a failure needs it, or the points of the finished files would stream twice.
 
     ``on_file_complete`` fires serially from the export's download-driving thread (no locking needed);
     ``advance`` (when given) moves the shared bar by the slices each file covers as it streams. When
@@ -896,9 +926,12 @@ def _export_and_stream(
             tags=options.tags,
             timestamp_type=_TIMESTAMP_TYPE,
             file_prefix=f"sync_{range_start}_{range_end}_g{group_idx:04d}",
-            on_file_complete=_on_file_complete,
+            on_file_complete=None if stream_after_export else _on_file_complete,
             skip_rate_estimation=skip_rate_estimation,
         )
+        if stream_after_export:
+            for path in paths:
+                _on_file_complete(path)
     # Download-only ranges come straight from detection, so source data exists by construction: an
     # export that produced no file is always a failure (observed cause: a transient estimation miss
     # makes the planner "see" no data and return silently). Raise so the halving caller retries.
@@ -965,7 +998,7 @@ def _export_and_stream_halving(
 
     On any whole-export failure (backend timeout on a dense request, a transient no-file return, a
     dropped connection) the range splits at a bucket-aligned midpoint and each half retries -- a
-    retry-with-backoff that also discovers a workable request size by trial. Bottoms out at one
+    retry that also discovers a workable request size by trial. Bottoms out at one
     ``bucket``: a single-bucket export that still fails is left short (logged; the download phase's
     post-download reconciliation reports it).
     """
@@ -981,6 +1014,7 @@ def _export_and_stream_halving(
             advance,
             skip_rate_estimation=skip_rate_estimation,
             group_idx=group_idx,
+            stream_after_export=True,
         )
     except Exception as exc:
         if _buckets_in_range(range_start, range_end, options.bucket) == 1:
@@ -1083,6 +1117,13 @@ def _stream_from_dir(
         logger.warning("No exported CSVs found in %s; nothing to stream", output_dir)
         return 0
 
+    covered: dict[str, set[int]] = {}
+    if dest_counts is not None:
+        # An export can split a bucket across files, so compare the destination with their total.
+        for name, rows in _count_file_rows(files, type_by_name, options.bucket).items():
+            channel_dest = dest_counts.get(name, {})
+            covered[name] = {b for b, count in rows.items() if channel_dest.get(b, 0) >= count}
+
     logger.info("Streaming %d file(s) from %s", len(files), output_dir)
     points = 0
     skipped = 0
@@ -1098,7 +1139,7 @@ def _stream_from_dir(
                     type_by_name,
                     options.tags,
                     options.bucket,
-                    dest_counts=dest_counts,
+                    covered=covered,
                 )
                 points += streamed
                 skipped += file_skipped
@@ -1116,16 +1157,23 @@ def _stream_from_dir(
 def _polars_dtype(data_type: ChannelDataType) -> pl.DataType:
     """Map a channel data type to the polars dtype used to force the CSV re-read schema.
 
-    STRING channels are read as strings (so numeric-looking labels stay strings). All numeric
-    channels -- including ``INT`` -- are read as ``Float64``: a channel's declared type cannot be
-    trusted to match its exported values (an ``INT``-typed channel may export floats), and forcing
-    ``Int64`` would fail to parse such a file. Forcing ``Float64`` also keeps a ``DOUBLE`` channel
-    whose values happen to look integral from being inferred (and re-created in the destination) as
-    an integer. Genuinely-integral ``INT`` values are re-cast back to ``int`` at enqueue time.
+    STRING channels are read as strings (so numeric-looking labels stay strings). ``INT`` channels are
+    too, and :func:`_parse_int_sample` parses each value: an ``INT``-typed channel may export floats,
+    which ``Int64`` cannot parse, and ``Float64`` rounds integers beyond 2**53. ``Float64`` keeps a
+    ``DOUBLE`` channel whose values look integral from being inferred as an integer.
     """
-    if data_type == ChannelDataType.STRING:
+    if data_type in (ChannelDataType.STRING, ChannelDataType.INT):
         return pl.String()
     return pl.Float64()
+
+
+def _parse_int_sample(text: str) -> int | float:
+    """Parse one exported value of an INT channel, keeping a fractional value as a float."""
+    try:
+        return int(text)
+    except ValueError:
+        value = float(text)
+        return int(value) if value.is_integer() else value
 
 
 def _to_epoch_nanos(timestamps: pl.Series) -> pl.Series:
@@ -1135,32 +1183,15 @@ def _to_epoch_nanos(timestamps: pl.Series) -> pl.Series:
     return timestamps.str.to_datetime(time_unit="ns", time_zone="UTC").dt.epoch("ns")
 
 
-def _stream_file(
-    stream: DataStream | None,
-    path: Path,
-    type_by_name: Mapping[str, ChannelDataType],
-    tags: Mapping[str, str] | None,
-    bucket: IntegralNanosecondsUTC,
-    dest_counts: Mapping[str, Mapping[int, int]] | None = None,
-) -> tuple[int, int, int]:
-    """Re-read one exported gzipped CSV and enqueue every non-null point into ``stream``.
+def _read_export(path: Path, type_by_name: Mapping[str, ChannelDataType]) -> tuple[pl.DataFrame, str, list[str]]:
+    """Read one exported gzipped CSV.
 
     The file is a wide CSV: one timestamp column (ISO 8601, or integer epoch nanoseconds in
-    hand-prepared files) plus one column per channel.
-    The timestamp column is the single column that is not a known channel name. Channel columns are
-    parsed with their source data type so values stream up with the correct type.
+    hand-prepared files) plus one column per channel. The timestamp column is the single column that is
+    not a known channel name.
 
-    When ``stream`` is ``None`` the file is read and measured but not enqueued (download-only mode):
-    the returned point count reflects what *would* stream, and the slice count still advances the bar.
-
-    When ``dest_counts`` is given (the stream-phase coverage gate), rows in buckets the destination
-    already fully covers (``dest_count >= this file's row count for the bucket``) are skipped rather
-    than streamed -- the third returned element counts them.
-
-    Returns ``(points_streamed, slices_covered, points_skipped)`` where a slice is one (channel,
-    ``bucket``-wide bucket) cell that had data in this file -- used to advance the per-file progress
-    bar. Each (channel, bucket) lives in exactly one file, so per-file slice counts sum to the run's
-    total.
+    Returns:
+        The frame with integer nanosecond timestamps, its timestamp column and its channel columns.
     """
     # Peek the header to know which columns this column-partitioned file carries, then force the
     # schema for the channel columns (ISO 8601 timestamps are read as strings and converted below).
@@ -1178,8 +1209,6 @@ def _stream_file(
     # overrides above, so a numeric column whose first rows look integral can't be typed Int64 and
     # then fail on a later float ("could not parse '12.65' as dtype i64").
     frame = pl.read_csv(raw, schema_overrides=schema_overrides, null_values=[""], infer_schema_length=None)
-    if frame.height == 0:
-        return 0, 0, 0
 
     if type_by_name:
         data_columns = [col for col in frame.columns if col in type_by_name]
@@ -1196,44 +1225,50 @@ def _stream_file(
         data_columns = [col for col in frame.columns if col != time_col]
 
     frame = frame.with_columns(_to_epoch_nanos(frame[time_col]))
+    return frame, time_col, data_columns
+
+
+def _stream_file(
+    stream: DataStream | None,
+    path: Path,
+    type_by_name: Mapping[str, ChannelDataType],
+    tags: Mapping[str, str] | None,
+    bucket: IntegralNanosecondsUTC,
+    covered: Mapping[str, set[int]] | None = None,
+) -> tuple[int, int, int]:
+    """Re-read one exported gzipped CSV and enqueue every non-null point into ``stream``.
+
+    When ``stream`` is ``None`` the file is read and measured but not enqueued (download-only mode):
+    the returned point count reflects what *would* stream, and the slice count still advances the bar.
+
+    ``covered`` holds the bucket starts per channel that the destination already has in full (the
+    stream-phase coverage gate). Their rows are skipped, and the third returned element counts them.
+
+    Returns ``(points_streamed, slices_covered, points_skipped)`` where a slice is one (channel,
+    ``bucket``-wide bucket) cell that had data in this file -- used to advance the per-file progress
+    bar.
+    """
+    frame, time_col, data_columns = _read_export(path, type_by_name)
+    starts = frame[time_col] // int(bucket) * int(bucket)
 
     points = 0
     slices = 0
     skipped = 0
     for channel_name in data_columns:
-        column = frame.select([time_col, channel_name]).drop_nulls(channel_name)
-        if column.height == 0:
+        present = frame[channel_name].is_not_null()
+        keep = present & ~starts.is_in(list((covered or {}).get(channel_name, ())))
+        skipped += int(present.sum() - keep.sum())
+        if not keep.any():
             continue
-        if dest_counts is not None and channel_name in dest_counts:
-            # Coverage gate: drop rows in buckets the destination already fully covers. The file
-            # holds merged/deduplicated data, so per-bucket row counts are the ground truth to
-            # compare the destination against (see ChannelSyncOptions.stream_skip_covered_buckets).
-            channel_dest = dest_counts[channel_name]
-            bucket_expr = (pl.col(time_col) // int(bucket) * int(bucket)).alias("__bucket")
-            column = column.with_columns(bucket_expr)
-            covered = [
-                bucket_start
-                for bucket_start, file_count in column.group_by("__bucket").len().iter_rows()
-                if channel_dest.get(bucket_start, 0) >= file_count
-            ]
-            if covered:
-                before = column.height
-                column = column.filter(~pl.col("__bucket").is_in(covered))
-                skipped += before - column.height
-            column = column.drop("__bucket")
-            if column.height == 0:
-                continue
-        timestamps = column.get_column(time_col).to_list()
-        values = column.get_column(channel_name).to_list()
-        # INT channels were read as Float64 (see _polars_dtype); re-cast whole-number values back to
-        # int so a genuine integer channel streams as INT, while non-integral values stay float.
+        timestamps = frame[time_col].filter(keep).to_list()
+        values = frame[channel_name].filter(keep).to_list()
         if type_by_name.get(channel_name) == ChannelDataType.INT:
-            values = [int(v) if isinstance(v, float) and v.is_integer() else v for v in values]
+            values = [_parse_int_sample(v) for v in values]
         if stream is not None:
             stream.enqueue_batch(channel_name, timestamps, values, tags)
         points += len(values)
         # Distinct buckets this channel has data in within this file -- one slice each.
-        slices += (column.get_column(time_col) // int(bucket)).n_unique()
+        slices += starts.filter(keep).n_unique()
     return points, slices, skipped
 
 
@@ -1250,27 +1285,23 @@ def _build_underconstrained_expansion(  # noqa: PLR0912, PLR0915 - cohesive chan
     start: IntegralNanosecondsUTC,
     end: IntegralNanosecondsUTC,
     expand_user_visible: bool = True,
-) -> list[tuple[dict[str, str], frozenset[str] | None, dict[str, str] | None]]:
+) -> list[tuple[dict[str, str], frozenset[str] | None]]:
     """Expand one tag filter into per-combination passes if any channels are underconstrained.
 
     Uses batchGetSeriesCount to efficiently identify channels where ``series_count > 1`` (the given
     filter matches multiple series), then calls ``get_available_tags()`` on each to find discriminating
     tag keys and their values, and builds the cartesian product of those values.
 
-    Returns a list of ``(export_tags, channel_allowlist_or_None, dir_tags_or_None)`` triples:
+    Returns a list of ``(export_tags, channel_allowlist_or_None)`` pairs:
 
     * ``export_tags``: the tags to use for the actual export API call.
     * ``channel_allowlist_or_None``: if set, only these channels are processed in this pass.
-    * ``dir_tags_or_None``: if set, use these tags for directory naming and ``sync_tags.json``
-      instead of ``export_tags``. ``None`` means use ``export_tags`` for naming (no override).
 
     Behaviour:
 
-    * If no channels are underconstrained: returns ``[(dict(tag_filter), None, None)]`` unchanged.
-    * For channels underconstrained *only* by ``_nominal_*`` tags (e.g. ``_nominal_ingest_rid``):
-      always expands — one pass per internal-tag combination, with ``dir_tags`` = original filter.
-      This ensures each series exports cleanly while all passes share the same output subdirectory
-      and the destination sees canonical (non-internal) tags on the streamed points.
+    * If no channels are underconstrained: returns ``[(dict(tag_filter), None)]`` unchanged.
+    * Channels underconstrained *only* by ``_nominal_*`` tags (e.g. ``_nominal_ingest_rid``) use the
+      original filter, because the list of ingest RIDs can be truncated.
     * For channels underconstrained by non-internal tags (e.g. ``ts``): one pass per combination
       of those tag values, plus one pass for fully-constrained channels. Only when
       ``expand_user_visible=True``; otherwise these channels route through the original filter.
@@ -1278,7 +1309,7 @@ def _build_underconstrained_expansion(  # noqa: PLR0912, PLR0915 - cohesive chan
     Every channel appears in exactly one returned pass, routed to the most-constrained tag set.
     """
     if not channels:
-        return [(dict(tag_filter), None, None)]
+        return [(dict(tag_filter), None)]
 
     clients = channels[0]._clients
     api_start = _SecondsNanos.from_flexible(start).to_api()
@@ -1304,7 +1335,7 @@ def _build_underconstrained_expansion(  # noqa: PLR0912, PLR0915 - cohesive chan
 
     if not underconstrained_names:
         logger.debug("No underconstrained channels for filter %s", dict(tag_filter))
-        return [(dict(tag_filter), None, None)]
+        return [(dict(tag_filter), None)]
 
     logger.info(
         "Found %d underconstrained channel(s) under filter %s; computing per-combination passes",
@@ -1329,8 +1360,7 @@ def _build_underconstrained_expansion(  # noqa: PLR0912, PLR0915 - cohesive chan
             continue
 
         # Non-internal discriminating keys (e.g. "ts") drive user-visible expansion passes.
-        # Internal keys (prefixed "_nominal_") are system metadata; they are handled separately
-        # below so each series gets its own export pass without polluting the directory structure.
+        # Internal keys (prefixed "_nominal_") are system metadata and never expand.
         discriminating = {k: sorted(v) for k, v in available.items() if len(v) > 1 and not k.startswith("_nominal_")}
         if not discriminating:
             internal_tag_only.append(ch_name)
@@ -1372,12 +1402,12 @@ def _build_underconstrained_expansion(  # noqa: PLR0912, PLR0915 - cohesive chan
     # If every underconstrained channel fell back (no user-visible expansion),
     # return the original filter with no channel restriction.
     if not combo_to_channels and not fully_constrained:
-        return [(dict(tag_filter), None, None)]
+        return [(dict(tag_filter), None)]
 
-    passes: list[tuple[dict[str, str], frozenset[str] | None, dict[str, str] | None]] = []
+    passes: list[tuple[dict[str, str], frozenset[str] | None]] = []
 
     if fully_constrained:
-        passes.append((dict(tag_filter), frozenset(fully_constrained), None))
+        passes.append((dict(tag_filter), frozenset(fully_constrained)))
     else:
         logger.info(
             "All channels under filter %s are underconstrained; skipping original filter pass", dict(tag_filter)
@@ -1387,7 +1417,7 @@ def _build_underconstrained_expansion(  # noqa: PLR0912, PLR0915 - cohesive chan
         combo_tags = dict(combo_key)
         sample = ", ".join(sorted(ch_names)[:5]) + ("..." if len(ch_names) > 5 else "")
         logger.info("  Expansion pass %s → %d channel(s): %s", combo_tags, len(ch_names), sample)
-        passes.append((combo_tags, frozenset(ch_names), None))
+        passes.append((combo_tags, frozenset(ch_names)))
 
     return passes
 
@@ -1418,10 +1448,8 @@ def sync_missing_channel_data_for_tag_filters(
     For ``phase="stream"``, ``tag_filters`` may be omitted: the function auto-discovers subdirectories
     under ``base_options.output_dir`` that contain a ``sync_tags.json`` written by a prior download.
 
-    Channels underconstrained only by ``_nominal_*`` tags (e.g. ``_nominal_ingest_rid``) are always
-    expanded per internal-tag combination — this is automatic and requires no flag. The
-    ``expand_underconstrained`` flag controls only user-visible underconstrained tags (e.g. a channel
-    with values across multiple ``ts`` tag values under the same filter).
+    ``expand_underconstrained`` splits channels that hold several series under one filter (e.g. several
+    ``ts`` tag values) into one pass per tag combination. ``_nominal_*`` tags are never expanded.
     """
     import json
 
@@ -1437,11 +1465,7 @@ def sync_missing_channel_data_for_tag_filters(
             )
             return []
 
-    # Always probe for underconstrained channels so _nominal_*-only channels (e.g. those tagged
-    # with _nominal_ingest_rid by Nominal's ingestion system) are expanded per internal-tag
-    # combination automatically — users have no visibility into those tags. expand_underconstrained
-    # controls only whether user-visible discriminating tags are also expanded.
-    filter_passes: list[tuple[dict[str, str], frozenset[str] | None, dict[str, str] | None]]
+    filter_passes: list[tuple[dict[str, str], frozenset[str] | None]]
     if base_options.phase != "stream" and source_dataset is not None:
         all_source_channels = [ch for ch in source_dataset.search_channels() if ch.data_type in POLARS_TYPES]
         # Honour any user-specified channel_allowlist before probing for underconstrained channels
@@ -1456,26 +1480,22 @@ def sync_missing_channel_data_for_tag_filters(
                 )
             )
     else:
-        filter_passes = [(dict(tf), None, None) for tf in tag_filters]
+        filter_passes = [(dict(tf), None) for tf in tag_filters]
 
     reports = []
-    for tags, allowlist, dir_tags in filter_passes:
-        # dir_tags is set for _nominal_*-only expansion passes so multiple export-tag variants all
-        # land in the same subdirectory and sync_tags.json stores canonical (non-internal) tags.
-        canonical = dir_tags if dir_tags is not None else tags
-        tag_label = "_".join(f"{k}_{v}" for k, v in canonical.items())
+    for tags, allowlist in filter_passes:
+        # Tag values come from the source dataset, so a separator must not redirect the files.
+        tag_label = "_".join(f"{k}_{v}" for k, v in tags.items()).replace("/", "%2F").replace("\\", "%5C")
         output_dir = base_options.output_dir / tag_label if base_options.output_dir is not None else None
         # When expansion returns allowlist=None (no pass-level restriction), preserve any
         # channel_allowlist the caller set on base_options rather than clearing it.
         effective_allowlist = allowlist if allowlist is not None else base_options.channel_allowlist
         options = replace(base_options, tags=tags, output_dir=output_dir, channel_allowlist=effective_allowlist)
-        dir_note = f" → dir {dict(dir_tags)}" if dir_tags is not None else ""
-        logger.info("=== Syncing tag filter: %s%s ===", dict(tags), dir_note)
+        logger.info("=== Syncing tag filter: %s ===", tags)
 
         if base_options.phase == "download" and output_dir is not None:
             output_dir.mkdir(parents=True, exist_ok=True)
-            # Write canonical tags so the stream phase does not attach _nominal_* tags to points.
-            (output_dir / _TAGS_METADATA_FILE).write_text(json.dumps(dict(canonical)))
+            (output_dir / _TAGS_METADATA_FILE).write_text(json.dumps(tags))
 
         report = sync_missing_channel_data(source_dataset, source_client, destination_dataset, start, end, options)
         reports.append(report)

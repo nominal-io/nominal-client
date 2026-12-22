@@ -16,7 +16,9 @@ if sys.version_info < (3, 13):
 from nominal.core.channel import ChannelDataType
 from nominal.experimental.migration.channel_sync import (
     ChannelSyncOptions,
+    sync_channel_wrapper,
     sync_missing_channel_data,
+    sync_missing_channel_data_for_tag_filters,
 )
 from nominal.experimental.migration.channel_sync import sync as sync_mod
 from nominal.experimental.migration.channel_sync.detect import ChannelBucketCounts
@@ -90,6 +92,16 @@ def test_stream_file_int_channel_tolerates_floats_and_recasts_integral(tmp_path:
     assert values == [5, 7, 0.5]
     assert isinstance(values[0], int) and isinstance(values[1], int)
     assert isinstance(values[2], float)
+
+
+def test_stream_file_keeps_large_integers_exact(tmp_path: Path) -> None:
+    path = tmp_path / "part.csv.gz"
+    _write_csv_gz(path, f"timestamp,count\n0,{2**53 + 1}\n1,5.0\n")
+    stream = FakeStream()
+
+    sync_mod._stream_file(stream, path, {"count": ChannelDataType.INT}, None, SEC)
+
+    assert stream.calls[0][2] == [2**53 + 1, 5]
 
 
 def test_stream_file_does_not_crash_on_integral_then_float_column(tmp_path: Path) -> None:
@@ -591,6 +603,36 @@ def test_halving_removes_partial_files_of_failed_attempts(tmp_path: Path) -> Non
     assert spans == [(0, hour), (hour, 2 * hour), (2 * hour, 3 * hour), (3 * hour, 4 * hour)]
 
 
+def test_halving_does_not_stream_files_of_failed_attempts(tmp_path: Path) -> None:
+    """The halves export the whole range again, so a finished file of a failed attempt must not stream."""
+    stream = FakeStream()
+
+    points = sync_mod._export_and_stream_channel(
+        _PartialThenFailHandler(max_ok_span=SEC),
+        stream,
+        _channel("c1"),
+        0,
+        2 * SEC,
+        {"c1": ChannelDataType.DOUBLE},
+        ChannelSyncOptions(bucket=SEC, output_dir=tmp_path),
+        None,
+    )
+
+    assert points == 2
+    assert [c[1] for c in stream.calls] == [[0], [SEC]]
+
+
+def test_grouped_and_fallback_exports_of_one_range_use_distinct_files(tmp_path: Path) -> None:
+    handler = _PrefixRecordingHandler()
+    source_by_name = {"grouped": _channel("grouped"), "fallback": _channel("fallback")}
+    missing = {name: [(0, SEC)] for name in source_by_name}
+    options = ChannelSyncOptions(bucket=SEC, output_dir=tmp_path, show_progress=False)
+
+    sync_mod._stream_missing(handler, None, missing, source_by_name, {"fallback"}, options, download_only=True)
+
+    assert len(set(handler.prefixes)) == 2
+
+
 def test_download_only_export_with_no_file_raises(tmp_path: Path) -> None:
     """An export that silently returns no file (transient planner miss) must raise in download-only:
     the range came from detection, so source data exists by construction.
@@ -605,17 +647,16 @@ def test_download_only_export_with_no_file_raises(tmp_path: Path) -> None:
         sync_mod._export_and_stream(_NoFileHandler(), None, [_channel("c1")], 0, SEC, {}, options, None)
 
 
-def test_reconcile_downloaded_files_reports_uncovered_ranges(tmp_path: Path) -> None:
-    """Reconciliation flags exactly the short buckets no downloaded file covers."""
+def test_reconcile_downloaded_files_reports_buckets_without_points(tmp_path: Path) -> None:
+    """A file covers the buckets it holds points for, not the whole range in its name."""
     hour = 3600 * SEC
-    # c1 short over [0, 4h); files cover [0, 1h) and [2h, 3h) -> holes at [1h, 2h) and [3h, 4h).
-    _write_csv_gz(tmp_path / f"sync_0_{hour}_g0000_x.csv.gz", '"timestamp","c1"\n0,1\n')
-    _write_csv_gz(tmp_path / f"sync_{2 * hour}_{3 * hour}_g0000_x.csv.gz", '"timestamp","c1"\n0,1\n')
-    # c2 short over [0, 1h) and fully covered.
-    _write_csv_gz(tmp_path / f"sync_0_{hour}_g0001_x.csv.gz", '"timestamp","c2"\n0,1\n')
-
+    _write_csv_gz(tmp_path / f"sync_0_{4 * hour}_g0000_x.csv.gz", f"timestamp,c1,c2,c3\n0,1,1,1\n{2 * hour},1,,\n")
+    missing = {name: [(0, 4 * hour)] for name in ("c1", "c3")} | {"c2": [(0, hour)]}
+    # c3 was only probed for presence, so its source may hold no data in the other buckets.
+    counts = {name: ChannelBucketCounts(name, {}, precise=name != "c3") for name in missing}
     options = ChannelSyncOptions(bucket=hour, output_dir=tmp_path, tags={"stand": "1"})
-    still = sync_mod._reconcile_downloaded_files({"c1": [(0, 4 * hour)], "c2": [(0, hour)]}, options)
+
+    still = sync_mod._reconcile_downloaded_files(missing, counts, {n: _channel(n) for n in missing}, options)
 
     holes = {(s.channel, s.time_range) for s in still}
     assert holes == {("c1", (hour, 2 * hour)), ("c1", (3 * hour, 4 * hour))}
@@ -626,7 +667,7 @@ def test_reconcile_downloaded_files_reports_uncovered_ranges(tmp_path: Path) -> 
 
 
 def test_stream_file_gate_skips_covered_buckets(tmp_path: Path) -> None:
-    """Rows in buckets the destination already fully covers (dest_count >= file rows) are skipped;
+    """Rows in buckets the destination already fully covers are skipped;
     everything else streams. Guards against re-appending data detection over-downloaded when the
     source held overlapping duplicate ingest sessions.
     """
@@ -634,11 +675,8 @@ def test_stream_file_gate_skips_covered_buckets(tmp_path: Path) -> None:
     # Bucket [0, 1s): 2 rows; bucket [1s, 2s): 2 rows.
     _write_csv_gz(path, f"timestamp,rpm\n0,1\n500000000,2\n{SEC},3\n{SEC + 500000000},4\n")
     stream = FakeStream()
-    # Destination fully covers bucket 0 (2 >= 2) but only partially covers bucket 1 (1 < 2).
-    dest_counts = {"rpm": {0: 2, SEC: 1}}
-
     points, _slices, skipped = sync_mod._stream_file(
-        stream, path, {"rpm": ChannelDataType.DOUBLE}, None, SEC, dest_counts=dest_counts
+        stream, path, {"rpm": ChannelDataType.DOUBLE}, None, SEC, covered={"rpm": {0}}
     )
 
     assert points == 2
@@ -647,18 +685,21 @@ def test_stream_file_gate_skips_covered_buckets(tmp_path: Path) -> None:
     assert stream.calls[0][2] == [3.0, 4.0]
 
 
-def test_stream_file_gate_ignores_channels_without_dest_counts(tmp_path: Path) -> None:
-    """A channel absent from dest_counts streams in full -- the gate never suppresses by default."""
-    path = tmp_path / "part.csv.gz"
-    _write_csv_gz(path, "timestamp,rpm\n0,1\n1000000000,2\n")
+def test_stream_gate_compares_the_destination_with_all_files_of_a_bucket(tmp_path: Path) -> None:
+    """An export can split a bucket across files. One file's rows alone would look covered."""
+    _write_csv_gz(tmp_path / "a.csv.gz", f"timestamp,rpm\n0,1\n{SEC},1\n")
+    _write_csv_gz(tmp_path / "b.csv.gz", f"timestamp,rpm\n{SEC // 2},2\n")
     stream = FakeStream()
+    dest = SimpleNamespace(get_write_stream=lambda batch_size: stream)
+    options = ChannelSyncOptions(bucket=SEC, show_progress=False)
 
-    points, _slices, skipped = sync_mod._stream_file(
-        stream, path, {"rpm": ChannelDataType.DOUBLE}, None, SEC, dest_counts={"other": {0: 99}}
+    # Bucket 0 holds two points across the files and one in the destination. Bucket 1 is complete.
+    points = sync_mod._stream_from_dir(
+        dest, tmp_path, {"rpm": ChannelDataType.DOUBLE}, options, dest_counts={"rpm": {0: 1, SEC: 1}}
     )
 
     assert points == 2
-    assert skipped == 0
+    assert [c[1] for c in stream.calls] == [[0], [SEC // 2]]
 
 
 def test_missing_ranges_and_exports_stay_inside_an_unaligned_window(
@@ -668,7 +709,7 @@ def test_missing_ranges_and_exports_stay_inside_an_unaligned_window(
     start, end = 3 * SEC, 12 * SEC
     counts = {"c": ChannelBucketCounts("c", {0: 1, 5 * SEC: 1, 10 * SEC: 1}, True)}
     missing = sync_mod._detect_missing(counts, None, start, end, ChannelSyncOptions(bucket=5 * SEC))
-    assert missing == {"c": [(start, end)]}
+    assert missing == ({"c": [(start, end)]}, set())
 
     # Only one-bucket exports succeed, so the range splits on bucket edges, not at even fractions.
     handler = HalvingFakeHandler(max_success_span=5 * SEC)
@@ -722,17 +763,6 @@ def test_csv_header_channel_names_handles_both_quote_styles() -> None:
     assert sync_mod._csv_header_channel_names("") == []
 
 
-def test_reconcile_downloaded_files_parses_unquoted_headers(tmp_path: Path) -> None:
-    """Reconciliation must attribute coverage from unquoted-header files too."""
-    hour = 3600 * SEC
-    _write_csv_gz(tmp_path / f"sync_0_{hour}_g0000_x.csv.gz", "timestamp,c1\n0,1\n")
-
-    options = ChannelSyncOptions(bucket=hour, output_dir=tmp_path)
-    still = sync_mod._reconcile_downloaded_files({"c1": [(0, hour)]}, options)
-
-    assert still == []  # the unquoted-header file covers the short bucket
-
-
 def test_progress_bar_renders_nothing_when_total_is_zero() -> None:
     # Nothing to count (e.g. detecting against a freshly empty destination) -> no bar, not a phantom 1.
     with sync_mod._progress_bar(show=True, total=0, description="Counting destination channels") as advance:
@@ -751,7 +781,7 @@ def test_sync_returns_early_when_nothing_missing(monkeypatch: pytest.MonkeyPatch
     dest = SimpleNamespace(rid="dst")
 
     monkeypatch.setattr(sync_mod, "count_channels", lambda *a, **k: {})
-    monkeypatch.setattr(sync_mod, "_detect_missing", lambda *a, **k: {})
+    monkeypatch.setattr(sync_mod, "_detect_missing", lambda *a, **k: ({}, set()))
     # If this were called it would try to construct a real handler -> fail loudly.
     monkeypatch.setattr(sync_mod, "PolarsExportHandler", lambda *a, **k: pytest.fail("should not export"))
 
@@ -778,10 +808,10 @@ def test_sync_retries_then_reports_still_short(monkeypatch: pytest.MonkeyPatch) 
     ]
     calls = {"detect": 0, "stream": 0}
 
-    def fake_detect(*_a: object, **_k: object) -> dict[str, list[tuple[int, int]]]:
+    def fake_detect(*_a: object, **_k: object) -> tuple[dict[str, list[tuple[int, int]]], set[str]]:
         result = detect_results[calls["detect"]]
         calls["detect"] += 1
-        return result
+        return result, set()
 
     def fake_stream(*_a: object, **_k: object) -> int:
         calls["stream"] += 1
@@ -804,6 +834,54 @@ def test_sync_retries_then_reports_still_short(monkeypatch: pytest.MonkeyPatch) 
     assert report.still_short[0].time_range == (0, SEC)
 
 
+def test_detect_missing_reports_channels_it_cannot_compare(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A count that is unavailable on one side must not read as complete, nor stream twice."""
+    source = {
+        "source_uncounted": ChannelBucketCounts("source_uncounted", {0: 1, SEC: 1}, precise=False),
+        "dest_uncounted": ChannelBucketCounts("dest_uncounted", {0: 5, SEC: 5}, precise=True),
+    }
+    dest_counts = {
+        "source_uncounted": ChannelBucketCounts("source_uncounted", {0: 3, SEC: 0}, precise=True),
+        "dest_uncounted": ChannelBucketCounts("dest_uncounted", {0: 0, SEC: 0}, precise=False),
+    }
+    channels = [_channel(name) for name in source]
+    dest = SimpleNamespace(rid="dst", search_channels=lambda: channels)
+    monkeypatch.setattr(sync_mod, "count_channels", lambda *a, **k: dest_counts)
+    options = ChannelSyncOptions(bucket=SEC, show_progress=False)
+
+    first, unverified = sync_mod._detect_missing(source, dest, 0, 2 * SEC, options)
+    assert first == {"source_uncounted": [(SEC, 2 * SEC)], "dest_uncounted": [(0, 2 * SEC)]}
+    assert unverified == {"source_uncounted", "dest_uncounted"}
+
+    retry, unverified = sync_mod._detect_missing(source, dest, 0, 2 * SEC, options, only=channels)
+    assert "dest_uncounted" not in retry
+    assert "dest_uncounted" in unverified
+
+
+def test_sync_streams_a_channel_once_when_the_destination_cannot_be_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    source = SimpleNamespace(rid="src", search_channels=lambda: [_channel("a")])
+    dest = SimpleNamespace(rid="dst")
+    detections = iter([({"a": [(0, SEC)]}, {"a"}), ({}, {"a"})])
+    streams: list[object] = []
+    monkeypatch.setattr(sync_mod, "count_channels", lambda *a, **k: {"a": ChannelBucketCounts("a", {0: 1}, True)})
+    monkeypatch.setattr(sync_mod, "PolarsExportHandler", lambda *a, **k: object())
+    monkeypatch.setattr(sync_mod, "_detect_missing", lambda *a, **k: next(detections))
+    monkeypatch.setattr(sync_mod, "_stream_missing", lambda *a, **k: streams.append(a) or 7)
+
+    report = sync_missing_channel_data(source, object(), dest, 0, SEC, ChannelSyncOptions(settle_seconds=0))
+
+    assert len(streams) == 1
+    assert report.unverified == ["a"]
+    assert report.channels_synced == 0
+    assert report.channels_already_present == []
+
+
+def test_options_reject_an_unknown_phase() -> None:
+    """A typo such as ``Plan`` would otherwise run a full sync."""
+    with pytest.raises(ValueError, match="phase"):
+        ChannelSyncOptions(phase="Plan")  # type: ignore[arg-type]
+
+
 # --- phase selection (plan / download / stream) -------------------------------------------
 
 
@@ -812,7 +890,7 @@ def test_sync_phase_plan_detects_only_and_records_ranges(monkeypatch: pytest.Mon
     dest = SimpleNamespace(rid="dst")
 
     monkeypatch.setattr(sync_mod, "count_channels", lambda *a, **k: {})
-    monkeypatch.setattr(sync_mod, "_detect_missing", lambda *a, **k: {"a": [(0, SEC)], "b": [(SEC, 2 * SEC)]})
+    monkeypatch.setattr(sync_mod, "_detect_missing", lambda *a, **k: ({"a": [(0, SEC)], "b": [(SEC, 2 * SEC)]}, set()))
     # plan must not export or stream.
     monkeypatch.setattr(sync_mod, "PolarsExportHandler", lambda *a, **k: pytest.fail("plan must not export"))
     monkeypatch.setattr(sync_mod, "_stream_missing", lambda *a, **k: pytest.fail("plan must not stream"))
@@ -829,8 +907,8 @@ def test_sync_phase_download_exports_without_streaming(monkeypatch: pytest.Monke
     # A write stream must never be opened in download phase.
     dest = SimpleNamespace(rid="dst", get_write_stream=lambda **k: pytest.fail("download must not open a stream"))
 
-    monkeypatch.setattr(sync_mod, "count_channels", lambda *a, **k: {})
-    monkeypatch.setattr(sync_mod, "_detect_missing", lambda *a, **k: {"rpm": [(0, SEC)]})
+    monkeypatch.setattr(sync_mod, "count_channels", lambda *a, **k: {"rpm": ChannelBucketCounts("rpm", {0: 1}, True)})
+    monkeypatch.setattr(sync_mod, "_detect_missing", lambda *a, **k: ({"rpm": [(0, SEC)]}, set()))
     handler = FakeHandler([("rpm.csv.gz", "timestamp,rpm\n0,1\n1000000000,2\n")])
     monkeypatch.setattr(sync_mod, "PolarsExportHandler", lambda *a, **k: handler)
 
@@ -923,7 +1001,7 @@ def test_build_underconstrained_expansion_returns_original_when_none_underconstr
 
     passes = sync_mod._build_underconstrained_expansion([ch_a, ch_b], {"stand": "1"}, 0, SEC)
 
-    assert passes == [({"stand": "1"}, None, None)]
+    assert passes == [({"stand": "1"}, None)]
 
 
 def test_build_underconstrained_expansion_splits_underconstrained_channel(
@@ -989,10 +1067,9 @@ def test_build_underconstrained_expansion_nominal_only_uses_canonical_pass(
 
     # 1 pass: canonical filter for both ch_a and ch_b (ch_b routes through canonical, not per-RID).
     assert len(passes) == 1
-    export_tags, allowlist, dir_tags = passes[0]
+    export_tags, allowlist = passes[0]
     assert export_tags == {"stand": "1"}
     assert allowlist == frozenset({"a", "b"})
-    assert dir_tags is None
 
     # No per-RID expansion passes.
     rid_passes = [p for p in passes if "_nominal_ingest_rid" in p[0]]
@@ -1019,7 +1096,7 @@ def test_build_underconstrained_expansion_user_visible_disabled_routes_to_origin
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # expand_user_visible=False: user-visible underconstrained channels fall back to the original
-    # filter instead of being split, while _nominal_*-only channels still get per-RID passes.
+    # filter instead of being split, like channels that only differ by _nominal_* tags.
     ch_a = _fake_channel("a")
     ch_b = _fake_channel("b", get_available_tags_result={"stand": {"1"}, "ts": {"1", "2"}})
     ch_c = _fake_channel(
@@ -1039,7 +1116,6 @@ def test_build_underconstrained_expansion_user_visible_disabled_routes_to_origin
 
     tags_list = [p[0] for p in passes]
     allowlist_list = [p[1] for p in passes]
-    dir_tags_list = [p[2] for p in passes]
 
     # All three channels route through the canonical filter pass.
     # ch_c was previously expanded per-RID, but canonical is now used to capture data
@@ -1047,7 +1123,6 @@ def test_build_underconstrained_expansion_user_visible_disabled_routes_to_origin
     assert len(passes) == 1
     assert tags_list[0] == {"stand": "1"}
     assert allowlist_list[0] == frozenset({"a", "b", "c"})
-    assert dir_tags_list[0] is None
 
     # No per-RID expansion passes.
     rid_passes = [p for p in passes if "_nominal_ingest_rid" in p[0]]
@@ -1105,7 +1180,7 @@ def test_channel_allowlist_restricts_channels_processed(monkeypatch: pytest.Monk
         return {}
 
     monkeypatch.setattr(sync_mod, "count_channels", fake_count)
-    monkeypatch.setattr(sync_mod, "_detect_missing", lambda *a, **k: {})
+    monkeypatch.setattr(sync_mod, "_detect_missing", lambda *a, **k: ({}, set()))
 
     from nominal.experimental.migration.channel_sync import ChannelSyncOptions, sync_missing_channel_data
 
@@ -1115,3 +1190,48 @@ def test_channel_allowlist_restricts_channels_processed(monkeypatch: pytest.Monk
 
     assert report.channels_examined == 1
     assert examined == ["a"]
+
+
+def test_tag_values_cannot_redirect_the_download_directory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Tag expansion builds directory names from tag values that the source dataset controls."""
+    seen: list[Path | None] = []
+    monkeypatch.setattr(sync_mod, "sync_missing_channel_data", lambda *a: seen.append(a[-1].output_dir))
+
+    sync_missing_channel_data_for_tag_filters(
+        None, None, None, 0, SEC, [{"site": "x/../../../escape"}], ChannelSyncOptions(output_dir=tmp_path)
+    )
+
+    assert seen[0] is not None
+    assert seen[0].parent == tmp_path
+
+
+@pytest.mark.parametrize("tags", [None, {"site": "daq"}])
+def test_config_streams_a_flat_download_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tags: dict[str, str] | None
+) -> None:
+    """A download without ``tag_filters`` writes no tag subdirectories for the stream phase to discover."""
+    _write_csv_gz(tmp_path / "sync_0_1000000000_g0000_00000.csv.gz", "timestamp,rpm\n0,1\n")
+    stream = FakeStream()
+    dataset = SimpleNamespace(rid="ds", search_channels=lambda: [], get_write_stream=lambda batch_size: stream)
+    client = SimpleNamespace(get_dataset=lambda rid: dataset)
+    monkeypatch.setattr(sync_channel_wrapper, "_build_client", lambda *a: client)
+
+    sync_channel_wrapper.sync_from_config(
+        {
+            "source": {"dataset_rid": "src"},
+            "destination": {"dataset_rid": "dst"},
+            "start": "2024-01-01T00:00:00Z",
+            "end": "2024-01-02T00:00:00Z",
+            "phase": "stream",
+            "output_dir": str(tmp_path),
+            "tags": tags,
+            "show_progress": False,
+        }
+    )
+
+    assert [(c[0], c[1], c[3]) for c in stream.calls] == [("rpm", [0], tags)]
+
+
+def test_config_timestamps_are_exact_and_default_to_utc() -> None:
+    assert sync_channel_wrapper._iso_to_nanos("2024-01-01T00:00:00.123457") == 1_704_067_200_123_457_000
+    assert sync_channel_wrapper._iso_to_nanos("2024-01-01T01:00:00.123457+01:00") == 1_704_067_200_123_457_000

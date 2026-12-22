@@ -269,6 +269,8 @@ needed).
 It then waits for ingestion to settle, re-checks, and re-streams anything still short
 (`max_retries`). A re-run syncs whatever is still missing; no state file is kept. Anything that
 cannot be filled is logged with its channel, tags, and time-slice, and listed in `report.still_short`.
+`report.unverified` lists channels whose points could not be counted on one side, so their completeness
+is unknown.
 
 > **Notes:** only `DOUBLE`/`INT`/`STRING` channels are synced. Each channel is treated as a single
 > series under the optional `tags` filter (extra tag dimensions are not enumerated). Streaming is

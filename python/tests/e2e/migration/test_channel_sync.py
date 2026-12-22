@@ -3,8 +3,7 @@ r"""End-to-end tests for channel-data sync (``nominal.experimental.migration.cha
 These call the channel-sync entrypoints directly (``sync_missing_channel_data`` /
 ``sync_missing_channel_data_for_tag_filters``) rather than ``MigrationRunner`` — channel sync moves
 *point data* a destination dataset is missing, a separate concern from MigrationRunner's
-metadata/dataset-file copy. The export path they exercise is the presigned, parallel multipart
-downloader, so this suite is also the end-to-end coverage for that utility.
+metadata/dataset-file copy.
 
 The selection mechanism under test is the datascope **tag filter**: a tagged sync must copy exactly
 the matching series and leave the others untouched. The two-tag source fixture
