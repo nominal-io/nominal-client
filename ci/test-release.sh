@@ -42,5 +42,19 @@ for constraint in Path(sys.argv[1]).read_text().splitlines():
 PYTHON
 
 cd "$scratch"
+# TDMS exports its public adapters on import. It has no separate pytest suite.
+if grep -q '^nominal_tdms @ ' wheels.txt; then
+    uv run --project "$root" --no-sync python -I -c 'import nominal.tdms'
+fi
+# Extension-only builds resolve a released SDK. Its API can predate this checkout's SDK tests.
+if grep -q '^nominal @ ' wheels.txt; then
+    tests="$root/python/tests"
+elif grep -q '^nominal_ibis @ ' wheels.txt; then
+    tests="$root/python/tests/ibis"
+else
+    # The import check is sufficient only when TDMS is the sole candidate.
+    grep -q '^nominal_tdms @ ' wheels.txt
+    exit 0
+fi
 uv run --project "$root" --no-sync python -I -m pytest --import-mode=importlib --no-cov \
-    -c "$root/pyproject.toml" "$root/python/tests" --ignore="$root/python/tests/e2e"
+    -c "$root/pyproject.toml" "$tests" --ignore="$root/python/tests/e2e"
