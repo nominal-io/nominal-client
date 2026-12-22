@@ -149,6 +149,17 @@ class VerificationTests(unittest.TestCase):
                     jobs = selected_jobs(paths, select(paths), main_push=push, skip_staging=False)
                     self.assertEqual(jobs & native, expected)
 
+    def test_video_sdk_types(self) -> None:
+        """Changes to the shipped video package also run SDK type checks."""
+        for path in (
+            "video/python/nominal/video/__init__.py",
+            "video/python/nominal/video/_video.pyi",
+            "video/python/nominal/video/py.typed",
+        ):
+            with self.subTest(path=path):
+                jobs = selected_jobs({path}, select({path}), main_push=False, skip_staging=False)
+                self.assertEqual(jobs, {"lint-python", "python", "video", "wheel"})
+
     def test_video_ci_scope(self) -> None:
         """Shared recipes retain full coverage, but the video module only tests its own consumers."""
         paths = {"video/justfile", ".github/workflows/video-wheels.yml"}

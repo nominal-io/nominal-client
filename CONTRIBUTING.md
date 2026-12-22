@@ -43,8 +43,9 @@ Run `just lint --explain` to preview the jobs for a PR to main. The SDK and all
 extensions under `python/packages/` share one Python matrix. Changes to their code,
 tests or workspace dependencies run types and unit tests on every supported Python
 version. The matrix, docs and staging jobs reuse the same pair of Linux wheels.
-CI builds each from this checkout on a cache miss. Streaming changes run the SDK
-matrix. Video changes run the binding and SDK adapter tests on Ubuntu 22 and 24.
+CI builds each from this checkout on a cache miss. Streaming changes and edits
+under `video/python/` run the SDK matrix. Video changes run the binding and SDK
+adapter tests on Ubuntu 22 and 24.
 Release builds never use the test wheel cache.
 
 Use `just check-types` for the same package discovery as CI. It finds typed extension
