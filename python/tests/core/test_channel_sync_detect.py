@@ -96,7 +96,7 @@ def test_shortfall_buckets_no_shortfall_when_dest_exceeds_src() -> None:
 
 
 def test_buckets_follow_the_epoch_grid_for_an_unaligned_window(make_channel: Any) -> None:
-    """Compute decimates on epoch multiples of the resolution, so our buckets must share that grid."""
+    """Buckets start on epoch multiples of the width, and segments split on the same edges."""
     start, end = 3 * SEC, 12 * SEC
     assert _iter_bucket_starts(start, end, 5 * SEC) == [0, 5 * SEC, 10 * SEC]
     assert detect_mod._iter_window_segments(start, end, 5 * SEC, 1) == [
@@ -110,6 +110,34 @@ def test_buckets_follow_the_epoch_grid_for_an_unaligned_window(make_channel: Any
     assert request.computation.series_summary.summarization.fixed_resolution.resolution_nanos == 5 * SEC
     # Compute includes the end of the range; ours excludes it.
     assert _SecondsNanos.from_proto(request.end).to_nanoseconds() == end - 1
+
+
+@pytest.mark.parametrize("align_to_request", [True, False])
+def test_unaligned_window_counts_match_for_either_compute_alignment(make_channel: Any, align_to_request: bool) -> None:
+    """Compute aligns buckets to the request start or to the epoch; the counts must not depend on it."""
+    points = [3 * SEC, 4 * SEC, 9 * SEC, 10 * SEC, 11 * SEC]
+    width = 5 * SEC
+
+    def batch_compute(request: Any) -> SimpleNamespace:
+        results = []
+        for inp in request.inputs:
+            lo = _SecondsNanos.from_proto(inp.start).to_nanoseconds()
+            hi = _SecondsNanos.from_proto(inp.end).to_nanoseconds()
+            origin = lo if align_to_request else 0
+            buckets: dict[int, list[int]] = {}
+            for point in points:
+                if lo <= point <= hi:
+                    buckets.setdefault((point - origin) // width, []).append(point)
+            success = _numeric_buckets([(inside[0], len(inside)) for inside in buckets.values()])
+            results.append(SimpleNamespace(outcome=execution_results_pb2.ComputationOutcome(success=success)))
+        return SimpleNamespace(results=results)
+
+    channel = make_channel("c")
+    channel._clients.compute.BatchComputeWithUnits = batch_compute
+
+    result = count_channels([channel], 3 * SEC, 12 * SEC, width)
+
+    assert result["c"].counts == {0: 2, 5 * SEC: 1, 10 * SEC: 2}
 
 
 # --- count_channels: batching, fallback routing, threading --------------------------------

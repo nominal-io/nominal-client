@@ -64,8 +64,8 @@ def _iter_bucket_starts(
 ) -> list[int]:
     """Return the start (ns) of every bucket covering ``[start, end)``.
 
-    Buckets start at multiples of ``bucket`` nanoseconds since the epoch, the same grid that compute
-    decimates on. The first bucket can start before ``start`` and the last can end after ``end``.
+    Buckets start at multiples of ``bucket`` nanoseconds since the epoch. The first bucket can start
+    before ``start`` and the last can end after ``end``.
     """
     if bucket <= 0:
         raise ValueError(f"bucket must be positive, got {bucket}")
@@ -110,12 +110,14 @@ def _iter_window_segments(
 ) -> list[tuple[int, int]]:
     """Split ``[start, end)`` into consecutive segments of at most ``max_buckets`` buckets each.
 
-    Inner edges land on the bucket grid, so a bucket never straddles two segments and per-segment
-    counts merge without overlap.
+    Inner edges land on the bucket grid, so a bucket never straddles two segments. When ``start`` is
+    off the grid, its partial bucket is a segment of its own. Compute can align its buckets to the
+    start of the request or to the epoch, depending on the query path. Every segment therefore starts
+    on the grid or lies inside one bucket, which gives the same counts either way.
     """
     width = int(bucket)
-    span = width * max_buckets
-    edges = [int(start), *range(int(start) // width * width + span, int(end), span), int(end)]
+    first_edge = -(-int(start) // width) * width
+    edges = sorted({int(start), *range(first_edge, int(end), width * max_buckets), int(end)})
     return list(zip(edges, edges[1:]))
 
 
@@ -465,10 +467,12 @@ def _bucket_request(
     end: IntegralNanosecondsUTC,
     bucket: IntegralNanosecondsUTC,
 ) -> execution_inputs_pb2.ExecutionInput:
-    """Build a summary request for one channel over ``[start, end)``, bucketed on the epoch grid.
+    """Build a summary request for one channel over ``[start, end)``, a window from the bucket grid.
 
     A fixed resolution keeps compute's buckets equal to ours; a bucket count would derive a width from
-    the window. Compute includes samples at the end of the range, so the request stops 1 ns earlier.
+    the window. The window must start on the grid or lie inside one bucket (see
+    :func:`_iter_window_segments`). Compute includes samples at the end of the range, so the request
+    stops 1 ns earlier.
     """
     return channel._series_summary_input(start, end - 1, tags, resolution=int(bucket))
 
@@ -481,9 +485,8 @@ def _counts_from_response(
     """Bin a single channel's compute result into per-bucket counts, or None if untyped.
 
     Each bucket is binned by its first sample, which works for raw and decimated results alike:
-    compute decimates on the same epoch grid as ``starts``, so one compute bucket never spans two of
-    them. Any other result kind is untyped for our purposes -> None, so the channel falls back to a
-    presence probe.
+    requests follow the grid of ``starts``, so one compute bucket never spans two of them. Any other
+    result kind is untyped for our purposes -> None, so the channel falls back to a presence probe.
     """
     counts = dict.fromkeys(starts, 0)
     match response.WhichOneof("kind"):
