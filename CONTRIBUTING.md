@@ -80,7 +80,7 @@ SDK checks read the versions from the committed manifest diff. The release
 jobs package the selected groups and verify the resulting artifact by ID
 and digest. Rerun **Verify and install release artifacts** in the original
 run to check the same bytes. A new dispatch builds a new bundle.
-[Video checks](video/CONTRIBUTING.md#staging-for-a-coordinated-release)
+[Video checks](https://github.com/nominal-io/nominal-client/blob/main/video/CONTRIBUTING.md#staging-for-a-coordinated-release)
 can optionally use staging or compare published hashes.
 
 Publishing remains a separate operator decision. Pushing a stable Python
