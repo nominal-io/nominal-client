@@ -64,24 +64,28 @@ The Pages workflow builds the Python docs on main.
 
 ## Previewing a release
 
-Run `just release-plan` from a full checkout with tags, uv, Node.js and npm.
-It prints candidates for the current commit without editing files or contacting
-registries for release history. The first run downloads the pinned Release Please
-package with npx. An empty result means there is no batch.
+Run `just release-plan` at the root of a full checkout with tags, Node.js 22+
+and npm. The first run downloads the pinned Release Please package. The command
+prints a proposal using local Git history and the checked-out manifests. It
+does not write files, open a PR or publish packages.
 
-Release Please proposes versions and notes from conventional commits. The planner
-adds a patch for each downstream package that needs an update. A larger direct
-bump wins. For example, two streaming fixes and a video fix in the same batch
-advance the Python SDK once. Streaming also updates the Rust SDK and CLI together.
-The Python SDK update flows to Ibis and TDMS. Their optional SDK extras keep
-compatible ranges so an extension-only change stops at that extension.
+Release Please proposes one batch. Streaming and its binding share a version,
+as do video and its binding, and the Rust SDK and CLI. Streaming updates the
+exact requirements in both SDKs. Video updates the Python SDK extra. Two
+native updates require only one Python patch. A pending feature still gets
+a minor release. Ibis and TDMS retain their compatible SDK ranges and release
+independently.
 
-The release check rehearses the batch in a disposable checkout. The first
-native proposals use import boundaries in `ci/release/native.json`. After a
-batch merges, the manifest records the versions for the next calculation.
-Neither the import boundaries nor the manifest prove publication.
+A lockfile alone does not trigger a release. For a root-only Cargo dependency
+fix, review which packages should ship. The preview does not infer releases
+from shared Cargo settings. Include the relevant package change, such as a
+regression test, if the fix should trigger its release.
 
-This preview leaves the existing Python release process unchanged.
+The release check simulates the PR's squash title and merged files, then
+rehearses the proposed changes and lockfiles in a disposable checkout.
+The import commits in `ci/release/native.json` stand in for missing native
+tags during rehearsal. They do not establish registry ownership or publication.
+The existing Python release workflow remains unchanged.
 
 ## Python
 

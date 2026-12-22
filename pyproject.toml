@@ -95,7 +95,6 @@ numpy = [
     "numpy>=2.4.6",
     "numpy>=2.5.4; python_version >= '3.12'",
 ]
-release = ["packaging>=25", "tomlkit>=0.13.3,<1"]
 bindings = ["maturin>=1.12.2,<2"]
 streaming = [
     { include-group = "bindings" },

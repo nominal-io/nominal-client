@@ -22,7 +22,11 @@ install-video:
 
 # Preview the next coordinated version changes from the current checkout.
 release-plan:
-    @uv run --isolated --locked --only-group release python ci/release/plan.py
+    @just _release-node ci/release/plan.cjs
+
+[private]
+_release-node +args:
+    @npx --yes --package=release-please@17.13.1 -- node "$@"
 
 # Run the Python CLI (nom).
 cli *args='--help':

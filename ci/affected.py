@@ -140,6 +140,7 @@ def select(paths: set[str] | None) -> Checks:
             toml = True
         if (
             path in ROOT_METADATA_JOBS
+            or (path.startswith("ci/release/") and file.suffix in {".cjs", ".json"})
             or path == "native-docs.just"
             or path.startswith(("streaming/docs/", "rust/client/docs/"))
             or file.suffix in {".md", ".rst"}
@@ -151,7 +152,7 @@ def select(paths: set[str] | None) -> Checks:
             file.suffix in {".py", ".pyi", ".sh"} or file.name in {"pyproject.toml", "py.typed"}
         ):
             video = True
-        elif path.startswith(("python/", "ci/release/")) or path in VIDEO_PACKAGE_TOOLS:
+        elif path.startswith("python/") or path in VIDEO_PACKAGE_TOOLS:
             python = True
         elif path.startswith("streaming/") and (
             file.suffix in {".py", ".pyi"}
