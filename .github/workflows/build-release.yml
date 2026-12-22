@@ -1,4 +1,4 @@
-name: Rehearse a merged release
+name: Build and verify release artifacts
 
 on:
   workflow_call:
@@ -19,8 +19,8 @@ jobs:
       pull-requests: read
     outputs:
       versions: ${{ steps.release.outputs.batch }}
-      python: ${{ steps.packages.outputs.python }}
-      maturin: ${{ steps.packages.outputs.maturin }}
+      python: ${{ steps.release.outputs.python }}
+      maturin: ${{ steps.release.outputs.maturin }}
     steps:
       - name: Require this repository's main commit
         run: |
@@ -31,22 +31,12 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22"
-      - run: npm install --prefix "$RUNNER_TEMP/release" --ignore-scripts --no-save --no-audit release-please@17.13.1
       - id: release
-        name: Compare Release Please candidates to the merged manifest
+        name: Select committed releases from the merged rolling PR
         env:
           PR: ${{ inputs.release-pr }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          export NODE_PATH="$RUNNER_TEMP/release/node_modules"
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | node ci/release/candidates.cjs
-      - id: packages
-        env:
-          BATCH: ${{ steps.release.outputs.batch }}
-        run: python3 ci/rehearsal.py select >> "$GITHUB_OUTPUT"
+        run: gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | python3 ci/release_artifacts.py select >> "$GITHUB_OUTPUT"
 
   python:
     needs: batch
@@ -68,7 +58,7 @@ jobs:
           for name in "${names[@]}"; do uv build --no-sources --package "$name"; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rehearsal-python
+          name: release-input-python
           path: dist/*
           if-no-files-found: error
 
@@ -95,7 +85,7 @@ jobs:
           cargo +1.91.0 package --locked --registry crates-io "${args[@]}" --target-dir "$RUNNER_TEMP/build"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rehearsal-crates
+          name: release-input-crates
           path: ${{ runner.temp }}/build/package/*.crate
           if-no-files-found: error
 
@@ -162,7 +152,7 @@ jobs:
             fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rehearsal-streaming-${{ runner.os }}-${{ matrix.target }}-${{ matrix.linux || 'native' }}
+          name: release-input-streaming-${{ runner.os }}-${{ matrix.target }}-${{ matrix.linux || 'native' }}
           path: dist/*.whl
           if-no-files-found: error
 
@@ -199,16 +189,19 @@ jobs:
           mkdir -p "dist" "$name"
           cp "target/$TARGET/release/nomctl" rust/client/nominal-cli/README.md "$name/"
           tar -czf "dist/$name.tar.gz" "$name"
-          bash ci/test-install.sh
+          tar -xzf "dist/$name.tar.gz" -C "$RUNNER_TEMP"
+          [[ "$("$RUNNER_TEMP/$name/nomctl" --version)" == "nomctl $VERSION" ]]
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist
           Compress-Archive -Path "target/$env:TARGET/release/nomctl.exe", "rust/client/nominal-cli/README.md" -DestinationPath "dist/nomctl-v$env:VERSION-$env:TARGET.zip"
-          ./ci/test-install.ps1
+          Expand-Archive -Path "dist/*.zip" -DestinationPath "$env:RUNNER_TEMP/cli"
+          $actual = & "$env:RUNNER_TEMP/cli/nomctl.exe" --version
+          if ($LASTEXITCODE -ne 0 -or $actual -ne "nomctl $env:VERSION") { throw "Unexpected version: $actual" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rehearsal-${{ matrix.target }}
+          name: release-input-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
@@ -224,12 +217,12 @@ jobs:
       - *uv
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: rehearsal-python
+          name: release-input-python
           path: wheels
       - if: needs.streaming.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: rehearsal-streaming-Windows-x64-native
+          name: release-input-streaming-Windows-x64-native
           path: wheels
       - if: needs.video.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -261,7 +254,7 @@ jobs:
           sha256sum "$bundle" > "$bundle.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rehearsal-conda
+          name: release-input-conda
           path: dist/*
           if-no-files-found: error
 
@@ -279,7 +272,7 @@ jobs:
       - *checkout
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: rehearsal-*
+          pattern: release-input-*
           path: incoming
       - if: needs.video.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -295,7 +288,7 @@ jobs:
       - id: collect
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 ci/rehearsal.py collect
+        run: python3 ci/release_artifacts.py collect
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -304,8 +297,8 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  replay:
-    name: Install and retry against a mock registry
+  verify:
+    name: Verify and install release artifacts
     needs: [batch, collect]
     if: "!cancelled() && needs.collect.result == 'success'"
     runs-on: depot-ubuntu-24.04-4
@@ -322,15 +315,17 @@ jobs:
           artifact-ids: ${{ needs.collect.outputs.id }}
           path: bundle
           merge-multiple: true
+      - name: Verify the downloaded bundle
+        run: python3 ci/release_artifacts.py verify
       - *uv
-      - name: Check installed consumers outside the checkout
+      - name: Check installed Python consumers outside the checkout
+        if: needs.batch.outputs.python != ''
         run: bash ci/test-release.sh
-      - name: Recover a partial release without rebuilding
+      - name: Record verified artifacts
         run: |
           {
-            echo "### Offline rehearsal for $GITHUB_SHA"
+            echo "### Verified release artifacts for $GITHUB_SHA"
             echo "Artifact $ID · manifest SHA-256 $SHA256"
             echo "$BATCH"
-            python3 ci/rehearsal.py replay
-            echo "No publication or live E2E. Rerun this job to reuse the same bundle."
+            echo "Publishing disabled. Rerun this job to verify the same bundle."
           } >> "$GITHUB_STEP_SUMMARY"

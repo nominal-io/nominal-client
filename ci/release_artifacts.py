@@ -1,9 +1,9 @@
-"""Check release artifacts and replay them against a local, file-backed registry."""
+"""Collect and verify the release artifacts for one commit."""
 
 import hashlib
 import json
 import os
-import shutil
+import subprocess
 import sys
 import tarfile
 import tomllib
@@ -11,7 +11,7 @@ from email import message_from_bytes
 from pathlib import Path
 from zipfile import ZipFile
 
-from video_package import PLATFORMS
+import video_package
 
 PYTHON = {
     ".": "nominal",
@@ -40,8 +40,7 @@ def packages(batch: dict[str, str]) -> list[str]:
         files.append(f"nominal-streaming-{version}.crate")
         files.extend(f"nominal_streaming-{version}-cp311-abi3-{tag}.whl" for tag in STREAMING)
     if version := batch.get("video"):
-        files.append(f"nominal_video-{version}.crate")
-        files.extend(f"nominal_video-{version}-cp311-abi3-{tag}.whl" for tag in PLATFORMS)
+        files.extend(video_package.package_names(version).values())
     if version := batch.get("rust/client"):
         files.extend([f"nominal-{version}.crate", f"nominal-cli-{version}.crate"])
         files.extend(f"nomctl-v{version}-{target}" for target in CLI)
@@ -73,14 +72,51 @@ def check_jobs(batch: dict[str, str], results: dict[str, str]) -> None:
         raise ValueError(f"Expected {expected}, got {results}")
 
 
-def selection(batch: dict[str, str]) -> None:
-    """Check the source versions before spending runners on platform builds."""
+def changes(before: dict[str, str], after: dict[str, str]) -> dict[str, str]:
+    """Reject removed packages, empty releases and version rollbacks."""
+    if before.keys() != after.keys() or before == after:
+        raise ValueError("Expected version changes for existing packages")
+    batch = {path: version for path, version in after.items() if before[path] != version}
+    for path, version in batch.items():
+        major, minor, patch = map(int, version.split("."))
+        if version != f"{major}.{minor}.{patch}" or min(major, minor, patch) < 0:
+            raise ValueError(f"Expected a stable release for {path}")
+        if (major, minor, patch) <= tuple(map(int, before[path].split("."))):
+            raise ValueError(f"Expected a version increase for {path}")
+    return batch
+
+
+def select(commit: str) -> None:
+    """The merged manifest owns selection. PR text can change after review."""
+    pr = json.load(sys.stdin)
+    repo = "nominal-io/nominal-client"
+    if (
+        not pr["merged_at"]
+        or pr["merge_commit_sha"] != commit
+        or pr["base"]["repo"]["full_name"] != repo
+        or pr["base"]["ref"] != "main"
+        or pr["head"]["repo"]["full_name"] != repo
+        or pr["head"]["ref"] != "release-please--branches--main"
+        or "autorelease: pending" not in {label["name"] for label in pr["labels"]}
+        or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != commit
+    ):
+        raise ValueError("Expected the merged pending release PR at this main commit")
+
+    native = json.loads(Path("ci/release/native.json").read_text())
+    manifest = ".release-please-manifest.json"
+    before = json.loads(subprocess.check_output(["git", "show", f"HEAD^:{manifest}"]))
+    after = json.loads(Path(manifest).read_text())
+    # Until the first native release, the imported version is the baseline.
+    for path, group in native.items():
+        if path not in before:
+            before[path] = group["version"]
+            after.setdefault(path, group["version"])
+    batch = changes(before, after)
     if ("streaming" in batch and "rust/client" not in batch) or (
         batch.keys() & {"streaming", "video"} and "." not in batch
     ):
         raise ValueError("Missing SDK adoption of a native release")
-    native = json.loads(Path("ci/release/native.json").read_text())
-    for path, version in batch.items():
+    for path, version in after.items():
         if path in PYTHON:
             project = tomllib.loads((Path(path) / "pyproject.toml").read_text())["project"]
             if (project["name"], project["version"]) != (PYTHON[path], version):
@@ -89,6 +125,7 @@ def selection(batch: dict[str, str]) -> None:
             for manifest in native[path]["manifests"]:
                 if tomllib.loads((Path(path) / manifest).read_text())["package"]["version"] != version:
                     raise ValueError(f"Unexpected version in {path}/{manifest}")
+    print("batch=" + json.dumps(batch))
     print("python=" + " ".join(name for path, name in PYTHON.items() if path in batch))
     lock = tomllib.loads(Path("uv.lock").read_text())
     (maturin,) = [p["version"] for p in lock["package"] if p["name"] == "maturin"]
@@ -163,32 +200,24 @@ def inventory(directory: Path, commit: str, batch: dict[str, str]) -> bytes:
     return json.dumps({"commit": commit, "versions": batch, "files": files}, sort_keys=True).encode()
 
 
-def replay(directory: Path, commit: str, batch: dict[str, str], expected: str, registry: Path) -> list[str]:
-    """Only a local directory can receive bytes. Check every conflict before copying anything."""
-    if hashlib.sha256(inventory(directory, commit, batch)).hexdigest() != expected:
+def verify(directory: Path, commit: str, batch: dict[str, str], expected: str) -> None:
+    """Require the approved manifest and its exact contents before installing any package."""
+    manifest = (directory.parent / "manifest.json").read_bytes()
+    if hashlib.sha256(manifest).hexdigest() != expected:
+        raise ValueError("Wrong inventory digest")
+    if inventory(directory, commit, batch) != manifest:
         raise ValueError("Wrong source, versions or artifact bytes")
-    registry.mkdir(exist_ok=True)
-    missing = []
-    for name in packages(batch):
-        target = registry / name
-        if not target.exists():
-            missing.append(name)
-        elif digest(target) != digest(directory / name):
-            raise ValueError(f"Conflicting registry file: {name}")
-    for name in missing:
-        with (directory / name).open("rb") as source, (registry / name).open("xb") as destination:
-            shutil.copyfileobj(source, destination)
-    return missing
 
 
 if __name__ == "__main__":
-    batch = json.loads(os.environ["BATCH"])
     commit = os.environ["GITHUB_SHA"]
     directory = Path("bundle/dist")
     command = sys.argv[1]
     if command == "select":
-        selection(batch)
-    elif command == "collect":
+        select(commit)
+        sys.exit(0)
+    batch = json.loads(os.environ["BATCH"])
+    if command == "collect":
         check_jobs(batch, {job: data["result"] for job, data in json.loads(os.environ["NEEDS"]).items()})
         directory.mkdir(parents=True)
         for path in Path("incoming").glob("*/*"):
@@ -203,21 +232,7 @@ if __name__ == "__main__":
         Path("bundle/manifest.json").write_bytes(manifest)
         with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
             print("sha256=" + hashlib.sha256(manifest).hexdigest(), file=output)
-    elif command in {"verify", "replay"}:
-        expected = os.environ["SHA256"]
-        if digest(Path("bundle/manifest.json")) != expected:
-            raise ValueError("Wrong inventory digest")
-        if command == "verify":
-            if hashlib.sha256(inventory(directory, commit, batch)).hexdigest() != expected:
-                raise ValueError("Wrong source, versions or artifact bytes")
-            sys.exit(0)
-        registry = Path(os.environ["RUNNER_TEMP"]) / "mock-registry"
-        registry.mkdir()
-        # Model an earlier attempt that completed the first file before disconnecting.
-        shutil.copyfile(directory / packages(batch)[0], registry / packages(batch)[0])
-        copied = replay(directory, commit, batch, expected, registry)
-        if len(copied) != len(packages(batch)) - 1 or replay(directory, commit, batch, expected, registry):
-            raise ValueError("Expected a missing-only retry and then a no-op")
-        print(f"Recovered {len(copied)} missing files. All {len(packages(batch))} now match.")
+    elif command == "verify":
+        verify(directory, commit, batch, os.environ["SHA256"])
     else:
         raise ValueError(command)

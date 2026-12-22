@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release-pr:
-        description: Rehearse this merged release PR at the current main SHA (no publishing or live E2E)
+        description: Build and verify a merged release PR at the current main SHA (no publishing)
         required: true
         type: number
   push:
@@ -37,7 +37,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Require a main release rehearsal
+      - name: Require a release build on main
         if: github.event_name == 'workflow_dispatch'
         run: |
           [[ "$GITHUB_REPOSITORY" == nominal-io/nominal-client && "$GITHUB_REF" == refs/heads/main ]]
@@ -448,13 +448,13 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 ci/affected.py --gate
 
-  rehearsal:
-    name: Release rehearsal
+  release:
+    name: Release artifacts
     needs: approval
     if: "!cancelled() && github.event_name == 'workflow_dispatch' && needs.approval.result == 'success'"
     permissions:
       contents: read
       pull-requests: read
-    uses: ./.github/workflows/rehearse-release.yml
+    uses: ./.github/workflows/build-release.yml
     with:
       release-pr: ${{ inputs.release-pr }}

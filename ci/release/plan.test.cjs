@@ -194,26 +194,3 @@ test("adoption refuses stale or ambiguous requirements before writing a proposal
     /Expected one exact/,
   );
 });
-
-test("only the merged rolling PR and its committed versions select distributions", async () => {
-  const { candidates } = require("./candidates.cjs");
-  const sha = "d".repeat(40);
-  const repo = { full_name: "nominal-io/nominal-client" };
-  for (const [paths, expected] of [
-    [[streaming, video], { ".": "1.2.4", streaming: "0.12.2", video: "0.2.4", "rust/client": "0.8.3" }],
-    [["python/nominal/client.py"], { ".": "1.2.4" }],
-  ]) {
-    const result = await plan(snapshot(versions, ...paths.map(fix)), path => fixture[path]);
-    const after = JSON.parse(result.changes.get(manifest).content);
-    const merged = {
-      base: { repo, ref: "main" }, head: { repo, ref: "release-please--branches--main" },
-      title: "chore: release main", body: result.body, labels: [{ name: "autorelease: pending" }],
-      number: 1, merged_at: "2026-12-22", merge_commit_sha: sha,
-    };
-    assert.deepEqual(await candidates(sha, merged, versions, after), expected);
-    await assert.rejects(candidates(prior.sha, merged, versions, after), /merged release/);
-    await assert.rejects(candidates(sha, { ...merged, labels: [] }, versions, after), /Missing/);
-    await assert.rejects(candidates(sha, { ...merged, body: result.body.replaceAll("1.2.4", "1.2.9") }, versions, after));
-    await assert.rejects(candidates(sha, merged, versions, versions), /No committed/);
-  }
-});

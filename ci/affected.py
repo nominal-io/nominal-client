@@ -371,8 +371,8 @@ def main() -> None:
             sys.exit("\n".join(errors))
         return
 
-    rehearsal = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-    paths = None if args.all or rehearsal else changed_paths(args.base, args.head, direct=args.direct)
+    release_build = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    paths = None if args.all or release_build else changed_paths(args.base, args.head, direct=args.direct)
     checks = select(paths)
     print("Lint:", checks)
     main_push = os.environ.get("GITHUB_EVENT_NAME") == "push"
@@ -380,7 +380,7 @@ def main() -> None:
     # No live credentials. The release workflow owns the selected video matrix.
     jobs = (
         ALL_CHECKS - {"video", "staging"}
-        if rehearsal
+        if release_build
         else selected_jobs(paths, checks, main_push=main_push, skip_staging=skip_staging)
     )
     if args.explain:

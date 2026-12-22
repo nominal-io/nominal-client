@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Use only installed distributions in the test interpreter. Unselected siblings resolve from PyPI.
 set -euo pipefail
-python3 ci/rehearsal.py verify
 shopt -s nullglob
 wheels=(bundle/dist/*-any.whl)
-if (( ! ${#wheels[@]} )); then exit 0; fi
+(( ${#wheels[@]} ))
 export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/consumer"
 uv sync --locked --all-packages --all-extras --no-install-workspace \
     --no-install-package nominal-streaming --no-install-package nominal-video
