@@ -45,8 +45,14 @@ jobs:
           NAME: ${{ needs.package.outputs.artifact-name }}
           MANIFEST: ${{ needs.package.outputs.manifest }}
         run: |
-          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$NAME" == "video-packages-$GITHUB_SHA" ]]
-          [[ -n "$MANIFEST" && "$(printf %s "$MANIFEST" | sha256sum | cut -d' ' -f1)" == "$DIGEST" ]]
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ || "$NAME" != "video-packages-$GITHUB_SHA" ]]; then
+            echo "::error::Expected one video artifact ID for this commit"
+            exit 1
+          fi
+          if [[ -z "$MANIFEST" || "$(printf %s "$MANIFEST" | sha256sum | cut -d' ' -f1)" != "$DIGEST" ]]; then
+            echo "::error::Missing or inconsistent video manifest"
+            exit 1
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.package.outputs.artifact-id }}

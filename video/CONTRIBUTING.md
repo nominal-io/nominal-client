@@ -137,7 +137,11 @@ Use **Rehearse video release** on `main` after the SDK video extra and
 `video/Cargo.toml` agree. From a checkout of that revision, run
 
 ```sh
-version=$(python3 -c 'import tomllib; print(tomllib.load(open("video/Cargo.toml", "rb"))["package"]["version"])')
+version=$(uv run --no-project --python 3.11 python -c '
+import tomllib
+from pathlib import Path
+print(tomllib.loads(Path("video/Cargo.toml").read_text())["package"]["version"])
+')
 gh workflow run video-release.yml --ref main -f version="$version"
 ```
 
