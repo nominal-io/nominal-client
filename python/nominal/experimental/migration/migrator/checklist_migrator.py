@@ -4,33 +4,35 @@ import logging
 from dataclasses import dataclass
 from typing import Mapping
 
-from nominal_api import scout_checks_api
-
 from nominal.core import NominalClient
+from nominal.core._utils.grpc_tools import translate_grpc_errors
 from nominal.core.checklist import Checklist
-from nominal.experimental.checklist_utils.checklist_utils import (
-    _create_checklist_with_content,
-    _to_create_checklist_entries,
-    _to_unresolved_checklist_variables,
-)
 from nominal.experimental.migration.dry_run import would_create_message
 from nominal.experimental.migration.migrator.base import Migrator, ResourceCopyOptions
 from nominal.experimental.migration.resource_type import ResourceType
+from nominal.protos.checklists.v1 import checklists_pb2
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class ChecklistCopyOptions(ResourceCopyOptions):
+    """Override fields when copying the latest checklist definition.
+
+    Pass ``CheckInput`` messages for ``new_checks`` and ``ChecklistVariable`` messages for
+    ``new_checklist_variables``. Import both from ``nominal.protos.checklists.v1.checklists_pb2``.
+    Omitting either override copies the corresponding source collection. An empty list clears it.
+    """
+
     new_title: str | None = None
     new_commit_message: str | None = None
     new_assignee_rid: str | None = None
     """Destination-side user RID; bypasses the context's source→destination user mapping."""
     new_description: str | None = None
-    new_checks: list[scout_checks_api.CreateChecklistEntryRequest] | None = None
+    new_checks: list[checklists_pb2.CheckInput] | None = None
     new_properties: Mapping[str, str] | None = None
     new_labels: list[str] | None = None
-    new_checklist_variables: list[scout_checks_api.UnresolvedChecklistVariable] | None = None
+    new_checklist_variables: list[checklists_pb2.ChecklistVariable] | None = None
     new_is_published: bool | None = None
 
 
@@ -53,70 +55,67 @@ class ChecklistMigrator(Migrator[Checklist, ChecklistCopyOptions]):
         if existing_checklist is not None:
             return existing_checklist
 
-        # The copy path consumes Conjure check expressions and variables.
-        api_source_checklist = source._clients._legacy_checklist.get(source._clients.auth_header, source.rid)
-        commit_message = (
-            options.new_commit_message
-            if options.new_commit_message is not None
-            else api_source_checklist.commit.message
-        )
-        title = options.new_title if options.new_title is not None else source.name
-        description = options.new_description if options.new_description is not None else source.description
-        checks = (
-            options.new_checks
-            if options.new_checks is not None
-            else _to_create_checklist_entries(api_source_checklist.checks)
-        )
-        properties = (
-            options.new_properties if options.new_properties is not None else api_source_checklist.metadata.properties
-        )
-        labels = self.ctx.destination_labels(api_source_checklist.metadata.labels, override=options.new_labels)
-        checklist_variables = (
-            options.new_checklist_variables
-            if options.new_checklist_variables is not None
-            else _to_unresolved_checklist_variables(api_source_checklist.checklist_variables)
-        )
-        is_published = (
-            options.new_is_published
-            if options.new_is_published is not None
-            else api_source_checklist.metadata.is_published
-        )
-        # The assignee is a request field, not a calling identity, so impersonation headers can't
-        # set it — translate the source assignee through the user RID mapping instead. An unmapped
-        # assignee falls back to the creating user (the impersonated author or the service user).
+        definition = source._get_latest_api()
+        metadata = definition.metadata
+        checks = options.new_checks
+        if checks is None:
+            checks = [_check_input(entry) for entry in definition.entries]
+
         assignee_rid = options.new_assignee_rid
         if assignee_rid is None:
-            source_assignee_rid = api_source_checklist.metadata.assignee_rid
-            assignee_rid = self.ctx.map_user_rid(source_assignee_rid)
-            if assignee_rid is None and source_assignee_rid:
-                logger.debug(
-                    "No destination mapping for source assignee %s on checklist %s; "
-                    "the destination assignee will default to the creating user.",
-                    source_assignee_rid,
-                    source.rid,
-                )
+            assignee_rid = self.ctx.map_user_rid(metadata.assignee_rid)
         workspace_rid = self.ctx.destination_workspace_rid_for(source)
-
         if self.ctx.dry_run:
             logger.info(would_create_message(self.resource_type), source.name, source.rid)
-            self.ctx.migration_state.record_mapping(self.resource_type, source.rid, source.rid)
+            self.record_mapping(self.resource_type, source.rid, source.rid)
             return source
 
-        new_checklist = _create_checklist_with_content(
-            client=self.destination_client_for(source),
-            commit_message=commit_message,
-            assignee_rid=assignee_rid,
-            title=title,
-            description=description,
+        client = self.destination_client_for(source)
+        request = checklists_pb2.CreateChecklistRequest(
+            checklist_metadata=checklists_pb2.ChecklistMetadata(
+                title=options.new_title if options.new_title is not None else metadata.title,
+                description=options.new_description if options.new_description is not None else metadata.description,
+                assignee_rid=assignee_rid or client.get_user().rid,
+                properties=options.new_properties if options.new_properties is not None else metadata.properties,
+                labels=self.ctx.destination_labels(metadata.labels, override=options.new_labels),
+                is_published=options.new_is_published
+                if options.new_is_published is not None
+                else metadata.is_published,
+            ),
             checks=checks,
-            properties=properties,
-            labels=labels,
-            checklist_variables=checklist_variables,
-            is_published=is_published,
-            workspace=workspace_rid,
+            variables=options.new_checklist_variables
+            if options.new_checklist_variables is not None
+            else definition.variables,
+            commit_message=options.new_commit_message
+            if options.new_commit_message is not None
+            else definition.commit.message,
+            workspace_rid=workspace_rid,
         )
-        self.ctx.migration_state.record_mapping(self.resource_type, source.rid, new_checklist.rid)
-        return new_checklist
+        with translate_grpc_errors():
+            created = client._clients.checklist.CreateChecklist(request).checklist
+        checklist = Checklist._from_proto(client._clients, created)
+        self.record_mapping(self.resource_type, source.rid, checklist.rid)
+        return checklist
 
     def _get_resource_name(self, resource: Checklist) -> str:
         return resource.name
+
+
+def _check_input(entry: checklists_pb2.ChecklistEntry) -> checklists_pb2.CheckInput:
+    """Keep lineage and condition presence, leaving the destination to assign a new check RID."""
+    if not entry.HasField("check"):
+        raise ValueError("Unsupported checklist entry")
+    check = entry.check
+    return checklists_pb2.CheckInput(
+        check_lineage_rid=check.check_lineage_rid or None,
+        title=check.title,
+        description=check.description,
+        auto_generated_title=check.auto_generated_title if check.HasField("auto_generated_title") else None,
+        auto_generated_description=check.auto_generated_description
+        if check.HasField("auto_generated_description")
+        else None,
+        priority=check.priority,
+        generated_event_type=check.generated_event_type,
+        generated_event_labels=check.generated_event_labels,
+        condition=check.condition if check.HasField("condition") else None,
+    )

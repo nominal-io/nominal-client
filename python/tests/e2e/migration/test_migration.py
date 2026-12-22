@@ -53,7 +53,6 @@ from nominal.core.run import Run
 from nominal.core.video import Video
 from nominal.core.workbook import Workbook
 from nominal.exceptions import NominalFailedPreconditionError, NominalPermissionDeniedError
-from nominal.experimental.checklist_utils.checklist_utils import _create_checklist_with_content
 from nominal.experimental.dataset_utils import get_dataset_owner_rid
 from nominal.experimental.migration.config.migration_data_config import AssetInclusionConfig, MigrationDatasetConfig
 from nominal.experimental.migration.config.migration_resources import AssetResources, MigrationResources
@@ -65,6 +64,8 @@ from nominal.experimental.migration.migration_cli import (
 from nominal.experimental.migration.migration_runner import MigrationRunner
 from nominal.experimental.migration.migration_state import MigrationState
 from nominal.experimental.migration.resource_type import ResourceType
+from nominal.protos.checklists.v1 import checklists_pb2
+from nominal.protos.types import common_pb2
 from tests.e2e import POLL_INTERVAL
 
 RegisterCleanup = Callable[[Callable[[], None]], None]
@@ -224,14 +225,28 @@ def _create_source_run(
     return run
 
 
+def _create_source_checklist(client: NominalClient, checks: Sequence[checklists_pb2.CheckInput] = ()) -> Checklist:
+    request = checklists_pb2.CreateChecklistRequest(
+        checklist_metadata=checklists_pb2.ChecklistMetadata(
+            title=f"migration-e2e-checklist-{uuid4()}",
+            description="source checklist description",
+            assignee_rid=client.get_user().rid,
+            labels=["migration-e2e"],
+            properties={"checklist-prop": "checklist-val"},
+            is_published=True,
+        ),
+        checks=checks,
+        workspace_rid=client.get_workspace().rid,
+    )
+    return Checklist._from_proto(client._clients, client._clients.checklist.CreateChecklist(request).checklist)
+
+
 def _create_source_checklist_and_review(
     source_client: NominalClient,
     register_cleanup: RegisterCleanup,
     source_run: Run,
 ) -> tuple[Checklist, DataReview]:
-    checklist = _create_checklist_with_content(
-        source_client, title=f"migration-e2e-checklist-{uuid4()}", labels=["migration-e2e"], is_published=True
-    )
+    checklist = _create_source_checklist(source_client)
     register_cleanup(checklist.archive)
     data_review = checklist.execute(source_run)
     register_cleanup(data_review.archive)
@@ -867,13 +882,8 @@ def test_migrate_standalone_checklist(
     tmp_path: Path,
 ):
     """Standalone checklists are cloned to the destination client without any run or execution."""
-    source_checklist = _create_checklist_with_content(
-        source_client,
-        title=f"migration-e2e-standalone-checklist-{uuid4()}",
-        description="standalone checklist description",
-        labels=["migration-e2e"],
-        properties={"checklist-prop": "checklist-val"},
-        is_published=True,
+    source_checklist = _create_source_checklist(
+        source_client, checks=[checklists_pb2.CheckInput(title="Inspect seals", priority=common_pb2.P1)]
     )
     register_cleanup(source_checklist.archive)
 
@@ -893,6 +903,12 @@ def test_migrate_standalone_checklist(
     assert dest_checklist.description == source_checklist.description
     assert set(dest_checklist.labels) == set(source_checklist.labels)
     assert dest_checklist.properties == source_checklist.properties
+    (original,) = source_checklist._get_latest_api().entries
+    (copied,) = dest_checklist._get_latest_api().entries
+    assert copied.check.title == "Inspect seals"
+    assert original.check.check_lineage_rid
+    assert not copied.check.HasField("condition")
+    assert copied.check.check_lineage_rid.rsplit(".", 1)[-1] == original.check.check_lineage_rid.rsplit(".", 1)[-1]
 
 
 def test_migration_idempotency(

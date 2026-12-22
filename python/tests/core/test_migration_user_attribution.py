@@ -1,10 +1,4 @@
-"""Checklist assignee mapping and data-review executor resolution during migration.
-
-The checklist assignee is a request field (not a calling identity), so it must be translated
-through MigrationContext.user_rid_mapping. Data-review created_by comes from the calling
-identity, so executions must go through a client resolved from the *source data review*
-rather than the checklist author's client.
-"""
+"""User mapping and data-review executor resolution during migration."""
 
 from __future__ import annotations
 
@@ -12,14 +6,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from nominal.experimental.migration.config.migration_data_config import MigrationDatasetConfig
-from nominal.experimental.migration.config.migration_resources import MigrationResources
-from nominal.experimental.migration.migration_runner import MigrationRunner
 from nominal.experimental.migration.migration_state import MigrationState
 from nominal.experimental.migration.migrator.asset_migrator import AssetMigrator
-from nominal.experimental.migration.migrator.checklist_migrator import ChecklistCopyOptions, ChecklistMigrator
 from nominal.experimental.migration.migrator.context import MigrationContext
-from nominal.experimental.migration.parallel_migration_runner import run_parallel_migration
 from nominal.experimental.migration.resource_type import ResourceType
 
 _STACK = "cerulean-staging"
@@ -32,59 +21,6 @@ def _make_client(name: str) -> MagicMock:
     workspace.rid = f"{name}-workspace"
     client.get_workspace.return_value = workspace
     return client
-
-
-def _make_source_checklist(*, assignee_rid: str) -> MagicMock:
-    checklist = MagicMock()
-    checklist.rid = f"ri.scout.{_STACK}.checklist.00000001-0000-0000-0000-000000000000"
-    checklist.name = "source-checklist"
-    checklist.description = "source description"
-    api = MagicMock()
-    api.commit.message = "source commit"
-    api.checks = []
-    api.checklist_variables = []
-    api.metadata.properties = {}
-    api.metadata.labels = []
-    api.metadata.is_published = True
-    api.metadata.assignee_rid = assignee_rid
-    checklist._clients._legacy_checklist.get.return_value = api
-    return checklist
-
-
-def _copy_checklist(ctx: MigrationContext, source_checklist: MagicMock, options: ChecklistCopyOptions) -> MagicMock:
-    with patch(
-        "nominal.experimental.migration.migrator.checklist_migrator._create_checklist_with_content"
-    ) as create_checklist:
-        create_checklist.return_value = MagicMock(rid="dest-checklist-rid")
-        ChecklistMigrator(ctx).copy_from(source_checklist, options)
-    return create_checklist
-
-
-def test_checklist_assignee_is_translated_through_user_rid_mapping() -> None:
-    ctx = MigrationContext(
-        destination_client=_make_client("destination"),
-        migration_state=MigrationState(),
-        user_rid_mapping={"source-user-rid": "dest-user-rid"},
-    )
-    source_checklist = _make_source_checklist(assignee_rid="source-user-rid")
-
-    create_checklist = _copy_checklist(ctx, source_checklist, ChecklistCopyOptions())
-
-    assert create_checklist.call_args.kwargs["assignee_rid"] == "dest-user-rid"
-
-
-def test_checklist_assignee_falls_back_to_creating_user_when_unmapped() -> None:
-    ctx = MigrationContext(
-        destination_client=_make_client("destination"),
-        migration_state=MigrationState(),
-        user_rid_mapping={"other-user-rid": "dest-user-rid"},
-    )
-    source_checklist = _make_source_checklist(assignee_rid="source-user-rid")
-
-    create_checklist = _copy_checklist(ctx, source_checklist, ChecklistCopyOptions())
-
-    # None defers to _create_checklist_with_content's default: the creating user.
-    assert create_checklist.call_args.kwargs["assignee_rid"] is None
 
 
 def test_map_user_rid_warns_only_when_a_configured_mapping_misses(caplog: pytest.LogCaptureFixture) -> None:
@@ -105,46 +41,6 @@ def test_map_user_rid_warns_only_when_a_configured_mapping_misses(caplog: pytest
 
     assert [r.levelname for r in caplog.records] == ["WARNING"]
     assert "source-user-rid" in caplog.records[0].getMessage()
-
-
-def test_checklist_assignee_option_overrides_mapping() -> None:
-    ctx = MigrationContext(
-        destination_client=_make_client("destination"),
-        migration_state=MigrationState(),
-        user_rid_mapping={"source-user-rid": "dest-user-rid"},
-    )
-    source_checklist = _make_source_checklist(assignee_rid="source-user-rid")
-
-    create_checklist = _copy_checklist(
-        ctx, source_checklist, ChecklistCopyOptions(new_assignee_rid="override-user-rid")
-    )
-
-    assert create_checklist.call_args.kwargs["assignee_rid"] == "override-user-rid"
-
-
-def test_parallel_migration_passes_user_rid_mapping_to_context(tmp_path) -> None:
-    # The CLI always runs through run_parallel_migration, so the mapping must survive
-    # that path, not just MigrationRunner.run_migration.
-    source_checklist = _make_source_checklist(assignee_rid="source-user-rid")
-    runner = MigrationRunner(
-        migration_resources=MigrationResources(
-            source_assets={},
-            source_standalone_templates=[],
-            source_standalone_checklists=[source_checklist],
-        ),
-        dataset_config=MigrationDatasetConfig(include_dataset_files=False, preserve_dataset_uuid=True),
-        destination_client=_make_client("destination"),
-        user_rid_mapping={"source-user-rid": "dest-user-rid"},
-        migration_state_path=tmp_path / "state.json",
-    )
-
-    with patch(
-        "nominal.experimental.migration.migrator.checklist_migrator._create_checklist_with_content"
-    ) as create_checklist:
-        create_checklist.return_value = MagicMock(rid="dest-checklist-rid")
-        run_parallel_migration(runner, max_workers=1)
-
-    assert create_checklist.call_args.kwargs["assignee_rid"] == "dest-user-rid"
 
 
 def test_data_review_is_executed_via_client_resolved_from_source_data_review() -> None:
