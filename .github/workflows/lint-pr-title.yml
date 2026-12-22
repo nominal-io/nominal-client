@@ -4,8 +4,7 @@ on:
     types: [edited, opened, reopened, synchronize]
     branches: ["main"]
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   lint-pr-title:
