@@ -250,6 +250,32 @@ def _export_job(
     return frames
 
 
+def _split_series_columns(frame: pl.DataFrame, names: Sequence[str]) -> Iterator[pl.DataFrame]:
+    """Give each tag-expanded ``<channel>_<tag values>`` column its own frame, named by its channel.
+
+    A channel that matched several series has an all-null column under its own name, which tells its
+    expanded columns apart from other channels.
+
+    Raises:
+        ValueError: If an expanded column could belong to more than one channel, or to none.
+    """
+    time_col = _get_exported_timestamp_channel(list(names))
+    requested = {time_col, *names}
+    expanded = [col for col in frame.columns if col not in requested]
+    if not expanded:
+        yield frame
+        return
+    empty = [name for name in names if name in frame.columns and frame[name].null_count() == frame.height]
+    kept = [col for col in frame.columns if col in requested and col not in empty]
+    if kept != [time_col]:
+        yield frame[kept]
+    for col in expanded:
+        owners = [name for name in empty if col.startswith(f"{name}_")]
+        if len(owners) != 1:
+            raise ValueError(f"Cannot tell which channel exported column {col!r} belongs to: {owners}")
+        yield pl.DataFrame([frame[time_col], frame[col].alias(owners[0])]).filter(frame[col].is_not_null())
+
+
 class PolarsExportHandler:
     """Streams data out of Nominal into Polars DataFrames.
 
@@ -626,7 +652,8 @@ class PolarsExportHandler:
 
         Runs the same jobs as :meth:`export` with ``join_batches=False`` and writes each frame to
         its own file, so no window is held in memory beyond one job's frames. Each file is a wide
-        CSV with one timestamp column and one column per channel. Files are not merged.
+        CSV with one timestamp column and one column per channel. A channel that matches several
+        series gets one file per series, with the channel name as the column. Files are not merged.
 
         Args:
             channels: Channels to export.
@@ -674,7 +701,9 @@ class PolarsExportHandler:
             resolution=resolution,
             join_batches=False,
         )
-        for index, frame in enumerate(frames):
+        names = [ch.name for ch in channels if ch.data_type in POLARS_TYPES]
+        per_file = (part for frame in frames for part in _split_series_columns(frame, names))
+        for index, frame in enumerate(per_file):
             output_dir.mkdir(parents=True, exist_ok=True)
             path = output_dir / f"{file_prefix}_{index:05d}.csv.gz"
             path.write_bytes(gzip.compress(frame.write_csv().encode()))

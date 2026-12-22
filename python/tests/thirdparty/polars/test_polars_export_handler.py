@@ -1350,3 +1350,34 @@ def test_export_to_files_skip_rate_estimation_exports_the_whole_range_at_once(
 
     assert windows == {Bounds(0, TEN_SECONDS_NS + 1)}
     mock_clients.compute.BatchComputeWithUnits.assert_not_called()
+
+
+def test_export_to_files_writes_each_series_of_a_channel_under_its_name(
+    mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch, tmp_path
+):
+    """Compute names one column per series, so a reader could not match those columns to a channel."""
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([2, 1])
+    frame = pl.DataFrame(
+        {"timestamp": [0, 1], "a": [None, None], "b": [5.0, 6.0], "a_x": [1.0, None], "a_y": [2.0, 3.0]}
+    )
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler._export_job", lambda *_: [frame])
+
+    paths = PolarsExportHandler(mock_client).export_to_files(
+        [make_channel("a"), make_channel("b")], 0, TEN_SECONDS_NS, tmp_path, skip_rate_estimation=True
+    )
+
+    written = [pl.read_csv(gzip.decompress(p.read_bytes())).drop("timestamp").to_dict(as_series=False) for p in paths]
+    assert written == [{"b": [5.0, 6.0]}, {"a": [1.0]}, {"a": [2.0, 3.0]}]
+
+
+def test_export_to_files_rejects_a_series_column_with_two_possible_channels(
+    mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch, tmp_path
+):
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([2, 2])
+    frame = pl.DataFrame({"timestamp": [0], "a": [None], "a_b": [None], "a_b_c": [1.0]})
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler._export_job", lambda *_: [frame])
+
+    with pytest.raises(ValueError, match="a_b_c"):
+        PolarsExportHandler(mock_client).export_to_files(
+            [make_channel("a"), make_channel("a_b")], 0, TEN_SECONDS_NS, tmp_path, skip_rate_estimation=True
+        )
