@@ -92,6 +92,14 @@ test("breaking streaming releases keep both bindings and both Rust consumers ali
   }
 });
 
+test("root metadata shipped in the Python distribution counts as a package change", async () => {
+  for (const path of ["README.md", "LICENSE", "NOTICE"]) {
+    const { changes } = await preview(["fix: correct attribution", path]);
+    assert(changes.has("pyproject.toml"));
+    assert.match(changes.get("CHANGELOG.md"), /correct attribution/);
+  }
+});
+
 test("an unrelated root file cannot turn a package fix into a Python release", async () => {
   for (const path of [
     "rust/client/nominal",

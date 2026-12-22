@@ -64,8 +64,9 @@ The Pages workflow builds the Python docs on main.
 
 ## Previewing a release
 
-Run `just release-plan` at the root of a full checkout with tags, Node.js 22+
-and npm. The first run downloads the pinned Release Please package. The command
+Run `just release-plan` at the root with Node.js 22+ and npm. Use a full
+checkout and fetch `origin/main` and tags before previewing a branch.
+The first run downloads the pinned Release Please package. The command
 prints a proposal using local Git history and the checked-out manifests. It
 does not write files, open a PR or publish packages.
 
@@ -81,8 +82,11 @@ fix, review which packages should ship. The preview does not infer releases
 from shared Cargo settings. Include the relevant package change, such as a
 regression test, if the fix should trigger its release.
 
-The release check simulates the PR's squash title and merged files, then
-rehearses the proposed changes and lockfiles in a disposable checkout.
+The release check rehearses the squash title and merged files from the
+triggering event in a disposable checkout. A title edit only reruns title
+lint. To refresh a proposal after editing the title, push or reopen the PR.
+On main the rehearsal uses the actual merged commit.
+
 The import commits in `ci/release/native.json` stand in for missing native
 tags during rehearsal. They do not establish registry ownership or publication.
 The existing Python release workflow remains unchanged.

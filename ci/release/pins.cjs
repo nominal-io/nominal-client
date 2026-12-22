@@ -35,7 +35,8 @@ registerPlugin("sdk-pins", ({ type: { adopt, baseline } }) => ({
     // the full history as if those packages had never been released.
     for (const path of Object.keys(strategies)) {
       if (!releases[path]?.sha) {
-        console.warn("Waiting for a release tag for " + path + ". Check the manifest and fetch tags.");
+        const name = path === "." ? "the Python SDK" : path;
+        console.warn(`Waiting for a release tag for ${name}. Check the manifest and fetch tags.`);
         for (const key of Object.keys(commits)) commits[key] = [];
         return strategies;
       }
@@ -45,7 +46,9 @@ registerPlugin("sdk-pins", ({ type: { adopt, baseline } }) => ({
     commits["."] = commits["."].filter((commit) =>
       commit.files.some(
         (path) =>
-          path === "pyproject.toml" || path.startsWith("nominal/") || path.startsWith("python/nominal/"),
+          ["pyproject.toml", "README.md", "LICENSE", "NOTICE"].includes(path) ||
+          path.startsWith("nominal/") ||
+          path.startsWith("python/nominal/"),
       ),
     );
     for (const [provider, version] of Object.entries(adopt ?? {})) {

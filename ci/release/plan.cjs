@@ -10,19 +10,16 @@ const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer
 
 function history() {
   assert.equal(git("rev-parse", "--is-shallow-repository").trim(), "false", "Fetch full history and tags");
-  const log = git(
-    "log",
-    "--first-parent",
-    "--diff-merges=first-parent",
-    "--no-renames",
-    "--name-only",
-    "--format=%x00%H%x00%B%x00",
-    "HEAD",
-  ).split("\0");
+  // Keep branch work ahead of the release boundary even if it predates a
+  // merge from main. Walking only HEAD's first parent loses those main tags.
+  const main = git("rev-parse", "--revs-only", "refs/remotes/origin/main").trim() || "HEAD";
+  const base = git("merge-base", main, "HEAD").trim();
+  const log = (...args) => git("log", "--no-renames", "--name-only", "--format=%x00%H%x00%B%x00", ...args);
+  const records = (log("--no-merges", base + "..HEAD") + log("--first-parent", base)).split("\0");
   const commits = [];
-  for (let i = 1; i < log.length; i += 3) {
-    const files = log[i + 2].trim().split("\n").filter(Boolean);
-    if (files.length) commits.push({ sha: log[i], message: log[i + 1].trim(), files });
+  for (let i = 1; i < records.length; i += 3) {
+    const files = records[i + 2].trim().split("\n").filter(Boolean);
+    commits.push({ sha: records[i], message: records[i + 1].trim(), files });
   }
   const refs = git(
     "for-each-ref",
