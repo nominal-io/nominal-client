@@ -53,13 +53,16 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/bundle
       - name: Verify all five payloads before installing any of them
+        env:
+          CHECK_REGISTRIES: ${{ inputs.registries }}
+          LIVE_STAGING: ${{ inputs.live }}
         run: |
           python3 ci/video_package.py verify-bundle "$GITHUB_SHA" "$RUNNER_TEMP/bundle" \
             --version="$VERSION" --sha256="$DIGEST"
           {
             echo "### Video $VERSION at $GITHUB_SHA"
             echo "Artifact $ARTIFACT_ID · Manifest SHA-256 $DIGEST"
-            echo "Registry comparison requested: ${{ inputs.registries }} · Live staging requested: ${{ inputs.live }}"
+            echo "Registry comparison requested: $CHECK_REGISTRIES · Live staging requested: $LIVE_STAGING"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Compare candidate hashes with published files
         if: inputs.registries
