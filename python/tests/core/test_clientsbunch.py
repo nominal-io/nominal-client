@@ -312,6 +312,7 @@ def test_from_config_wires_grpc_services_through_one_shared_channel(monkeypatch)
     assert create_grpc_channel.call_args.kwargs["api_base_url"] == "https://api.nominal.test"
     assert create_grpc_channel.call_args.kwargs["header_provider"] is None
     no_retry = create_grpc_channel.call_args.kwargs["no_retry_methods"]
+    assert ("nominal.checklists.v1.ChecklistService", "CreateChecklist") in no_retry
     assert ("nominal.run.v1.RunService", "CreateRun") in no_retry
     assert ("nominal.exportjobs.v1.ExportJobService", "CreateExportJob") in no_retry
 

@@ -14,7 +14,8 @@ import nominal.compute as nc
 from nominal.compute.compiler import compile_expression
 from nominal.core import Checklist, EventType, NominalClient, Priority, User, Workspace
 from nominal.core._utils.api_tools import rid_from_instance_or_string
-from nominal.experimental.checklist_utils.checklist_utils import _checklist_snapshot, _create_checklist_with_content
+from nominal.protos.checklists.v1 import checklists_pb2
+from nominal.protos.versioning.v1 import versioning_pb2
 
 # Permanent namespace: changing this would change identities derived from published keys.
 _CHECK_KEY_NAMESPACE = UUID("52e0d79d-a67f-4d15-8cb6-a294f8c64b4e")
@@ -293,19 +294,20 @@ class ChecklistBuilder:
         """
         if not self._checks:
             raise ValueError("A checklist needs at least one check")
-        return _create_checklist_with_content(
-            client,
-            name,
+        request = scout_checks_api.CreateChecklistRequest(
+            title=name,
             description=description,
-            assignee_rid=None if assignee is None else rid_from_instance_or_string(assignee),
+            assignee_rid=rid_from_instance_or_string(assignee) if assignee else client.get_user().rid,
             commit_message=commit_message,
             checks=[scout_checks_api.CreateChecklistEntryRequest(create_check=check) for check in self._checks],
             checklist_variables=list(self._variables),
             labels=list(labels),
-            properties=properties,
+            properties=dict(properties or {}),
             is_published=True,
-            workspace=workspace,
+            workspace=client._workspace_rid_for_search(workspace),
         )
+        response = client._clients._legacy_checklist.create(client._clients.auth_header, request)
+        return Checklist._from_proto(client._clients, _checklist_snapshot(response))
 
     def commit(self, checklist: Checklist, *, commit_message: str) -> Checklist:
         """Replace a published checklist's definition with a new commit on main.
@@ -353,6 +355,24 @@ class ChecklistBuilder:
             ),
         )
         return checklist._refresh_from_api(_checklist_snapshot(response))
+
+
+def _checklist_snapshot(checklist: scout_checks_api.VersionedChecklist) -> checklists_pb2.Checklist:
+    """Project a legacy write response into the SDK fields without fetching a potentially newer commit."""
+    metadata = checklist.metadata
+    return checklists_pb2.Checklist(
+        rid=checklist.rid,
+        metadata=checklists_pb2.ChecklistMetadata(
+            title=metadata.title,
+            description=metadata.description,
+            properties=metadata.properties,
+            labels=metadata.labels,
+            author_rid=metadata.author_rid,
+            asset_type_rids=metadata.asset_type_rids,
+            is_published=metadata.is_published,
+        ),
+        commit=versioning_pb2.Commit(id=checklist.commit.id, message=checklist.commit.message),
+    )
 
 
 def _variable_name(index: int) -> str:

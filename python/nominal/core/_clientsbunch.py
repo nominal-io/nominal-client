@@ -148,7 +148,7 @@ class ClientsBunch:
 
     # Conjure services
     catalog: scout_catalog.CatalogService
-    _legacy_checklist: scout_checks_api.ChecklistService  # Experimental checklist authoring and copying
+    _legacy_checklist: scout_checks_api.ChecklistService  # Compute-as-code authoring
     compute: compute_pb2_grpc.ComputeServiceStub
     export_jobs: export_jobs_pb2_grpc.ExportJobServiceStub
     dataexport: scout_dataexport_api.DataExportService
@@ -340,9 +340,10 @@ class ClientsBunch:
             user_agent=agent,
             auth_header=f"Bearer {token}",
             header_provider=header_provider,
-            # Replaying a committed write can duplicate a run or export job, trigger incorrect
+            # Replaying a committed write can duplicate a checklist, run, or export job, trigger incorrect
             # skill-file cleanup, or make a successful app version creation look like a taken tag.
             no_retry_methods=(
+                ("nominal.checklists.v1.ChecklistService", "CreateChecklist"),
                 ("nominal.exportjobs.v1.ExportJobService", "CreateExportJob"),
                 ("nominal.file_store.v1.FilesService", "ApplyFileChanges"),
                 ("nominal.nova.v1.AppVersionService", "CreateAppVersion"),
