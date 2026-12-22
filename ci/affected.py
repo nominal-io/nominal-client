@@ -31,13 +31,13 @@ SHARED_CI_INPUTS = {
     ".github/actions/install-sdk/action.yml",
 }
 VIDEO_WHEEL_WORKFLOW = ".github/workflows/video-wheels.yml"
-VIDEO_RELEASE_WORKFLOW = ".github/workflows/video-release.yml"
+RELEASE_WORKFLOW = ".github/workflows/build-release.yml"
 VIDEO_PACKAGE_WORKFLOW = ".github/workflows/video-package.yml"
 VIDEO_PACKAGE_TOOLS = {"ci/video_package.py", "ci/test_video_package.py"}
 VIDEO_CI_INPUTS = VIDEO_PACKAGE_TOOLS | {VIDEO_PACKAGE_WORKFLOW, VIDEO_WHEEL_WORKFLOW, "video/justfile"}
 VIDEO_WHEEL_INPUTS = {
     VIDEO_WHEEL_WORKFLOW,
-    VIDEO_RELEASE_WORKFLOW,
+    RELEASE_WORKFLOW,
     "video/CHANGELOG.md",
     "python/nominal/core/video.py",
     "python/nominal/exceptions/__init__.py",
@@ -53,11 +53,11 @@ RUST_DOC_INPUTS = NATIVE_DOC_INPUTS | {
     ".github/workflows/rust-client-site.yml",
 }
 WORKFLOW_JOBS = {
-    ".github/actions/prepare-release/action.yml": {"validate-release-config"},
+    ".github/actions/setup-release-please/action.yml": {"validate-release-config"},
     ".github/workflows/e2e-tests.yml": {"staging"},
     ".github/workflows/publish-pypi.yml": {"build-packages", "validate-release-config"},
     ".github/workflows/release-please.yml": {"validate-release-config"},
-    VIDEO_RELEASE_WORKFLOW: {"validate-release-config"},
+    RELEASE_WORKFLOW: {"validate-release-config"},
 }
 # These files have no native or lint consumers. Unrecognized root files still select everything.
 ROOT_METADATA_JOBS = {
@@ -384,16 +384,22 @@ def main() -> None:
             sys.exit("\n".join(errors))
         return
 
-    paths = None if args.all else changed_paths(args.base, args.head, direct=args.direct)
+    release_build = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    paths = None if args.all or release_build else changed_paths(args.base, args.head, direct=args.direct)
     checks = select(paths)
     print("Lint:", checks)
     main_push = os.environ.get("GITHUB_EVENT_NAME") == "push"
     skip_staging = os.environ.get("SKIP_STAGING") == "true"
-    jobs = selected_jobs(paths, checks, main_push=main_push, skip_staging=skip_staging)
+    # No live credentials. The release workflow owns the selected video matrix.
+    jobs = (
+        ALL_CHECKS - {"video", "staging"}
+        if release_build
+        else selected_jobs(paths, checks, main_push=main_push, skip_staging=skip_staging)
+    )
     if args.explain:
         print("Selected jobs:", ", ".join(sorted(jobs)) or "none")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-        scope = "comparison unavailable, checking all packages" if paths is None else f"files changed: {len(paths)}"
+        scope = "all packages" if paths is None else f"files changed: {len(paths)}"
         with Path(summary).open("a") as stream:
             print(f"### CI plan ({scope})", file=stream)
             for label, names in (("Run", jobs), ("Skip", ALL_CHECKS - jobs), ("Affected crates", checks.crates)):

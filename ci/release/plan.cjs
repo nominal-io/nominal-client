@@ -1,4 +1,4 @@
-// CI-only rehearsal. The checkout is the immutable input to both Release Please passes.
+// Both Release Please passes read the same checkout before any files are updated.
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { existsSync, readFileSync, writeFileSync } = require("node:fs");
@@ -10,8 +10,7 @@ const read = (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefine
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
 
 function history() {
-  // Release Please queries a moving branch ref for history. The PR merge commit's
-  // first-parent diff is the squash diff. On main use the actual committed subject.
+  // Use the committed subjects from this main revision for both passes.
   const records = git(
     "log",
     "--first-parent",
@@ -28,10 +27,6 @@ function history() {
       message: records[i + 1].trim(),
       files: records[i + 2].trim().split("\n").filter(Boolean),
     });
-  }
-  if (process.env.GITHUB_EVENT_NAME === "pull_request") {
-    assert(process.env.PR_TITLE, "Missing squash title");
-    commits[0].message = process.env.PR_TITLE;
   }
   const tags = git(
     "for-each-ref",
@@ -79,7 +74,7 @@ async function plan({ commits, tags }, file = read) {
     owner: "nominal-io",
     repo: "nominal-client",
     defaultBranch: "main",
-    fetch: () => assert.fail("Unexpected GitHub request during rehearsal"),
+    fetch: () => assert.fail("Unexpected GitHub request during planning"),
   });
   Object.assign(client, {
     async getFileJson(path) {
@@ -119,20 +114,25 @@ async function plan({ commits, tags }, file = read) {
     body = body.replace(from, to);
     changelog.content = changelog.content.replace(from, to);
   }
-  return { body, changes };
+  return { body, changes, title: pr.title.toString(), branch: pr.headRefName, labels: pr.labels };
 }
 
-async function rehearse() {
+async function prepare() {
+  const output = process.env.PROPOSAL_FILE;
+  assert(output && !existsSync(output), "PROPOSAL_FILE must point to a new file");
   assert.equal(git("rev-parse", "HEAD").trim(), process.env.GITHUB_SHA, "Expected the workflow revision");
-  assert(!git("status", "--porcelain").trim(), "Expected a clean disposable checkout");
+  assert(!git("status", "--porcelain").trim(), "Expected a clean checkout");
   const result = await plan(history());
   if (!result) return console.log("No proposed releases.");
-  console.log(result.body);
   for (const [path, { content }] of result.changes) {
     assert(!path.startsWith("/") && !path.split("/").includes(".."), "Unexpected update path " + path);
     writeFileSync(path, content);
   }
+  const { changes, ...proposal } = result;
+  writeFileSync(output, JSON.stringify({ ...proposal, paths: [...changes.keys()] }), {
+    flag: "wx",
+  });
 }
 
 module.exports = { plan };
-if (require.main === module) rehearse();
+if (require.main === module) prepare();

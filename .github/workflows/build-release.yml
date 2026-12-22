@@ -1,0 +1,343 @@
+name: Build and verify release artifacts
+
+on:
+  workflow_call:
+    inputs:
+      versions:
+        type: string
+        required: true
+      maturin:
+        type: string
+        required: true
+      has-python:
+        type: boolean
+        required: true
+      video-registries:
+        type: boolean
+      video-live:
+        type: boolean
+    secrets:
+      E2E_NOMINAL_STAGING_API_KEY:
+        required: false
+      E2E_NOMINAL_STAGING_WORKSPACE_RID:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  crates:
+    if: fromJSON(inputs.versions).streaming || fromJSON(inputs.versions)['rust/client']
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 40
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.91.0"
+          rustflags: ""
+          cache: false
+      - name: Package and compile the selected crates together on the minimum Rust version
+        env:
+          STREAMING: ${{ fromJSON(inputs.versions).streaming }}
+          SDK: ${{ fromJSON(inputs.versions)['rust/client'] }}
+        run: |
+          args=()
+          if [[ -n "$STREAMING" ]]; then args+=(-p nominal-streaming); fi
+          if [[ -n "$SDK" ]]; then args+=(-p nominal -p nominal-cli); fi
+          cargo +1.91.0 package --locked --registry crates-io "${args[@]}" --target-dir "$RUNNER_TEMP/build"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-input-crates
+          path: ${{ runner.temp }}/build/package/*.crate
+          if-no-files-found: error
+
+  video:
+    if: fromJSON(inputs.versions).video
+    uses: ./.github/workflows/video-package.yml
+    with:
+      commit: ${{ github.sha }}
+      version: ${{ fromJSON(inputs.versions).video }}
+
+  streaming:
+    if: fromJSON(inputs.versions).streaming
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: depot-ubuntu-24.04-4, target: x86_64, linux: auto }
+          - { runner: depot-ubuntu-24.04-arm-8, target: aarch64, linux: auto }
+          - { runner: depot-ubuntu-24.04-4, target: armv7, linux: auto }
+          - { runner: depot-ubuntu-24.04-4, target: x86_64, linux: musllinux_1_2, env: { OPENSSL_DIR: /usr } }
+          - { runner: depot-ubuntu-24.04-arm-8, target: aarch64, linux: musllinux_1_2, env: { OPENSSL_DIR: /usr } }
+          - { runner: depot-ubuntu-24.04-4, target: armv7, linux: musllinux_1_2, env: { OPENSSL_DIR: /usr } }
+          - { runner: depot-windows-2025-4, target: x64, env: { CARGO_FEATURE_VENDORED: "1", OPENSSL_SYS_VENDORED: "1" } }
+          - { runner: depot-macos-15, target: aarch64 }
+    steps:
+      - *checkout
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - if: runner.os != 'Linux'
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          rustflags: ""
+          cache: false
+      - if: runner.os == 'macOS'
+        run: |
+          brew install openssl@3
+          openssl=$(brew --prefix openssl@3)
+          {
+            echo "OPENSSL_ROOT_DIR=$openssl"
+            echo "OPENSSL_LIB_DIR=$openssl/lib"
+            echo "MACOSX_DEPLOYMENT_TARGET=11.0"
+          } >> "$GITHUB_ENV"
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        env: ${{ matrix.env || fromJSON('{}') }}
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.linux }}
+          maturin-version: ${{ inputs.maturin }}
+          args: --locked --release --out dist -m streaming/py-nominal-streaming/Cargo.toml -i ${{ matrix.linux && 'python3.11' || 'python' }}
+          before-script-linux: |
+            if command -v yum; then
+              yum install -y perl-core openssl openssl-devel pkgconfig libatomic
+              if [[ ! -d /usr/lib64 ]]; then ln -sf /usr/lib/libatomic.so.1 /usr/lib/libatomic.so; fi
+            elif command -v apk; then
+              apk add --no-cache perl openssl-dev pkgconf
+            else
+              apt-get update && apt-get install -y libssl-dev openssl pkg-config
+            fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-input-streaming-${{ runner.os }}-${{ matrix.target }}-${{ matrix.linux || 'native' }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  cli:
+    if: fromJSON(inputs.versions)['rust/client']
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: depot-ubuntu-24.04-4, target: x86_64-unknown-linux-gnu }
+          - { runner: depot-ubuntu-24.04-arm-8, target: aarch64-unknown-linux-gnu }
+          - { runner: depot-macos-15, target: x86_64-apple-darwin }
+          - { runner: depot-macos-15, target: aarch64-apple-darwin }
+          - { runner: depot-windows-2025-4, target: x86_64-pc-windows-msvc }
+    env:
+      VERSION: ${{ fromJSON(inputs.versions)['rust/client'] }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - *checkout
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          target: ${{ matrix.target }}
+          cache: false
+          rustflags: ""
+      - run: cargo build --release --locked -p nominal-cli --target ${{ matrix.target }}
+      - if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          name="nomctl-v$VERSION-$TARGET"
+          mkdir -p "dist" "$name"
+          cp "target/$TARGET/release/nomctl" rust/client/nominal-cli/README.md "$name/"
+          tar -czf "dist/$name.tar.gz" "$name"
+          tar -xzf "dist/$name.tar.gz" -C "$RUNNER_TEMP"
+          [[ "$("$RUNNER_TEMP/$name/nomctl" --version)" == "nomctl $VERSION" ]]
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist
+          Compress-Archive -Path "target/$env:TARGET/release/nomctl.exe", "rust/client/nominal-cli/README.md" -DestinationPath "dist/nomctl-v$env:VERSION-$env:TARGET.zip"
+          Expand-Archive -Path "dist/*.zip" -DestinationPath "$env:RUNNER_TEMP/cli"
+          $actual = & "$env:RUNNER_TEMP/cli/nomctl.exe" --version
+          if ($LASTEXITCODE -ne 0 -or $actual -ne "nomctl $env:VERSION") { throw "Unexpected version: $actual" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-input-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  conda:
+    needs: [streaming, video]
+    if: >-
+      !cancelled() && !failure() &&
+      fromJSON(inputs.versions)['.']
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - &uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+          enable-cache: false
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-input-python
+          path: wheels
+      - if: needs.streaming.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-input-streaming-Windows-x64-native
+          path: wheels
+      - if: needs.video.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.video.outputs.artifact-id }}
+          path: video-bundle
+          merge-multiple: true
+      - name: Verify the Windows video wheel before installation
+        if: needs.video.result == 'success'
+        shell: bash
+        env:
+          VERSION: ${{ fromJSON(inputs.versions).video }}
+          DIGEST: ${{ needs.video.outputs.manifest-sha256 }}
+        run: |
+          uv run --no-project python ci/video_package.py verify-bundle "$GITHUB_SHA" --version "$VERSION" --sha256 "$DIGEST" video-bundle
+          mv video-bundle/*-win_amd64.whl wheels/
+      - uses: conda-incubator/setup-miniconda@be893c923ea9cf1cf7cd510fbdde27c7e18cbdcb # v4.1.0
+        with:
+          miniforge-version: latest
+          activate-environment: bundle-tools
+          python-version: "3.12"
+      - name: Pack the candidate Windows environment
+        shell: bash -el {0}
+        env:
+          VERSION: ${{ fromJSON(inputs.versions)['.'] }}
+        run: |
+          set -euo pipefail
+          conda install --yes --override-channels --channel conda-forge conda-pack
+          conda create --yes --copy --no-default-packages --override-channels \
+            --channel conda-forge --prefix "$RUNNER_TEMP/environment" python=3.12 pip
+          shopt -s nullglob
+          uv pip install --python "$RUNNER_TEMP/environment/python.exe" --only-binary :all: --no-sources \
+            --group dev "nominal[compute,ibis,mis,tdms,video]==$VERSION" wheels/*-any.whl wheels/*-win_amd64.whl
+          mkdir dist
+          bundle="nominal-$VERSION-win-64-py3.12.tar.gz"
+          conda-pack --prefix "$RUNNER_TEMP/environment" --output "dist/$bundle"
+          cd dist
+          sha256sum "$bundle" > "$bundle.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-input-conda
+          path: dist/*
+          if-no-files-found: error
+
+  collect:
+    needs: [crates, streaming, video, cli, conda]
+    if: "!cancelled()"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.collect.outputs.sha256 }}
+    env:
+      BATCH: ${{ inputs.versions }}
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-input-*
+          path: incoming
+      - if: needs.video.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.video.outputs.artifact-id }}
+          path: incoming/video
+          merge-multiple: true
+      - if: needs.video.result == 'success'
+        env:
+          VERSION: ${{ fromJSON(inputs.versions).video }}
+          DIGEST: ${{ needs.video.outputs.manifest-sha256 }}
+        run: python3 ci/video_package.py verify-bundle "$GITHUB_SHA" --version "$VERSION" --sha256 "$DIGEST" incoming/video
+      - name: Compare verified video files with published hashes
+        if: inputs.video-registries
+        run: python3 ci/release/video_registries.py incoming/video/manifest.json >> "$GITHUB_STEP_SUMMARY"
+      - id: collect
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 ci/release_artifacts.py collect
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-candidates-${{ github.sha }}
+          path: bundle/
+          compression-level: 0
+          if-no-files-found: error
+
+  verify:
+    name: Verify and install release artifacts
+    needs: collect
+    if: "!cancelled() && needs.collect.result == 'success'"
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 25
+    env:
+      BATCH: ${{ inputs.versions }}
+      ID: ${{ needs.collect.outputs.id }}
+      SHA256: ${{ needs.collect.outputs.sha256 }}
+    steps:
+      - *checkout
+      - run: '[[ "$ID" =~ ^[1-9][0-9]*$ && "$SHA256" =~ ^[a-f0-9]{64}$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.collect.outputs.id }}
+          path: bundle
+          merge-multiple: true
+      - name: Verify the downloaded bundle
+        run: python3 ci/release_artifacts.py verify
+      - *uv
+      - name: Check installed Python consumers outside the checkout
+        if: inputs.has-python
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-nice gstreamer1.0-x
+          shopt -s nullglob
+          bash ci/test-release.sh "$RUNNER_TEMP" "$PWD" partial \
+            bundle/dist/*-any.whl bundle/dist/*-cp311-abi3-manylinux*x86_64.whl
+      - name: Check the installed video binding
+        if: fromJSON(inputs.versions).video
+        run: |
+          "$RUNNER_TEMP/consumer/bin/python" -I video/tests/check_wheel.py manylinux_2_35_x86_64 \
+            --suite smoke --installed bundle/dist/nominal_video-*-manylinux_2_35_x86_64.whl
+      - name: Require live WHIP refresh and channel continuity in staging
+        if: inputs.video-live && github.ref == 'refs/heads/main' && github.repository == 'nominal-io/nominal-client'
+        env:
+          NOMINAL_E2E_TOKEN: ${{ secrets.E2E_NOMINAL_STAGING_API_KEY }}
+          NOMINAL_E2E_WORKSPACE_RID: ${{ secrets.E2E_NOMINAL_STAGING_WORKSPACE_RID }}
+        run: |
+          "$RUNNER_TEMP/consumer/bin/nom" config profile add video-release \
+            --base-url https://api-staging.gov.nominal.io/api \
+            --workspace-rid "${NOMINAL_E2E_WORKSPACE_RID:?Missing staging workspace}" \
+            --token "${NOMINAL_E2E_TOKEN:?Missing staging key}" --validate
+          unset NOMINAL_E2E_TOKEN NOMINAL_E2E_WORKSPACE_RID
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/consumer/bin/python" -I -m pytest --import-mode=importlib --no-cov \
+            --profile video-release --temporary-api-key --junitxml=whip.xml \
+            "$GITHUB_WORKSPACE/python/tests/e2e/test_video_stream.py::test_refreshed_stream_lands_in_the_same_series"
+          python3 - <<'PYTHON'
+          import xml.etree.ElementTree as ET
+          tests = ET.parse("whip.xml").findall(".//testcase")
+          if len(tests) != 1 or tests[0].find("skipped") is not None:
+              raise SystemExit("The live WHIP test must run and pass")
+          PYTHON
+      - name: Record verified artifacts
+        run: |
+          {
+            echo "### Verified release artifacts for $GITHUB_SHA"
+            echo "Artifact $ID · manifest SHA-256 $SHA256"
+            echo "$BATCH"
+            echo "Publishing disabled. Rerun this job to verify the same bundle."
+          } >> "$GITHUB_STEP_SUMMARY"

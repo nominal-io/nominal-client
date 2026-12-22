@@ -1,6 +1,20 @@
 name: SDK checks
 
 on:
+  workflow_dispatch:
+    inputs:
+      release-pr:
+        description: Build and verify a merged release PR at the current main SHA (no publishing)
+        required: true
+        type: number
+      video-registries:
+        description: Compare video package hashes with crates.io and PyPI
+        type: boolean
+        default: false
+      video-live:
+        description: Verify WHIP credential refresh with a temporary staging dataset
+        type: boolean
+        default: false
   push:
     branches: ["main"]
   pull_request:
@@ -19,10 +33,16 @@ jobs:
 
   select:
     name: CI / Select checks
+    permissions:
+      contents: read
+      pull-requests: read
     needs: fork-check
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      versions: ${{ steps.release.outputs.batch }}
+      python-files: ${{ steps.release.outputs.python-files }}
+      maturin: ${{ steps.release.outputs.maturin }}
       lint: ${{ steps.plan.outputs.lint }}
       jobs: ${{ steps.plan.outputs.jobs }}
       matrices: ${{ steps.plan.outputs.matrices }}
@@ -31,6 +51,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Select committed versions from the merged release PR
+        id: release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          PR: ${{ inputs.release-pr }}
+          GH_TOKEN: ${{ github.token }}
+          VIDEO_REQUIRED: ${{ inputs.video-live || inputs.video-registries }}
+        run: |
+          [[ "$GITHUB_REPOSITORY" == nominal-io/nominal-client && "$GITHUB_REF" == refs/heads/main ]]
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | python3 ci/release_artifacts.py select >> "$GITHUB_OUTPUT"
       - run: python3 -m unittest discover -b -s ci
       - id: plan
         env:
@@ -317,7 +347,7 @@ jobs:
   staging:
     name: Staging
     needs: [select, wheel]
-    if: contains(fromJSON(needs.select.outputs.jobs), 'staging')
+    if: github.event_name != 'workflow_dispatch' && contains(fromJSON(needs.select.outputs.jobs), 'staging')
     uses: ./.github/workflows/e2e-tests.yml
     secrets:
       E2E_NOMINAL_STAGING_API_KEY: ${{ secrets.E2E_NOMINAL_STAGING_API_KEY }}
@@ -336,6 +366,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -343,7 +375,14 @@ jobs:
           enable-cache: false
           cache-dependency-glob: "uv.lock"
       - name: Build all packages
-        run: uv build --all-packages
+        run: uv build --all-packages --no-sources
+      - name: Retain only the selected distributions
+        if: github.event_name == 'workflow_dispatch' && needs.select.outputs.python-files != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-input-python
+          path: ${{ needs.select.outputs.python-files }}
+          if-no-files-found: error
 
   validate-release-config:
     name: Release / Check config
@@ -352,54 +391,14 @@ jobs:
     runs-on: depot-ubuntu-24.04-small
     timeout-minutes: 10
     steps:
-      # fetch-depth: 0 required — release-please walks the full commit history to compute version bumps
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - name: Install Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22"
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.4"
-          enable-cache: false
-      - name: Install Release Please
-        run: |
-          npm install --prefix "$RUNNER_TEMP/release" --ignore-scripts --no-save --no-audit release-please@17.13.1
-          echo "NODE_PATH=$RUNNER_TEMP/release/node_modules" >> "$GITHUB_ENV"
-      - name: Test release proposals
-        run: node --test ci/release/plan.test.cjs
-      # Title edits rerun title lint only. Show the exact input this run rehearsed.
-      - name: Rehearse release for ${{ github.event.pull_request.title || github.sha }}
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          git worktree add --detach "$RUNNER_TEMP/batch" "$GITHUB_SHA"
-          cd "$RUNNER_TEMP/batch"
-          node ci/release/plan.cjs
-          uv lock
-          cargo update --workspace
-          uv lock --check
-          cargo metadata --locked --no-deps --format-version 1 > /dev/null
-          git diff --check
-
-      # Local mode checks out main before reading the target. Pin the tested commit
-      # so a detached PR checkout never has to fetch a moving branch by name.
-      - name: Dry-run release-please
-        run: |
-          "$NODE_PATH/.bin/release-please" release-pr \
-            --dry-run \
-            --local \
-            --local-path . \
-            --repo-url nominal-io/nominal-client \
-            --config-file release-please-config.json \
-            --manifest-file .release-please-manifest.json \
-            --target-branch "$GITHUB_SHA" \
-            --token ${{ github.token }}
+      - name: Set up Release Please
+        uses: ./.github/actions/setup-release-please
+      - name: Test release logic
+        run: node --test ci/release/*.test.cjs
 
   approval:
     name: CI approval gate
@@ -437,3 +436,18 @@ jobs:
           SELECTED: ${{ needs.select.outputs.jobs }}
           NEEDS: ${{ toJSON(needs) }}
         run: python3 ci/affected.py --gate
+
+  release:
+    name: Release artifacts
+    needs: [select, approval]
+    if: "!cancelled() && github.event_name == 'workflow_dispatch' && needs.approval.result == 'success'"
+    uses: ./.github/workflows/build-release.yml
+    with:
+      versions: ${{ needs.select.outputs.versions }}
+      maturin: ${{ needs.select.outputs.maturin }}
+      has-python: ${{ needs.select.outputs.python-files != '' }}
+      video-registries: ${{ inputs.video-registries }}
+      video-live: ${{ inputs.video-live }}
+    secrets:
+      E2E_NOMINAL_STAGING_API_KEY: ${{ inputs.video-live && secrets.E2E_NOMINAL_STAGING_API_KEY || '' }}
+      E2E_NOMINAL_STAGING_WORKSPACE_RID: ${{ inputs.video-live && secrets.E2E_NOMINAL_STAGING_WORKSPACE_RID || '' }}

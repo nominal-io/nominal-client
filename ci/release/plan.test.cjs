@@ -55,6 +55,9 @@ for (const [path, { manifests }] of Object.entries(native)) {
 async function preview(files, ...changes) {
   const result = await plan(snapshot(JSON.parse(files[manifest]), ...changes), (path) => files[path]);
   if (!result) return;
+  assert.equal(result.branch, "release-please--branches--main");
+  assert.deepEqual(result.labels, ["autorelease: pending"]);
+  assert.match(result.title, /^chore.*release/);
   return Object.fromEntries([...result.changes].map(([path, { content }]) => [path, content]));
 }
 

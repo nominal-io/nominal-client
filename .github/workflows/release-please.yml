@@ -4,31 +4,58 @@ on:
       - main
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: release-please-${{ github.ref }}
   cancel-in-progress: false
 
-name: release-please
+name: Rolling release PR
 
 jobs:
   release-please:
-    name: Release / Update Python PR
+    name: Release / Update release PR
+    if: github.repository == 'nominal-io/nominal-client'
     runs-on: depot-ubuntu-24.04-small
+    timeout-minutes: 10
     env:
       # `if:` cannot read the secrets context, so resolve availability here.
       USE_APP_TOKEN: ${{ secrets.NOMBOT_APP_ID != '' && secrets.NOMBOT_PRIVATE_KEY != '' }}
     steps:
-      # A GitHub App installation gets its own API rate limit, rather than sharing
-      # the bot user's limit with every other repo. Release-please pages through
-      # every tag, so it is the step that exhausts the shared limit.
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Release Please
+        uses: ./.github/actions/setup-release-please
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+          enable-cache: false
+
+      - name: Prepare coordinated release PR
+        id: prepare
+        env:
+          PROPOSAL_FILE: ${{ runner.temp }}/release-pr.json
+        run: |
+          node ci/release/plan.cjs
+          [[ -s "$PROPOSAL_FILE" ]] || exit 0
+          uv lock
+          cargo update --workspace
+          uv lock --check
+          cargo metadata --locked --no-deps --format-version 1 > /dev/null
+          git diff --check
+          echo "proposed=true" >> "$GITHUB_OUTPUT"
+
+      # Mint credentials only after the candidate and both locks are ready.
       - name: Get app token for release-please
         id: app-token
-        if: ${{ env.USE_APP_TOKEN == 'true' }}
-        # A minting failure degrades to the token below rather than blocking the
-        # release: a skipped or failed step leaves the output empty.
+        if: steps.prepare.outputs.proposed == 'true' && env.USE_APP_TOKEN == 'true'
+        # Retain the existing bot token fallback.
         continue-on-error: true
         uses: nominal-io/workflow-application-token-action@d8644a5aa546f763f73b94c762b092e088486db7 # 0.0.1
         with:
@@ -38,36 +65,9 @@ jobs:
           permissions: "contents:write, pull_requests:write, issues:write"
           revoke_token: true
 
-      - uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
-        id: release
-        with:
-          token: ${{ steps.app-token.outputs.token || secrets.NOMBOT_CLASSIC_PERSONAL_ACCESS_TOKEN }}
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
-
-      - name: Check out release PR branch
-        if: ${{ steps.release.outputs.pr }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Using fromJSON since github refnames don't provide the release-please
-          # branch, which is what this next commit needs to be based off of
-          ref: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
-          token: ${{ secrets.NOMBOT_CLASSIC_PERSONAL_ACCESS_TOKEN }}
-
-      - name: Install uv
-        if: ${{ steps.release.outputs.pr }}
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.4"
-
-      - name: Sync uv.lock to release PR
-        if: ${{ steps.release.outputs.pr }}
-        run: |
-          set -euo pipefail
-          if uv lock --check; then
-            echo "uv.lock already in sync with pyproject.toml"
-            exit 0
-          fi
-          uv lock
-          git -c user.name=NomBot -c user.email=117409387+nominal-bot@users.noreply.github.com commit -m "chore: update uv.lock" uv.lock
-          git push
+      - name: Update coordinated release PR
+        if: steps.prepare.outputs.proposed == 'true'
+        env:
+          PROPOSAL_FILE: ${{ runner.temp }}/release-pr.json
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.NOMBOT_CLASSIC_PERSONAL_ACCESS_TOKEN }}
+        run: node ci/release/write.cjs
