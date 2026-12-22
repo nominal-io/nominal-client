@@ -4,7 +4,9 @@ const { delimiter } = require("node:path");
 
 // npx puts the pinned package's bin directory first on PATH. Use only its public exports.
 const [bin] = process.env.PATH.split(delimiter);
-const { Manifest, registerPlugin, setLogger } = require(require.resolve("release-please", { paths: [bin] }));
+const api = require(require.resolve("release-please", { paths: [bin] }));
+const { Manifest, registerPlugin, setLogger } = api;
+exports.api = api;
 setLogger({ debug() {}, info() {}, trace() {}, warn() {}, error: console.error });
 
 const consumers = { streaming: [".", "rust/client"], video: ["."] };
@@ -42,7 +44,7 @@ registerPlugin("sdk-pins", ({ type: { adopt, baseline } }) => ({
       }
     }
     // The Python project at "." otherwise inherits unrelated root files such as Cargo.lock.
-    // Pending Python changes may predate the move from nominal/ to python/nominal/.
+    // Drop nominal/ after the pending Python release spanning the directory move ships.
     commits["."] = commits["."].filter((commit) =>
       commit.files.some(
         (path) =>

@@ -62,35 +62,6 @@ diff select full coverage. Dependabot PRs skip staging because it requires secre
 Every push to main runs the Python matrix, package build, release checks and staging.
 The Pages workflow builds the Python docs on main.
 
-## Previewing a release
-
-Run `just release-plan` at the root with Node.js 22+ and npm. Use a full
-checkout and fetch `origin/main` and tags before previewing a branch.
-The first run downloads the pinned Release Please package. The command
-prints a proposal using local Git history and the checked-out manifests. It
-does not write files, open a PR or publish packages.
-
-Release Please proposes one batch. Streaming and its binding share a version,
-as do video and its binding, and the Rust SDK and CLI. Streaming updates the
-exact requirements in both SDKs. Video updates the Python SDK extra. Two
-native updates require only one Python patch. A pending feature still gets
-a minor release. Ibis and TDMS retain their compatible SDK ranges and release
-independently.
-
-A lockfile alone does not trigger a release. For a root-only Cargo dependency
-fix, review which packages should ship. The preview does not infer releases
-from shared Cargo settings. Include the relevant package change, such as a
-regression test, if the fix should trigger its release.
-
-The release check rehearses the squash title and merged files from the
-triggering event in a disposable checkout. A title edit only reruns title
-lint. To refresh a proposal after editing the title, push or reopen the PR.
-On main the rehearsal uses the actual merged commit.
-
-The import commits in `ci/release/native.json` stand in for missing native
-tags during rehearsal. They do not establish registry ownership or publication.
-The existing Python release workflow remains unchanged.
-
 ## Python
 
 Run `uv sync` or `just install` at the root. The first sync compiles the local

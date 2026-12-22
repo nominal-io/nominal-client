@@ -351,6 +351,8 @@ jobs:
     if: contains(fromJSON(needs.select.outputs.jobs), 'validate-release-config')
     runs-on: depot-ubuntu-24.04-small
     timeout-minutes: 10
+    env:
+      RELEASE_PLEASE: release-please@17.13.1
     steps:
       # fetch-depth: 0 required — release-please walks the full commit history to compute version bumps
       - name: Checkout repository
@@ -362,29 +364,20 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-      - name: Install just
-        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.4"
           enable-cache: false
       - name: Test release proposals
-        run: just _release-node --test ci/release/plan.test.cjs
-      - name: Rehearse the rolling PR in this disposable checkout
+        run: npx --yes --package="$RELEASE_PLEASE" -- node --test ci/release/plan.test.cjs
+      - name: Rehearse the release proposal
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
-          revision="$GITHUB_SHA"
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            # Rehearse the squash subject and merged files. The synthetic merge
-            # subject hides conventional commits from Release Please.
-            revision=$(git -c user.name=CI -c user.email=ci@example.invalid commit-tree \
-              "$GITHUB_SHA^{tree}" -p "$GITHUB_SHA^1" -m "$PR_TITLE")
-          fi
-          git worktree add --detach "$RUNNER_TEMP/batch" "$revision"
+          git worktree add --detach "$RUNNER_TEMP/batch" "$GITHUB_SHA"
           cd "$RUNNER_TEMP/batch"
-          just _release-node ci/release/plan.cjs --write
+          npx --yes --package="$RELEASE_PLEASE" -- node ci/release/plan.cjs
           uv lock
           cargo update --workspace
           uv lock --check
@@ -395,7 +388,7 @@ jobs:
       # so a detached PR checkout never has to fetch a moving branch by name.
       - name: Dry-run release-please
         run: |
-          npx --yes release-please@17.13.1 release-pr \
+          npx --yes "$RELEASE_PLEASE" release-pr \
             --dry-run \
             --local \
             --local-path . \
