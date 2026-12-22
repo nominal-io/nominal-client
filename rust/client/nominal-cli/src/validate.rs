@@ -6,11 +6,10 @@ pub const AUTH_DOCS_LINK: &str = "https://docs.nominal.io/core/sdk/python-client
 pub async fn validate_profile(
     base_url: &str,
     token: &str,
-    workspace_rid: Option<&str>,
+    workspace_rid: &str,
 ) -> Result<User, ValidationError> {
-    let client = NominalClient::builder(token)
+    let client = NominalClient::builder(token, workspace_rid)
         .base_url(base_url)
-        .workspace_rid(workspace_rid.map(ToString::to_string))
         .build()
         .map_err(|e| ValidationError::Unexpected(e.to_string()))?;
 
@@ -19,7 +18,11 @@ pub async fn validate_profile(
         Err(err) => return Err(map_auth_error(err)),
     };
 
-    match client.workspaces().resolve_workspace(workspace_rid).await {
+    match client
+        .workspaces()
+        .resolve_workspace(Some(workspace_rid))
+        .await
+    {
         Ok(()) => Ok(user),
         Err(Error::NoDefaultWorkspace) => Err(ValidationError::NoDefaultWorkspace),
         Err(err) => Err(map_workspace_error(err)),
