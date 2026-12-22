@@ -44,7 +44,21 @@ impl Profile {
     }
 }
 
+impl Default for Config {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Config {
+    pub fn new() -> Self {
+        Self::empty()
+    }
+
+    pub fn default_path() -> Result<PathBuf> {
+        default_config_path()
+    }
+
     pub fn empty() -> Self {
         Self {
             profiles: HashMap::new(),
