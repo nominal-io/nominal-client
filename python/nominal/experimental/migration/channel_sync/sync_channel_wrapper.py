@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import gzip
 import logging
 import pathlib
 import sys
@@ -36,16 +35,17 @@ from nominal.experimental.migration.channel_sync import (
     sync_missing_channel_data,
     sync_missing_channel_data_for_tag_filters,
 )
+from nominal.ts import _SecondsNanos
 
 logger = logging.getLogger("sync_channel_wrapper")
 
 
 def _iso_to_nanos(value: str) -> int:
     """Parse an ISO 8601 timestamp (UTC; a trailing ``Z`` is accepted) into integer nanoseconds."""
-    dt = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    dt = datetime.datetime.fromisoformat(value)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=datetime.timezone.utc)
-    return int(dt.timestamp() * 1_000_000_000)
+    return _SecondsNanos.from_datetime(dt).to_nanoseconds()
 
 
 def _optional_int(value: Any) -> int | None:
@@ -122,7 +122,10 @@ def sync_from_config(cfg: Mapping[str, Any]) -> None:
 
     tag_filters = cfg.get("tag_filters") or None
     expand_underconstrained = bool(cfg.get("expand_underconstrained_tags", False))
-    if tag_filters or phase == "stream":
+    # A download without tag filters writes its files directly into output_dir. Only a download with tag
+    # filters leaves subdirectories to discover.
+    flat_download = base_options.output_dir is not None and any(base_options.output_dir.glob("*.csv*"))
+    if tag_filters or (phase == "stream" and not flat_download):
         reports = sync_missing_channel_data_for_tag_filters(
             source_dataset,
             source_client,
@@ -150,39 +153,6 @@ def sync_from_config(cfg: Mapping[str, Any]) -> None:
         _log_report(report)
 
 
-def _log_channel_examples(output_dir: pathlib.Path, tag_filter: Mapping[str, Any], max_per_range: int = 5) -> None:
-    """After a download, log example channel names grouped by time range for manual verification."""
-    if not output_dir.exists():
-        return
-    from collections import defaultdict
-
-    range_channels: dict[tuple[int, int], set[str]] = defaultdict(set)
-    for f in sorted(output_dir.glob("*.csv.gz")):
-        parts = f.name.split("_")
-        if len(parts) < 3 or parts[0] != "sync":
-            continue
-        try:
-            file_start = int(parts[1])
-            file_end = int(parts[2])
-        except ValueError:
-            continue
-        with gzip.open(f, "rb") as fh:
-            header = fh.readline().decode().strip()
-        cols = {c.strip().strip('"') for c in header.split(",") if c.strip().strip('"') != "timestamp"}
-        range_channels[(file_start, file_end)].update(cols)
-    if not range_channels:
-        return
-
-    def _fmt(ns: int) -> str:
-        return datetime.datetime.utcfromtimestamp(ns / 1e9).strftime("%Y-%m-%d %H:%M UTC")
-
-    tag_str = " ".join(f"{k}={v}" for k, v in tag_filter.items())
-    logger.info("--- Channel examples for %s ---", tag_str)
-    for (rstart, rend), channels in sorted(range_channels.items()):
-        examples = ", ".join(sorted(channels)[:max_per_range])
-        logger.info("  [%s, %s)  %d channel(s) — e.g. %s", _fmt(rstart), _fmt(rend), len(channels), examples)
-
-
 def _log_report(report: Any) -> None:
     logger.info("--- Sync report ---")
     logger.info("Channels examined:          %d", report.channels_examined)
@@ -191,6 +161,7 @@ def _log_report(report: Any) -> None:
     logger.info("Channels fully synced:      %d", report.channels_synced)
     logger.info("Points streamed:            %d", report.points_streamed)
     logger.info("Still short:                %d", len(report.still_short))
+    logger.info("Unverified:                 %d", len(report.unverified))
     for entry in report.still_short:
         logger.warning(
             "  still short: channel=%r tags=%s range=[%d, %d)",
