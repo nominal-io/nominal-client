@@ -2234,6 +2234,7 @@ version = "0.12.1"
 dependencies = [
  "apache-avro",
  "async-channel",
+ "bytes",
  "chrono",
  "conjure-error",
  "conjure-http",
