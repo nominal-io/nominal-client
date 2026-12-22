@@ -86,3 +86,17 @@ strict = true
 files = ["python/nominal_streaming", "tests/typing"]
 pretty = true
 warn_unused_configs = true
+
+[tool.uv]
+# Editable installs still need a rebuild when compiled inputs change.
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "Cargo.toml" },
+  { file = "src/**/*.rs" },
+  { file = "build.rs" },
+  { file = "../../Cargo.toml" },
+  { file = "../../Cargo.lock" },
+  { file = "../nominal-streaming/Cargo.toml" },
+  { file = "../nominal-streaming/src/**/*.rs" },
+  { file = "../nominal-streaming/build.rs" },
+]

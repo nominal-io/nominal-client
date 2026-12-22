@@ -146,6 +146,7 @@ jobs:
             runner: depot-windows-2025-4
     steps:
       - &checkout
+        name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -160,6 +161,7 @@ jobs:
         with:
           cache-bin: false
       - &just
+        name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       - name: Run selected Rust tests
         env:
@@ -223,27 +225,10 @@ jobs:
         run: just "streaming::rust::test-$SUITE"
 
   wheel:
-    name: Streaming / Build wheel
+    name: Python
     needs: select
     if: contains(fromJSON(needs.select.outputs.jobs), 'wheel')
-    runs-on: depot-ubuntu-24.04-4
-    timeout-minutes: 30
-    steps:
-      - *checkout
-      - *stable
-      - *rust-cache
-      - *just
-      - &uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.4"
-          enable-cache: false
-      - run: just streaming::python::build-wheel "$RUNNER_TEMP/candidate"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: candidate-streaming-wheel
-          path: ${{ runner.temp }}/candidate/nominal_streaming-*-cp311-abi3-*.whl
-          if-no-files-found: error
+    uses: ./.github/workflows/sdk-wheels.yml
 
   wheel-tests:
     name: Streaming / Test wheel (${{ matrix.python-version }})
@@ -258,12 +243,18 @@ jobs:
     steps:
       - *checkout
       - *just
-      - *uv
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+          enable-cache: false
+      - name: Download streaming wheel
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: candidate-streaming-wheel
           path: ${{ runner.temp }}/candidate
-      - run: just streaming::python::test-wheel "$RUNNER_TEMP"/candidate/*.whl "${{ matrix.python-version }}"
+      - name: Test streaming wheel
+        run: just streaming::python::test-wheel "$RUNNER_TEMP"/candidate/*.whl "${{ matrix.python-version }}"
 
   video-rust:
     name: Video / Test Rust
@@ -283,20 +274,21 @@ jobs:
 
   video:
     name: Video
-    needs: select
+    needs: [select, wheel]
     if: contains(fromJSON(needs.select.outputs.jobs), 'video')
     uses: ./.github/workflows/video-wheels.yml
 
   python:
     name: Python / Types & tests (${{ matrix.python-version }})
-    needs: select
+    needs: [select, wheel]
     if: contains(fromJSON(needs.select.outputs.jobs), 'python')
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 20
     strategy: *python-matrix
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -307,9 +299,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
-      - name: Install dependencies
-        run: |
-          just install
+      - name: Install SDK with streaming and video wheels
+        uses: ./.github/actions/install-sdk
       - name: Static type check
         run: |
           just check-types
@@ -322,7 +313,7 @@ jobs:
 
   docs:
     name: Docs
-    needs: select
+    needs: [select, wheel]
     if: contains(fromJSON(needs.select.outputs.jobs), 'docs')
     permissions:
       contents: read
@@ -331,7 +322,7 @@ jobs:
 
   staging:
     name: Staging
-    needs: select
+    needs: [select, wheel]
     if: contains(fromJSON(needs.select.outputs.jobs), 'staging')
     uses: ./.github/workflows/e2e-tests.yml
     secrets:
@@ -354,7 +345,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.8.x"
+          version: "0.13.4"
           enable-cache: false
           cache-dependency-glob: "uv.lock"
       - name: Build all packages

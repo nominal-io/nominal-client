@@ -69,12 +69,12 @@ fork-strategy = "fewest"
 
 [tool.uv.workspace]
 members = ["python/packages/*"]
-# The SDK uses published wheels. Build the local bindings separately with Maturin.
+# Keep native builds out of uv build --all-packages. The SDK resolves their local sources below.
 exclude = ["streaming/py-nominal-streaming", "video"]
 
 [dependency-groups]
-# Keep the published wheels installed when contributors sync after `just install`.
-sdk = ["nominal[compute,ibis,mis,tdms,video]"]
+# Keep video opt-in for developers without GStreamer.
+sdk = ["nominal[compute,ibis,mis,tdms]"]
 dev = [
     "coverage[toml]>=7.0.0",
     "mypy>=2.4.0,<3",
@@ -137,6 +137,8 @@ streaming-docs = { requires-python = ">=3.12" }
 docs = { requires-python = ">=3.12" }
 
 [tool.uv.sources]
+nominal-streaming = { path = "streaming/py-nominal-streaming", editable = true }
+nominal-video = { path = "video", editable = true }
 # uv.lock pins the theme's commit. No rev here, so `uv lock --upgrade-package nominal-sphinx-theme`
 # can update it.
 nominal-sphinx-theme = { git = "https://github.com/nominal-io/nominal-sphinx-theme" }
@@ -154,7 +156,7 @@ compute = [
     "nominal-compute==0.1593.0; platform_python_implementation=='CPython' and ((sys_platform=='win32' and platform_machine=='AMD64') or (sys_platform=='darwin' and platform_machine=='arm64') or (sys_platform=='linux' and (platform_machine=='x86_64' or platform_machine=='aarch64')))",
 ]
 video = [
-    "nominal-video==0.2.2; platform_python_implementation=='CPython' and ((sys_platform=='win32' and platform_machine=='AMD64') or (sys_platform=='darwin' and platform_machine=='arm64') or (sys_platform=='linux' and (platform_machine=='x86_64' or platform_machine=='aarch64')))",
+    "nominal-video==0.2.3; platform_python_implementation=='CPython' and ((sys_platform=='win32' and platform_machine=='AMD64') or (sys_platform=='darwin' and platform_machine=='arm64') or (sys_platform=='linux' and (platform_machine=='x86_64' or platform_machine=='aarch64')))",
 ]
 
 [project.scripts]

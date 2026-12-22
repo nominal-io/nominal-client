@@ -58,7 +58,7 @@ jobs:
         if: ${{ steps.release.outputs.pr }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.8.x"
+          version: "0.13.4"
 
       - name: Sync uv.lock to release PR
         if: ${{ steps.release.outputs.pr }}

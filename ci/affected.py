@@ -25,6 +25,11 @@ NATIVE_JOBS = {
     "video",
     "video-rust",
 }
+SHARED_CI_INPUTS = {
+    ".github/workflows/build-check-test.yml",
+    ".github/workflows/sdk-wheels.yml",
+    ".github/actions/install-sdk/action.yml",
+}
 VIDEO_WHEEL_WORKFLOW = ".github/workflows/video-wheels.yml"
 VIDEO_PACKAGE_WORKFLOW = ".github/workflows/video-package.yml"
 VIDEO_PACKAGE_TOOLS = {"ci/video_package.py", "ci/test_video_package.py"}
@@ -124,7 +129,7 @@ def affected_crates(paths: set[Path] | None) -> set[str]:
 
 def select(paths: set[str] | None) -> Checks:
     """Ruff uses separate configurations for the SDK and bindings with one shared uv lock."""
-    if paths is None:
+    if paths is None or paths & SHARED_CI_INPUTS:
         return Checks(sorted(affected_crates(None)), python=True, binding=True, toml=True, workflows=True, video=True)
 
     rust = set()
@@ -160,13 +165,13 @@ def select(paths: set[str] | None) -> Checks:
             "Cargo.lock",
         }:
             rust.add(file)
-        elif path.startswith(".github/") and path != ".github/workflows/build-check-test.yml":
+        elif path.startswith(".github/"):
             workflows = True
         else:
             return select(None)
 
     crates = affected_crates(rust)
-    # The SDK consumes both bindings as published wheels.
+    # The SDK consumes both bindings from this checkout.
     binding = binding or "py-nominal-streaming" in crates
     video = video or "nominal_video" in crates
     return Checks(
@@ -193,7 +198,7 @@ def _python_jobs(path: str) -> set[str]:
 
 def verification_jobs(paths: set[str] | None) -> set[str]:
     """Shared configuration, the caller workflow and unknown inputs run everything."""
-    if paths is None:
+    if paths is None or paths & SHARED_CI_INPUTS:
         return VERIFICATION
 
     jobs: set[str] = set()
@@ -223,7 +228,7 @@ def verification_jobs(paths: set[str] | None) -> set[str]:
             "AGENTS.md",
             "CLAUDE.md",
         }:
-            # Python installs released wheels, so native sources cannot affect these tests.
+            # Add candidate wheel consumers below, after walking Cargo dependencies.
             continue
         else:
             return VERIFICATION
@@ -257,7 +262,9 @@ def selected_jobs(paths: set[str] | None, checks: Checks, *, main_push: bool, sk
     if "py-nominal-streaming" in checks.crates:
         jobs.add("bindings")
     if checks.binding or "streaming/py-nominal-streaming/README.md" in paths:
-        jobs.update({"wheel", "wheel-tests"})
+        jobs.add("wheel-tests")
+    if checks.binding:
+        jobs.add("python")
 
     jobs.update(video_jobs(paths, checks))
 
@@ -279,6 +286,8 @@ def selected_jobs(paths: set[str] | None, checks: Checks, *, main_push: bool, sk
         jobs.add("rust-docs")
     if skip_staging:
         jobs.discard("staging")
+    if jobs & {"python", "docs", "staging", "video", "wheel-tests"}:
+        jobs.add("wheel")
     return jobs
 
 

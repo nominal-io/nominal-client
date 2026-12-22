@@ -18,6 +18,8 @@ env:
 
 jobs:
   linux-wheel:
+    # Manual and release rehearsals build all targets. SDK checks supply both Linux wheels.
+    if: &build-wheels github.event_name == 'workflow_dispatch' || inputs.full
     strategy:
       fail-fast: false
       matrix: &linux
@@ -28,15 +30,18 @@ jobs:
     timeout-minutes: 35
     steps:
       - &checkout
+        name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - &uv
+        name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.4"
           enable-cache: false
       - &just
+        name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
       - &rust
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
@@ -67,7 +72,7 @@ jobs:
           if-no-files-found: error
 
   desktop-wheel:
-    if: github.event_name == 'workflow_dispatch' || inputs.full
+    if: *build-wheels
     strategy:
       fail-fast: false
       matrix:
@@ -121,6 +126,7 @@ jobs:
 
   ubuntu-22:
     needs: linux-wheel
+    if: ${{ !cancelled() && !failure() }}
     strategy:
       fail-fast: false
       matrix: *linux
@@ -138,17 +144,30 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
             gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-nice gstreamer1.0-x
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Install SDK with streaming and video wheels
+        if: needs.linux-wheel.result == 'skipped'
+        uses: ./.github/actions/install-sdk
+        with:
+          editable: "false"
+      - name: Test installed video wheel
+        if: needs.linux-wheel.result == 'skipped'
+        run: .venv/bin/python -I video/tests/check_wheel.py "$PLATFORM_TAG" --installed "$RUNNER_TEMP"/wheels/nominal_video-*.whl --suite "$VIDEO_SUITE"
+      - name: Download video wheel
+        if: needs.linux-wheel.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ env.ARTIFACT_PREFIX }}-${{ env.PLATFORM_TAG }}
           path: video/dist
       - name: Verify the staged wheel before installation
         if: inputs.full
         run: uv run --no-project --python 3.11 python ci/video_package.py verify video/dist/*.whl
-      - run: just video::test-wheel "$PLATFORM_TAG" "$VIDEO_SUITE"
+      - name: Test downloaded video wheel
+        if: needs.linux-wheel.result == 'success'
+        run: just video::test-wheel "$PLATFORM_TAG" "$VIDEO_SUITE"
 
   ubuntu-24:
     needs: linux-wheel
+    if: ${{ !cancelled() && !failure() }}
     strategy:
       fail-fast: false
       matrix: *linux

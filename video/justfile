@@ -1,6 +1,6 @@
 set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 
-# Keep the local extension separate from the SDK's published video extra.
+# Use a separate environment for binding tests and tools.
 export UV_PROJECT_ENVIRONMENT := source_directory() / ".venv"
 run := "uv run --project .. --no-sync"
 

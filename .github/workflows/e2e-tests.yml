@@ -29,29 +29,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # SDK checks already built the wheels. Only manual runs need their own producer.
+  wheels:
+    name: Python
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/sdk-wheels.yml
+
   e2e-tests:
+    needs: wheels
+    if: ${{ !cancelled() && !failure() }}
     name: Python SDK
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - &checkout
+        name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install uv
+      - &uv
+        name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.8.x"
+          version: "0.13.4"
           enable-cache: false
-          cache-dependency-glob: "uv.lock"
           python-version: "3.13"
-
-      - name: Install just
-        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
-
-      - name: Install dependencies
-        run: just install
+      - &install-sdk
+        name: Install SDK with streaming and video wheels
+        uses: ./.github/actions/install-sdk
 
       - name: Write staging profile
         env:
@@ -84,28 +90,16 @@ jobs:
             -v
 
   migration-e2e-tests:
+    needs: wheels
+    if: ${{ !cancelled() && !failure() }}
     name: Migrations
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
-        with:
-          persist-credentials: false
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.8.x"
-          enable-cache: false
-          cache-dependency-glob: "uv.lock"
-          python-version: "3.13"
-
-      - name: Install just
-        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
-
-      - name: Install dependencies
-        run: just install
+      - *checkout
+      - *uv
+      - *install-sdk
 
       - name: Write staging profile
         env:
@@ -162,6 +156,8 @@ jobs:
   # exercised directly. Scope is intentionally narrow — Azure staging's broader e2e suite is flaky
   # (unrelated failures), so only these tests run here; broaden later if that changes.
   file-upload-e2e:
+    needs: wheels
+    if: ${{ !cancelled() && !failure() }}
     name: Uploads (${{ matrix.env.name }})
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 15
@@ -180,23 +176,9 @@ jobs:
             workspace_secret: E2E_NOMINAL_AZURE_STAGING_WORKSPACE_RID
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
-        with:
-          persist-credentials: false
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.8.x"
-          enable-cache: false
-          cache-dependency-glob: "uv.lock"
-          python-version: "3.13"
-
-      - name: Install just
-        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
-
-      - name: Install dependencies
-        run: just install
+      - *checkout
+      - *uv
+      - *install-sdk
 
       - name: Write ${{ matrix.env.name }} staging profile
         env:

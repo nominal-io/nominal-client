@@ -1,0 +1,81 @@
+name: SDK test wheels
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# Test artifacts only. Release builds never read the wheel cache.
+jobs:
+  build:
+    name: Build ${{ matrix.package }} wheel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: streaming
+            sources: streaming/nominal-streaming/**
+            binding: streaming/py-nominal-streaming/**
+          - package: video
+            sources: video/**
+            binding: video/pyproject.toml
+    # Both wheels must install on the oldest Linux test runner (glibc 2.35).
+    runs-on: depot-ubuntu-22.04-8
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          rustflags: ""
+          cache: false
+      - name: Read Rust compiler version
+        id: compiler
+        run: echo "version=$(rustc -V)" >> "$GITHUB_OUTPUT"
+      - name: Cache ${{ matrix.package }} wheel
+        id: wheel
+        uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: sdk-wheel-dist
+          key: >-
+            sdk-${{ matrix.package }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{
+            hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**', 'uv.lock', 'pyproject.toml', 'justfile',
+            '.github/workflows/sdk-wheels.yml', 'streaming/justfile', 'streaming/python.just', matrix.sources, matrix.binding) }}
+      - name: Install uv
+        if: steps.wheel.outputs.cache-hit != 'true'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+          python-version: "3.11"
+          enable-cache: false
+      - name: Install just
+        if: steps.wheel.outputs.cache-hit != 'true'
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+      - name: Cache Rust build artifacts
+        if: steps.wheel.outputs.cache-hit != 'true' && matrix.package == 'streaming'
+        uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
+        with:
+          cache-bin: false
+      - name: Build streaming wheel
+        if: steps.wheel.outputs.cache-hit != 'true' && matrix.package == 'streaming'
+        run: just streaming::python::build-wheel "$GITHUB_WORKSPACE/sdk-wheel-dist"
+      - name: Build video wheel
+        if: steps.wheel.outputs.cache-hit != 'true' && matrix.package == 'video'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libunwind-dev libssl-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
+          just video::build-linux-wheel
+          mkdir sdk-wheel-dist
+          cp video/dist/*.whl sdk-wheel-dist/
+      - name: Upload ${{ matrix.package }} wheel
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ matrix.package }}-wheel
+          path: sdk-wheel-dist/nominal_${{ matrix.package }}-*-cp311-abi3-*.whl
+          if-no-files-found: error

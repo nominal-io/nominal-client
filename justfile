@@ -13,9 +13,12 @@ mod video 'video/justfile'
 default:
     @just --list
 
-# Install the Python SDK and extensions.
+# Install the SDK with local streaming. Video requires GStreamer.
 install:
-    uv sync --all-packages --all-extras
+    uv sync --locked
+
+install-video:
+    uv sync --locked --extra video
 
 # Run the Python CLI (nom).
 cli *args='--help':

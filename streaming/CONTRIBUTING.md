@@ -39,7 +39,7 @@ just streaming::python::build
 
 The test recipe builds the extension with Maturin and runs the binding tests in
 `streaming/.venv`. This environment uses the SDK from the checkout. The root
-`.venv` keeps the SDK's published wheel on supported platforms.
+`.venv` builds the same local binding with uv.
 The build recipe writes the source archive and release wheel to `streaming/dist/`.
 
 For an interactive session, use `just streaming::python::repl`.
@@ -65,7 +65,7 @@ is active, check that the import points into `streaming/py-nominal-streaming/pyt
 uv run --no-project --python streaming/.venv python -c "import nominal_streaming; print(nominal_streaming.__file__)"
 ```
 
-Run `just verify` to compare with the published wheel on supported platforms.
+Run `just verify` for the full SDK suite with local streaming.
 
 ### Test an installed wheel
 
