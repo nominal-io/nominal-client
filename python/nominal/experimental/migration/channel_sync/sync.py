@@ -386,6 +386,10 @@ def sync_missing_channel_data(  # noqa: PLR0912, PLR0915 - linear phase dispatch
 ) -> ChannelSyncReport:
     """Sync the channel data ``destination_dataset`` is missing relative to ``source_dataset``.
 
+    Warning:
+        For experimental use only. The behavior and signature can change without notice. Writes to the
+        destination are append-only, so check the results on a test dataset first.
+
     ``source_client`` is the source tenant's client (used to drive the export). Returns a
     :class:`ChannelSyncReport`; channels/ranges that could not be filled are logged as warnings and
     listed in ``report.still_short`` rather than raising.
@@ -1392,6 +1396,10 @@ def sync_missing_channel_data_for_tag_filters(
     expand_underconstrained: bool = False,
 ) -> list[ChannelSyncReport]:
     """Run :func:`sync_missing_channel_data` once per tag filter, returning one report per filter.
+
+    Warning:
+        For experimental use only. The behavior and signature can change without notice. Writes to the
+        destination are append-only, so check the results on a test dataset first.
 
     ``tag_filters`` is a list of tag dicts (e.g. ``[{"asset_id": "cr230"}, {"asset_id": "cr236"}]``).
     Each filter drives a separate sync pass over the same ``[start, end)`` window.

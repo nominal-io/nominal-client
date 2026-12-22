@@ -82,6 +82,9 @@ def _iter_bucket_starts(
 def merge_bucket_ranges(bucket_starts: list[int], bucket: IntegralNanosecondsUTC) -> list[tuple[int, int]]:
     """Merge contiguous bucket-starts into ``[start, end)`` ranges.
 
+    Warning:
+        For experimental use only. The behavior and signature can change without notice.
+
     Adjacent buckets (where one bucket's start plus ``bucket`` equals the next start) coalesce into
     a single range so the export issues one request per contiguous span instead of one per bucket.
 
@@ -142,6 +145,9 @@ class ChannelBucketCounts:
 def shortfall_buckets(source: ChannelBucketCounts, destination: ChannelBucketCounts) -> list[int]:
     """Return the bucket-starts (sorted) where the destination has fewer points than the source.
 
+    Warning:
+        For experimental use only. The behavior and signature can change without notice.
+
     "Any shortfall" rule: a bucket is a sync target when ``src_count > dest_count``.
 
     Args:
@@ -172,6 +178,9 @@ def count_channels(  # noqa: PLR0912 - one cohesive segment/chunk/fallback pipel
     presence_fallback: Literal["present", "empty"] = "present",
 ) -> dict[str, ChannelBucketCounts]:
     """Count per-bucket data for many channels using batched, parallel server-side compute.
+
+    Warning:
+        For experimental use only. The behavior and signature can change without notice.
 
     Numeric and string channels are summarized in ``BatchComputeWithUnits`` requests, chunked by
     ``channels_per_request`` with chunks issued across ``workers`` threads. Windows longer than

@@ -1,8 +1,8 @@
 """Backfill the channel data a destination dataset is missing, from a source dataset in another tenant.
 
-This is a runnable driver for ``sync_missing_channel_data`` (the same logic behind
-``nom migrate sync-channels``). It reads a YAML config, builds a client for the source tenant and
-one for the destination tenant, resolves a dataset on each, then:
+For experimental use only. This is a runnable driver for ``sync_missing_channel_data``. It reads a
+YAML config, builds a client for the source tenant and one for the destination tenant, resolves a
+dataset on each, then:
 
   1. detects, per channel and per time bucket, where the destination has fewer points than the
      source over the window;
