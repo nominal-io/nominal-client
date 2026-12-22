@@ -10,7 +10,7 @@ use crate::config::{Config, Profile};
 use crate::core::rid::parse_rid;
 use crate::core::{
     asset::AssetsClient, catalog::CatalogClient, checklist::ChecklistsClient, ingest::IngestClient,
-    run::RunsClient, template::TemplatesClient, user::UsersClient,
+    run::RunsClient, streaming::StreamingClient, template::TemplatesClient, user::UsersClient,
     utils::api_base_url_to_app_base_url, workbook::WorkbooksClient, workspace::WorkspacesClient,
 };
 use crate::{Error, Result};
@@ -174,6 +174,11 @@ impl NominalClient {
             self.token.clone(),
             self.workspace_rid.clone(),
         )
+    }
+
+    /// Access streaming operations.
+    pub fn streaming(&self) -> StreamingClient {
+        StreamingClient::new(self.token.clone(), self.base_url.clone())
     }
 }
 
