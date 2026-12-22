@@ -100,7 +100,7 @@ streaming = [
     { include-group = "bindings" },
     { include-group = "numpy" },
     "ipykernel>=7.0.1",
-    "fastavro",
+    "fastavro[zstandard]",
     "cramjam",
 ]
 sphinx = [

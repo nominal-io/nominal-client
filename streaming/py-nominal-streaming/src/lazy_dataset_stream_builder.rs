@@ -23,6 +23,7 @@ pub struct StreamTargets {
     pub core_target: Option<CoreTarget>,
     pub file_target: Option<FileTarget>,
     pub file_fallback: Option<PathBuf>,
+    pub spill_on_full: bool,
 }
 
 /// Simple wrapper around a NominalDatasetStreamBuilder that allows for lazily configuring
@@ -55,7 +56,9 @@ impl LazyDatasetStreamBuilder {
         }
 
         if let Some(file_fallback) = &self.targets.file_fallback {
-            builder = builder.with_file_fallback(file_fallback);
+            builder = builder
+                .with_file_fallback(file_fallback)
+                .with_spill_on_full(self.targets.spill_on_full);
         }
 
         if let Some(log_level) = &self.log_level {

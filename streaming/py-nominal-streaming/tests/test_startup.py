@@ -4,7 +4,7 @@ import pathlib
 import tempfile
 import unittest
 
-from nominal_streaming import PyNominalStreamOpts
+from nominal_streaming import NominalDatasetStream, PyNominalStreamOpts
 from nominal_streaming._nominal_streaming import PyNominalDatasetStream
 
 
@@ -13,6 +13,18 @@ class StartupTests(unittest.TestCase):
         stream = PyNominalDatasetStream(None)
         with self.assertRaisesRegex(RuntimeError, r"call with_core_consumer\(\.\.\.\) or to_file\(\.\.\.\)"):
             stream.open()
+
+    def test_spill_requires_core_and_leaves_file_only_output_untouched(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "data.avro"
+            fallback = path.with_name("fallback.avro")
+            stream = NominalDatasetStream().to_file(path).with_file_fallback(fallback, spill_on_full=True)
+            with self.assertRaisesRegex(RuntimeError, "spill_on_full requires a Core destination"):
+                stream.open()
+            self.assertFalse(path.exists())
+            with stream.with_file_fallback(fallback):
+                stream.enqueue("channel", 1, 1.0)
+            self.assertEqual(list(path.parent.iterdir()), [path])
 
     def test_open_reports_the_unusable_file_path(self):
         with tempfile.NamedTemporaryFile() as parent:

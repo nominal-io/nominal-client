@@ -195,6 +195,7 @@ pub struct NominalDatasetStreamBuilder {
     stream_to_core: Option<(BearerToken, ResourceIdentifier, tokio::runtime::Handle)>,
     stream_to_file: Option<PathBuf>,
     file_fallback: Option<PathBuf>,
+    spill_on_full: bool,
     listeners: Vec<Arc<dyn crate::listener::NominalStreamListener>>,
     opts: NominalStreamOpts,
 }
@@ -205,6 +206,7 @@ impl Debug for NominalDatasetStreamBuilder {
             .field("stream_to_core", &self.stream_to_core.is_some())
             .field("stream_to_file", &self.stream_to_file)
             .field("file_fallback", &self.file_fallback)
+            .field("spill_on_full", &self.spill_on_full)
             .field("listeners", &self.listeners.len())
             .finish()
     }
@@ -225,10 +227,7 @@ impl NominalDatasetStreamBuilder {
     ) -> NominalDatasetStreamBuilder {
         NominalDatasetStreamBuilder {
             stream_to_core: Some((bearer_token, dataset, handle)),
-            stream_to_file: self.stream_to_file,
-            file_fallback: self.file_fallback,
-            listeners: self.listeners,
-            opts: self.opts,
+            ..self
         }
     }
 
@@ -239,6 +238,18 @@ impl NominalDatasetStreamBuilder {
 
     pub fn with_file_fallback(mut self, file_path: impl Into<PathBuf>) -> Self {
         self.file_fallback = Some(file_path.into());
+        self
+    }
+
+    /// Send new batches directly to the fallback file when the Core queue is full.
+    ///
+    /// Requires both [`Self::stream_to_core`] and [`Self::with_file_fallback`].
+    /// A dedicated disk worker can buffer one additional request. If both queues
+    /// are full, producers wait for capacity. Each batch prefers Core again as
+    /// soon as space opens. Spilled points require a later file upload.
+    /// Disabled by default so a full queue normally applies backpressure.
+    pub fn with_spill_on_full(mut self, enabled: bool) -> Self {
+        self.spill_on_full = enabled;
         self
     }
 
@@ -291,7 +302,7 @@ impl NominalDatasetStreamBuilder {
     /// Validates the configuration and starts the stream.
     ///
     /// The `stream_to_file` file is created here, replacing any existing file. The
-    /// `with_file_fallback` file is created when a request first fails, and is
+    /// `with_file_fallback` file is created on the first failure or spill, and is
     /// named after the given path with the stream's start time (UTC) appended to
     /// the file name: `fallback.avro` becomes `fallback_20260101_120000.avro`.
     pub fn try_build(self) -> Result<NominalDatasetStream, StreamBuildError> {
@@ -309,6 +320,11 @@ impl NominalDatasetStreamBuilder {
             ));
         }
 
+        if self.spill_on_full && (self.stream_to_core.is_none() || self.file_fallback.is_none()) {
+            return Err(StreamBuildError::Invalid(
+                "spill_on_full requires a Core destination and file fallback",
+            ));
+        }
         if self.opts.max_points_per_record == 0 {
             return Err(StreamBuildError::Invalid(
                 "max_points_per_record must be greater than zero",
@@ -328,17 +344,15 @@ impl NominalDatasetStreamBuilder {
             (None, None, _) | (Some(_), Some(_), Some(_)) => {
                 unreachable!("target combination was validated")
             }
-            (Some(core), None, None) => self.into_stream(core),
-            (Some(core), None, Some(fallback)) => {
-                self.into_stream(RequestConsumerWithFallback::new(core, fallback))
-            }
-            (None, Some(file), None) => self.into_stream(file),
+            (Some(core), None, None) => self.into_stream(core, None),
+            (Some(core), None, Some(fallback)) => self.into_stream_with_fallback(core, fallback),
+            (None, Some(file), None) => self.into_stream(file, None),
             (None, Some(file), Some(fallback)) => {
                 // todo: should this even be supported?
-                self.into_stream(RequestConsumerWithFallback::new(file, fallback))
+                self.into_stream_with_fallback(file, fallback)
             }
             (Some(core), Some(file), None) => {
-                self.into_stream(DualWriteRequestConsumer::new(core, file))
+                self.into_stream(DualWriteRequestConsumer::new(core, file), None)
             }
         })
     }
@@ -389,17 +403,34 @@ impl NominalDatasetStreamBuilder {
                 let path = with_start_time(path);
                 let consumer = AvroFileConsumer::new_lazy(&path, self.dataset_rid())
                     .map_err(|source| StreamBuildError::file(&path, source))?;
-                info!("failed requests will be written to {}", path.display());
+                info!("fallback requests will be written to {}", path.display());
                 Ok(consumer)
             })
             .transpose()
     }
 
-    fn into_stream<C: WriteRequestConsumer + 'static>(self, consumer: C) -> NominalDatasetStream {
+    fn into_stream_with_fallback<C: WriteRequestConsumer + 'static>(
+        self,
+        primary: C,
+        fallback: AvroFileConsumer,
+    ) -> NominalDatasetStream {
+        let spill = self.spill_on_full.then(|| fallback.clone());
+        self.into_stream(RequestConsumerWithFallback::new(primary, fallback), spill)
+    }
+
+    fn into_stream<C: WriteRequestConsumer + 'static>(
+        self,
+        consumer: C,
+        spill: Option<AvroFileConsumer>,
+    ) -> NominalDatasetStream {
         let mut listeners = self.listeners;
         listeners.push(Arc::new(LoggingListener));
-        let listening_consumer = ListeningWriteRequestConsumer::new(consumer, listeners);
-        NominalDatasetStream::new_with_consumer(listening_consumer, self.opts)
+        let spill = spill.map(|file| ListeningWriteRequestConsumer::new(file, listeners.clone()));
+        NominalDatasetStream::start(
+            ListeningWriteRequestConsumer::new(consumer, listeners),
+            self.opts,
+            spill,
+        )
     }
 }
 
@@ -442,6 +473,14 @@ impl NominalDatasetStream {
         consumer: C,
         opts: NominalStreamOpts,
     ) -> Self {
+        Self::start(consumer, opts, None)
+    }
+
+    fn start<C: WriteRequestConsumer + 'static>(
+        consumer: C,
+        opts: NominalStreamOpts,
+        spill: Option<ListeningWriteRequestConsumer<AvroFileConsumer>>,
+    ) -> Self {
         assert!(
             opts.max_points_per_record > 0,
             "max_points_per_record must be greater than zero"
@@ -453,8 +492,15 @@ impl NominalDatasetStream {
         let primary_buffer = Arc::new(SeriesBuffer::new(opts.max_points_per_record));
         let secondary_buffer = Arc::new(SeriesBuffer::new(opts.max_points_per_record));
 
-        let (request_tx, request_rx) =
-            crossbeam_channel::bounded::<(WriteRequestNominal, usize)>(opts.max_buffered_requests);
+        let (primary, request_rx) = crossbeam_channel::bounded(opts.max_buffered_requests);
+        let consumer: Arc<dyn WriteRequestConsumer> = Arc::new(consumer);
+        let mut dispatchers = vec![(request_rx, consumer); opts.request_dispatcher_tasks];
+        let spill = spill.map(|file| {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            dispatchers.push((rx, Arc::new(file)));
+            tx
+        });
+        let request_tx = RequestQueues { primary, spill };
 
         let running = Arc::new(AtomicBool::new(true));
         let unflushed_points = Arc::new(AtomicUsize::new(0));
@@ -505,16 +551,12 @@ impl NominalDatasetStream {
             })
             .unwrap();
 
-        let consumer = Arc::new(consumer);
-
-        for i in 0..opts.request_dispatcher_tasks {
+        for (i, (rx, consumer)) in dispatchers.into_iter().enumerate() {
             thread::Builder::new()
                 .name(format!("nmstream_dispatch_{i}"))
                 .spawn({
                     let running = Arc::clone(&running);
                     let unflushed_points = Arc::clone(&unflushed_points);
-                    let rx = request_rx.clone();
-                    let consumer = consumer.clone();
                     #[cfg(feature = "instrument")]
                     let disp_ns = Arc::clone(&dispatcher_ns);
                     move || {
@@ -1108,10 +1150,32 @@ fn into_series(points: HashMap<ChannelDescriptor, PointsType>) -> Vec<Series> {
         .collect()
 }
 
+type Batch = (WriteRequestNominal, usize);
+
+#[derive(Clone)]
+struct RequestQueues {
+    primary: crossbeam_channel::Sender<Batch>,
+    spill: Option<crossbeam_channel::Sender<Batch>>,
+}
+
+impl RequestQueues {
+    fn send(&self, batch: Batch) -> Result<(), crossbeam_channel::SendError<Batch>> {
+        let Some(spill) = &self.spill else {
+            return self.primary.send(batch);
+        };
+        // Reserve exactly one destination. If both are full, wake on either
+        // and prefer live delivery whenever both can accept the batch.
+        crossbeam_channel::select_biased! {
+            send(self.primary, batch) -> result => result,
+            send(spill, batch) -> result => result,
+        }
+    }
+}
+
 fn batch_processor(
     running: Arc<AtomicBool>,
     points_buffer: Arc<SeriesBuffer>,
-    request_chan: crossbeam_channel::Sender<(WriteRequestNominal, usize)>,
+    request_chan: RequestQueues,
     max_request_delay: Duration,
     #[cfg(feature = "instrument")] bp_ns: Arc<AtomicU64>,
 ) {
@@ -1190,11 +1254,11 @@ impl Drop for NominalDatasetStream {
     }
 }
 
-fn request_dispatcher<C: WriteRequestConsumer + 'static>(
+fn request_dispatcher(
     running: Arc<AtomicBool>,
     unflushed_points: Arc<AtomicUsize>,
-    request_rx: crossbeam_channel::Receiver<(WriteRequestNominal, usize)>,
-    consumer: Arc<C>,
+    request_rx: crossbeam_channel::Receiver<Batch>,
+    consumer: Arc<dyn WriteRequestConsumer>,
     #[cfg(feature = "instrument")] disp_ns: Arc<AtomicU64>,
 ) {
     let mut total_request_time = 0;
