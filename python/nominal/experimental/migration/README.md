@@ -253,36 +253,43 @@ nom migrate copy \
   -vv
 ```
 
-## Syncing missing channel data (`nom migrate sync-channels`)
+## Syncing missing channel data (experimental)
 
-`sync-channels` backfills the channel **data** an existing destination dataset is missing relative
-to a source dataset, over a time window. For every source channel it compares per-bucket data
+> **Warning:** for experimental use only. The behavior and signatures can change without notice.
+> There is no `nom migrate` command for this yet; call the Python functions directly, and try them
+> on a test dataset first.
+
+`sync_missing_channel_data` backfills the channel **data** an existing destination dataset is missing
+relative to a source dataset, over a time window. For every source channel it compares per-bucket data
 counts in the source vs. the destination (a channel absent in the destination, or present but empty
 over the window, both read as "missing"), exports only the short time-ranges from the source with
 server-side export jobs, and streams the points into the destination (auto-creating series as
 needed).
 
 It then waits for ingestion to settle, re-checks, and re-streams anything still short
-(`--max-retries`). Detection is idempotent, so a re-run simply syncs whatever is still missing — no
-state file is kept. Anything that cannot be filled is logged with its channel, tags, and time-slice.
+(`max_retries`). A re-run syncs whatever is still missing; no state file is kept. Anything that
+cannot be filled is logged with its channel, tags, and time-slice, and listed in `report.still_short`.
 
 > **Notes:** only `DOUBLE`/`INT`/`STRING` channels are synced. Each channel is treated as a single
-> series under the optional `--tag` filter (extra tag dimensions are not enumerated). Streaming is
-> append-only, so a *partially* present bucket is re-streamed in full; the common empty-bucket case
-> never duplicates.
+> series under the optional `tags` filter (extra tag dimensions are not enumerated). Streaming is
+> append-only, so a *partially* present bucket is re-streamed in full.
 
-Example:
+Start with `phase="plan"`, which reports the missing ranges without writing to the destination:
 
-```sh
-nom migrate sync-channels \
-  --source-profile SOURCE \
-  --destination-profile DEST \
-  --source-dataset-rid ri.catalog.main.dataset.<uuid> \
-  --destination-dataset-rid ri.catalog.main.dataset.<uuid> \
-  --start 2024-01-01T00:00:00Z \
-  --end 2024-01-02T00:00:00Z \
-  --bucket-seconds 3600 \
-  --tag site=daq \
-  --max-retries 2 \
-  -vv
+```python
+from nominal.core import NominalClient
+from nominal.experimental.migration.channel_sync import ChannelSyncOptions, sync_missing_channel_data
+
+source_client = NominalClient.from_profile("SOURCE")
+destination_client = NominalClient.from_profile("DEST")
+
+report = sync_missing_channel_data(
+    source_client.get_dataset("ri.catalog.main.dataset.<uuid>"),
+    source_client,
+    destination_client.get_dataset("ri.catalog.main.dataset.<uuid>"),
+    start=1_704_067_200_000_000_000,  # 2024-01-01T00:00:00Z, in nanoseconds
+    end=1_704_153_600_000_000_000,  # 2024-01-02T00:00:00Z
+    options=ChannelSyncOptions(tags={"site": "daq"}, phase="plan"),
+)
+print(report.planned_ranges)
 ```
