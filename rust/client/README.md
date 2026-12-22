@@ -2,6 +2,9 @@
 
 The canonical Nominal Rust SDK.
 
+See the [Rust extractor guide](docs/extractor.md) to write manifest-producing
+containers with `nominal::extractor`.
+
 ### Install
 
 Use Rust 1.91 or later.
