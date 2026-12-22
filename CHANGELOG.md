@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.193.0](https://github.com/nominal-io/nominal-client/compare/v1.192.1...v1.193.0) (2026-12-22)
+
+
+### Features
+
+* **migration:** migrate videos that are not attached to any asset ([#1398](https://github.com/nominal-io/nominal-client/issues/1398)) ([3c0aa3e](https://github.com/nominal-io/nominal-client/commit/3c0aa3ead2e822c1ecea3e1451008738b00cd3de))
+
+
+### Bug Fixes
+
+* **deps:** address Python and Rust dependency advisories ([#1473](https://github.com/nominal-io/nominal-client/issues/1473)) ([0dfcb39](https://github.com/nominal-io/nominal-client/commit/0dfcb39aed4b72a50494d3037b69ff077c86f5e0))
+* **migration:** avoid fetching the destination workspace for logging ([#1419](https://github.com/nominal-io/nominal-client/issues/1419)) ([b6ea56c](https://github.com/nominal-io/nominal-client/commit/b6ea56c61d7a5b38d9eefe9a9bc1ebb38951a24d))
+* **python:** align nominal-streaming with the 0.12.1 workspace version ([#1482](https://github.com/nominal-io/nominal-client/issues/1482)) ([c18f395](https://github.com/nominal-io/nominal-client/commit/c18f3957d9d1ba8e0103f129c5a5be4215b4c0c1))
+
 ## [1.192.1](https://github.com/nominal-io/nominal-client/compare/v1.192.0...v1.192.1) (2026-12-15)
 
 
