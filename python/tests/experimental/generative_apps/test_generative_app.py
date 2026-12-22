@@ -118,6 +118,51 @@ def test_publish_html_rejects_an_invalid_tag_before_uploading(uploads, tag) -> N
     clients.app_version.CreateAppVersion.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "libraries",
+    [
+        None,
+        {},
+        {"datetime": 0, "three-d": 1000},
+        {"a" * 64: 1},
+        {f"library-{i}": 1 for i in range(32)},
+    ],
+)
+def test_publish_html_requests_the_given_libraries(uploads, libraries) -> None:
+    """Each library reaches the service with its major version, up to the service's limits; omitted means none."""
+    app, clients = _app()
+
+    app.publish_html("<p>hi</p>", "release-1", libraries=libraries)
+
+    (call,) = clients.app_version.CreateAppVersion.call_args_list
+    requested = call.args[0].sandboxed_bundle.libraries
+    assert [(library.name, library.major_version) for library in requested] == list((libraries or {}).items())
+
+
+@pytest.mark.parametrize(
+    "libraries",
+    [
+        {"": 1},
+        {"DateTime": 1},
+        {"-datetime": 1},
+        {"date_time": 1},
+        {"a" * 65: 1},
+        {"datetime": -1},
+        {"datetime": 1001},
+        {f"library-{i}": 1 for i in range(33)},
+    ],
+)
+def test_publish_html_rejects_invalid_libraries_before_uploading(uploads, libraries) -> None:
+    """Libraries the service would refuse are rejected before the bundle is uploaded."""
+    app, clients = _app()
+
+    with pytest.raises(ValueError, match="librar"):
+        app.publish_html("<p>hi</p>", "release-1", libraries=libraries)
+
+    assert uploads == []
+    clients.app_version.CreateAppVersion.assert_not_called()
+
+
 def test_list_versions_reads_every_page_and_converts_each_version() -> None:
     """Listing reads every page and reports each version's creation time and trust, unset trust included."""
     app, clients = _app()
