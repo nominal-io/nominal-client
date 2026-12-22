@@ -27,7 +27,6 @@ NATIVE_JOBS = {
 }
 SHARED_CI_INPUTS = {
     ".github/workflows/build-check-test.yml",
-    ".github/workflows/sdk-checks.yml",
     ".github/workflows/sdk-wheels.yml",
     ".github/actions/install-sdk/action.yml",
 }
@@ -307,7 +306,7 @@ def workflow_jobs(checks: set[str]) -> dict[str, list[str]]:
 def gate_errors(selected: set[str], needs: Mapping[str, Mapping[str, object]]) -> list[str]:
     """Require a success for every selected job and an explicit skip for every other job."""
     errors = []
-    required = {"select"}
+    required = {"fork-check", "select"}
     jobs = set(workflow_jobs(ALL_CHECKS)) | required
     expected_jobs = set(workflow_jobs(selected)) | required
     if not selected <= ALL_CHECKS or set(needs) != jobs:

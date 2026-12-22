@@ -1,34 +1,25 @@
-name: Build and test SDKs
+name: SDK checks
 
 on:
-  workflow_call:
-    outputs:
-      selected:
-        value: ${{ jobs.select.outputs.jobs }}
-      results:
-        value: ${{ toJSON(jobs) }}
-    secrets:
-      E2E_NOMINAL_STAGING_API_KEY:
-        required: true
-      E2E_NOMINAL_STAGING_WORKSPACE_RID:
-        required: true
-      E2E_NOMINAL_AZURE_STAGING_API_KEY:
-        required: true
-      E2E_NOMINAL_AZURE_STAGING_WORKSPACE_RID:
-        required: true
-      E2E_NOMINAL_PRODUCTION_API_KEY:
-        required: true
-      E2E_NOMINAL_PRODUCTION_WORKSPACE_RID:
-        required: true
-      E2E_IMPERSONATION_DEST_USER_RID:
-        required: true
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
 
 permissions:
   contents: read
 
+concurrency:
+  group: check-and-test-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  fork-check:
+    uses: ./.github/workflows/fork-check.yml
+
   select:
     name: CI / Select checks
+    needs: fork-check
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -382,3 +373,40 @@ jobs:
             --manifest-file .release-please-manifest.json \
             --target-branch "$GITHUB_SHA" \
             --token ${{ github.token }}
+
+  approval:
+    name: CI approval gate
+    needs:
+      - fork-check
+      - select
+      - lint-python
+      - lint-rust
+      - lint-config
+      - rust
+      - rust-compat
+      - native-docs
+      - streaming-linux
+      - wheel
+      - wheel-tests
+      - video-rust
+      - video
+      - python
+      - docs
+      - staging
+      - build-packages
+      - validate-release-config
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Stop before checkout if PR validation or selection failed
+        if: needs.fork-check.result != 'success' || needs.select.result != 'success'
+        run: exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require all selected checks
+        env:
+          SELECTED: ${{ needs.select.outputs.jobs }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 ci/affected.py --gate

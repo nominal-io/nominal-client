@@ -39,6 +39,10 @@ workflow checks, install actionlint or keep passing `--install-tools`. Python to
 
 ## Pull request checks
 
+SDK checks run when you open or reopen a PR against `main` or push to its branch.
+After retargeting a stacked PR to `main`, rebase onto `main` and push the updated
+branch. If the head commit is unchanged, close and reopen the PR to start checks.
+
 Run `just lint --explain` to preview the jobs for a PR to main. The SDK and all
 extensions under `python/packages/` share one Python matrix. Changes to their code,
 tests or workspace dependencies run types and unit tests on every supported Python

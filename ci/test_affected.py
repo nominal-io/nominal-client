@@ -225,7 +225,6 @@ class LintTests(unittest.TestCase):
         """Unknown inputs run everything while prose and standalone formatter settings stay narrow."""
         self.assertEqual(select({"new/build-input"}), select(None))
         self.assertEqual(select({".github/workflows/build-check-test.yml"}), select(None))
-        self.assertEqual(select({".github/workflows/sdk-checks.yml"}), select(None))
         self.assertEqual(select({".github/workflows/e2e-tests.yml"}), Checks([], False, False, False, workflows=True))
         self.assertEqual(select({"README.md", "python/docs/guide.md"}), Checks([], False, False, False))
         self.assertEqual(select({"streaming/taplo.toml"}), Checks([], False, False, True))
@@ -294,6 +293,7 @@ class ApprovalTests(unittest.TestCase):
             "video-rust",
         }
         results = {job: {"result": "skipped"} for job in workflow_jobs(LINT_JOBS | VERIFICATION | NATIVE_JOBS)}
+        results["fork-check"] = {"result": "success"}
         results["select"] = {"result": "success"}
         self.assertEqual(gate_errors(set(), results), [])
         required = {
@@ -311,7 +311,7 @@ class ApprovalTests(unittest.TestCase):
         for job in required:
             results[job] = {"result": "success"}
         self.assertEqual(gate_errors(selected, results), [])
-        for job in required | {"select"}:
+        for job in required | {"select", "fork-check"}:
             for result in ["failure", "cancelled", "skipped"]:
                 with self.subTest(job=job, result=result):
                     self.assertTrue(gate_errors(selected, {**results, job: {"result": result}}))
