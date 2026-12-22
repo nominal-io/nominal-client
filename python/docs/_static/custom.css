@@ -10,8 +10,8 @@
 
 /* "Join us on Discord" link on the landing page: centered, one underline (the span's border); the underline and icon turn green on hover.
    `.yue a.nominal-discord` outranks the theme's `.yue a` underline. */
-.yue a.nominal-discord, .yue a.nominal-discord:hover { display: flex; width: fit-content; align-items: center; gap: 0.6rem; margin: 0 auto 2rem; color: var(--sy-c-text); font-size: 0.85rem; font-weight: 400; letter-spacing: 0.06em; text-transform: uppercase; text-decoration: none; border-bottom: 0; }
+.yue a.nominal-discord, .yue a.nominal-discord:hover { display: flex; width: fit-content; align-items: center; gap: 0.6rem; margin: 0 auto 2rem; color: var(--sy-c-text); font-size: 0.85rem; font-weight: 400; font-family: var(--nominal-f-label); letter-spacing: var(--nominal-label-tracking); text-transform: uppercase; text-decoration: none; border-bottom: 0; }
 .yue a.nominal-discord svg { width: 1.5rem; height: 1.5rem; flex: none; transition: color 0.2s; }
-.yue a.nominal-discord:hover svg { color: #419B55; }
+.yue a.nominal-discord:hover svg { color: var(--nominal-green); }
 .yue a.nominal-discord span { border-bottom: 1px solid var(--sy-c-bold); padding-bottom: 0.1rem; transition: border-color 0.2s; }
-.yue a.nominal-discord:hover span { border-bottom-color: #419B55; }
+.yue a.nominal-discord:hover span { border-bottom-color: var(--nominal-green); }
