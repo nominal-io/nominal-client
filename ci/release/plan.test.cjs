@@ -162,3 +162,20 @@ test("real tags take precedence over native import boundaries", async () => {
     /Missing import commit/,
   );
 });
+
+test("a release tagged only on the merge's second parent cannot replay shipped fixes", async () => {
+  const input = snapshot(versions, fix(streaming));
+  input.tags.find((tag) => tag.name.startsWith("streaming-v")).sha = "e".repeat(40);
+  assert.equal(await plan(input, (path) => fixture[path]), undefined);
+});
+
+test("adoption refuses stale or ambiguous requirements before writing a proposal", async () => {
+  const stale = fixture["Cargo.toml"].replace("0.12.1", "0.12.0");
+  await assert.rejects(preview({ ...fixture, "Cargo.toml": stale }, fix(streaming)), /Stale requirement/);
+  const duplicate =
+    fixture["pyproject.toml"] + '[dependency-groups]\ndev = [\n  "nominal-video==0.2.3",\n]\n';
+  await assert.rejects(
+    preview({ ...fixture, "pyproject.toml": duplicate }, fix(video)),
+    /Expected one exact/,
+  );
+});

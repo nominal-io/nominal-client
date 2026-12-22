@@ -1,12 +1,7 @@
 // Release Please parses commits and owns version selection, changelogs and the merged proposal.
 const assert = require("node:assert/strict");
-const { delimiter } = require("node:path");
+const { Manifest, registerPlugin, setLogger } = require("release-please");
 
-// npx puts the pinned package's bin directory first on PATH. Use only its public exports.
-const [bin] = process.env.PATH.split(delimiter);
-const api = require(require.resolve("release-please", { paths: [bin] }));
-const { Manifest, registerPlugin, setLogger } = api;
-exports.api = api;
 setLogger({ debug() {}, info() {}, trace() {}, warn() {}, error: console.error });
 
 const consumers = { streaming: [".", "rust/client"], video: ["."] };

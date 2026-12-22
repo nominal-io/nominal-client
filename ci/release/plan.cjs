@@ -2,10 +2,8 @@
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { existsSync, readFileSync, writeFileSync } = require("node:fs");
-const {
-  api: { Errors, GitHub },
-  propose,
-} = require("./pins.cjs");
+const { Errors, GitHub } = require("release-please");
+const { propose } = require("./pins.cjs");
 const native = require("./native.json");
 
 const read = (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
@@ -54,7 +52,10 @@ function history() {
 async function plan({ commits, tags }, file = read) {
   const config = JSON.parse(file("release-please-config.json"));
   const versions = JSON.parse(file(".release-please-manifest.json"));
-  const boundaries = [...tags];
+  // A merge can make tags reachable through its second parent. Release Please
+  // can only stop at tags present in the same first-parent history it reads.
+  const historyShas = new Set(commits.map((commit) => commit.sha));
+  const boundaries = tags.filter((tag) => historyShas.has(tag.sha));
   // Move the native groups into the standard config and manifest at cutover.
   // Delete the import boundaries once each group has a real release tag.
   for (const [path, group] of Object.entries(native)) {
@@ -67,10 +68,7 @@ async function plan({ commits, tags }, file = read) {
     };
     const name = group.component + "-v" + group.version;
     if (versions[path] === group.version && !tags.some((tag) => tag.name === name)) {
-      assert(
-        commits.some((commit) => commit.sha === group.sha),
-        "Missing import commit for " + path,
-      );
+      assert(historyShas.has(group.sha), "Missing import commit for " + path);
       boundaries.push({ name, sha: group.sha });
     }
   }
@@ -82,32 +80,31 @@ async function plan({ commits, tags }, file = read) {
     defaultBranch: "main",
     fetch: () => assert.fail("Unexpected GitHub request during rehearsal"),
   });
-  const pr = await propose(
-    Object.assign(client, {
-      async getFileJson(path) {
-        return structuredClone(path === "release-please-config.json" ? config : versions);
-      },
-      async getFileContentsOnBranch(path) {
-        const text = file(path);
-        if (text === undefined) {
-          assert(!path.endsWith(".toml"), "Missing manifest " + path);
-          throw new Errors.FileNotFoundError(path);
-        }
-        return { parsedContent: text, content: Buffer.from(text).toString("base64") };
-      },
-      // All Python packages declare their versions in pyproject.toml.
-      async findFilesByFilenameAndRef() {
-        return [];
-      },
-      async *mergeCommitIterator() {
-        yield* commits;
-      },
-      async *releaseIterator() {},
-      async *tagIterator() {
-        yield* boundaries;
-      },
-    }),
-  );
+  Object.assign(client, {
+    async getFileJson(path) {
+      return structuredClone(path === "release-please-config.json" ? config : versions);
+    },
+    async getFileContentsOnBranch(path) {
+      const text = file(path);
+      if (text === undefined) {
+        assert(!path.endsWith(".toml"), "Missing manifest " + path);
+        throw new Errors.FileNotFoundError(path);
+      }
+      return { parsedContent: text, content: Buffer.from(text).toString("base64") };
+    },
+    // All Python packages declare their versions in pyproject.toml.
+    async findFilesByFilenameAndRef() {
+      return [];
+    },
+    async *mergeCommitIterator() {
+      yield* commits;
+    },
+    async *releaseIterator() {},
+    async *tagIterator() {
+      yield* boundaries;
+    },
+  });
+  const pr = await propose(client);
   if (!pr) return;
   const changes = await client.buildChangeSet(pr.updates, commits[0].sha);
   return { body: pr.body.toString(), changes };
