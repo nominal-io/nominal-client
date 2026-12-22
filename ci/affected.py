@@ -371,16 +371,22 @@ def main() -> None:
             sys.exit("\n".join(errors))
         return
 
-    paths = None if args.all else changed_paths(args.base, args.head, direct=args.direct)
+    rehearsal = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    paths = None if args.all or rehearsal else changed_paths(args.base, args.head, direct=args.direct)
     checks = select(paths)
     print("Lint:", checks)
     main_push = os.environ.get("GITHUB_EVENT_NAME") == "push"
     skip_staging = os.environ.get("SKIP_STAGING") == "true"
-    jobs = selected_jobs(paths, checks, main_push=main_push, skip_staging=skip_staging)
+    # No live credentials. The release workflow owns the selected video matrix.
+    jobs = (
+        ALL_CHECKS - {"video", "staging"}
+        if rehearsal
+        else selected_jobs(paths, checks, main_push=main_push, skip_staging=skip_staging)
+    )
     if args.explain:
         print("Selected jobs:", ", ".join(sorted(jobs)) or "none")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-        scope = "comparison unavailable, checking all packages" if paths is None else f"files changed: {len(paths)}"
+        scope = "all packages" if paths is None else f"files changed: {len(paths)}"
         with Path(summary).open("a") as stream:
             print(f"### CI plan ({scope})", file=stream)
             for label, names in (("Run", jobs), ("Skip", ALL_CHECKS - jobs), ("Affected crates", checks.crates)):

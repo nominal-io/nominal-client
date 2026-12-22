@@ -1,6 +1,12 @@
 name: SDK checks
 
 on:
+  workflow_dispatch:
+    inputs:
+      release-pr:
+        description: Rehearse this merged release PR at the current main SHA (no publishing or live E2E)
+        required: true
+        type: number
   push:
     branches: ["main"]
   pull_request:
@@ -31,6 +37,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Require a main release rehearsal
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          [[ "$GITHUB_REPOSITORY" == nominal-io/nominal-client && "$GITHUB_REF" == refs/heads/main ]]
       - run: python3 -m unittest discover -b -s ci
       - id: plan
         env:
@@ -317,7 +327,7 @@ jobs:
   staging:
     name: Staging
     needs: [select, wheel]
-    if: contains(fromJSON(needs.select.outputs.jobs), 'staging')
+    if: github.event_name != 'workflow_dispatch' && contains(fromJSON(needs.select.outputs.jobs), 'staging')
     uses: ./.github/workflows/e2e-tests.yml
     secrets:
       E2E_NOMINAL_STAGING_API_KEY: ${{ secrets.E2E_NOMINAL_STAGING_API_KEY }}
@@ -437,3 +447,14 @@ jobs:
           SELECTED: ${{ needs.select.outputs.jobs }}
           NEEDS: ${{ toJSON(needs) }}
         run: python3 ci/affected.py --gate
+
+  rehearsal:
+    name: Release rehearsal
+    needs: approval
+    if: "!cancelled() && github.event_name == 'workflow_dispatch' && needs.approval.result == 'success'"
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/rehearse-release.yml
+    with:
+      release-pr: ${{ inputs.release-pr }}
