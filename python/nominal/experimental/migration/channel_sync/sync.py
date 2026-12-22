@@ -73,9 +73,9 @@ logger = logging.getLogger(__name__)
 
 ONE_HOUR_NS = 3_600_000_000_000
 
-# Timestamps round-trip as integer epoch nanoseconds so no precision is lost between export and
-# re-upload, and the timestamp column re-reads as a plain integer.
-_TIMESTAMP_TYPE: Literal["epoch_nanoseconds"] = "epoch_nanoseconds"
+# The exporter returns epoch timestamps as Float64, which rounds nanoseconds and which write streams
+# reject. ISO 8601 keeps every nanosecond; _stream_file converts it back to integers.
+_TIMESTAMP_TYPE: Literal["iso_8601"] = "iso_8601"
 
 
 @dataclass(frozen=True)
@@ -1128,6 +1128,13 @@ def _polars_dtype(data_type: ChannelDataType) -> pl.DataType:
     return pl.Float64()
 
 
+def _to_epoch_nanos(timestamps: pl.Series) -> pl.Series:
+    """Convert exported ISO 8601 timestamps to integer nanoseconds. Integers are returned unchanged."""
+    if timestamps.dtype != pl.String:
+        return timestamps
+    return timestamps.str.to_datetime(time_unit="ns", time_zone="UTC").dt.epoch("ns")
+
+
 def _stream_file(
     stream: DataStream | None,
     path: Path,
@@ -1139,7 +1146,8 @@ def _stream_file(
 ) -> tuple[int, int, int]:
     """Re-read one exported gzipped CSV and enqueue every non-null point into ``stream``.
 
-    The file is a wide CSV: one timestamp column (epoch nanoseconds) plus one column per channel.
+    The file is a wide CSV: one timestamp column (ISO 8601, or integer epoch nanoseconds in
+    hand-prepared files) plus one column per channel.
     The timestamp column is the single column that is not a known channel name. Channel columns are
     parsed with their source data type so values stream up with the correct type.
 
@@ -1156,7 +1164,7 @@ def _stream_file(
     total.
     """
     # Peek the header to know which columns this column-partitioned file carries, then force the
-    # schema for the channel columns (timestamp infers as Int64 from epoch-nanosecond integers).
+    # schema for the channel columns (ISO 8601 timestamps are read as strings and converted below).
     with gzip.open(path, "rb") as fh:
         raw = fh.read()
     # infer_schema_length=0 reads every column as a string -- we only need the names here, and this
@@ -1187,6 +1195,8 @@ def _stream_file(
         # treat every other column as a data column, and let polars infer each column's type.
         time_col = _get_exported_timestamp_channel([])
         data_columns = [col for col in frame.columns if col != time_col]
+
+    frame = frame.with_columns(_to_epoch_nanos(frame[time_col]))
 
     points = 0
     slices = 0

@@ -5,7 +5,9 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
+import polars as pl
 import pytest
 
 if sys.version_info < (3, 13):
@@ -17,6 +19,7 @@ from nominal.experimental.migration.channel_sync import (
     sync_missing_channel_data,
 )
 from nominal.experimental.migration.channel_sync import sync as sync_mod
+from nominal.thirdparty.polars.polars_export_handler import PolarsExportHandler
 
 SEC = 1_000_000_000
 
@@ -194,6 +197,40 @@ def test_export_and_stream_range_streams_each_file_via_callback(tmp_path: Path) 
     # output_dir was provided, so files are left intact for inspection.
     assert (tmp_path / "a.csv.gz").exists()
     assert (tmp_path / "b.csv.gz").exists()
+
+
+def test_exported_timestamps_reach_the_stream_as_exact_nanoseconds(
+    mock_clients: Any,
+    make_channel: Any,
+    make_series_count_response: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Write streams only accept integer nanoseconds, which the exporter's epoch formats round to floats."""
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+    timestamps = [1_704_067_200_123_456_789, 1_704_067_201_000_000_000]
+    monkeypatch.setattr(
+        "nominal.thirdparty.polars.polars_export_handler._export_job",
+        lambda *_: [pl.DataFrame({"timestamp": timestamps, "rpm": [1.5, 2.5]})],
+    )
+    stream = FakeStream()
+
+    points = sync_mod._export_and_stream_channel(
+        PolarsExportHandler(MagicMock()),
+        stream,
+        make_channel("rpm"),
+        timestamps[0],
+        timestamps[0] + SEC,
+        {"rpm": ChannelDataType.DOUBLE},
+        ChannelSyncOptions(output_dir=tmp_path),
+        None,
+    )
+
+    assert points == 2
+    ((_, streamed, values, _),) = stream.calls
+    assert streamed == timestamps
+    assert all(type(ts) is int for ts in streamed)
+    assert values == [1.5, 2.5]
 
 
 def test_export_and_stream_range_streaming_error_is_non_fatal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
