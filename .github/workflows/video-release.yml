@@ -89,10 +89,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
             gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-nice gstreamer1.0-x
           uv sync --locked --no-editable --extra video --no-install-package nominal-video
-          wheel="$RUNNER_TEMP/bundle/nominal_video-$VERSION-cp311-abi3-manylinux_2_35_x86_64.whl"
-          uv pip install --no-index --only-binary :all: 'nominal[video]' "$wheel"
+          # Let the SDK extra select the wheel. Installing it directly would mask a missing dependency.
+          uv pip install --no-index --only-binary :all: --find-links "$RUNNER_TEMP/bundle" 'nominal[video]'
           uv pip check
-          .venv/bin/python -I video/tests/check_wheel.py manylinux_2_35_x86_64 --installed "$wheel" --suite smoke
+          .venv/bin/python -I video/tests/check_wheel.py manylinux_2_35_x86_64 --suite smoke \
+            --installed "$RUNNER_TEMP"/bundle/*-manylinux_2_35_x86_64.whl
       - name: Require live WHIP refresh and channel continuity in staging
         if: inputs.live && github.ref == 'refs/heads/main' && github.repository == 'nominal-io/nominal-client'
         env:

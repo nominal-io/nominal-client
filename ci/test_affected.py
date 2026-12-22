@@ -113,6 +113,7 @@ class VerificationTests(unittest.TestCase):
         for paths, expected in (
             ({"ci/release/plan.cjs"}, {"validate-release-config"}),
             ({"ci/release/crates_io.py"}, {"lint-python", "validate-release-config"}),
+            ({".github/actions/prepare-release/action.yml"}, {"lint-config", "validate-release-config"}),
             ({".github/workflows/publish-pypi.yml"}, {"lint-config", "build-packages", "validate-release-config"}),
             ({".github/workflows/video-release.yml"}, {"lint-config", "validate-release-config", "video", "wheel"}),
             ({"ci/release/native.json"}, {"validate-release-config"}),

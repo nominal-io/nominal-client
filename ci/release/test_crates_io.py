@@ -107,6 +107,19 @@ class CrateTests(unittest.TestCase):
         sdk, lib = package(SDK, "sdk", (STREAM,), locked("nominal-streaming", "1" * 64))
         self.assertEqual(list(verify_crates(COMMIT, {SDK: sdk}, {SDK: lib})), [SDK])
 
+    def test_released_dependency(self) -> None:
+        """An SDK-only release still needs the exact published streaming pin from crates.io."""
+        upstream = locked("nominal-streaming", "1" * 64)
+        for invalid in (
+            "",
+            upstream.replace(VERSION, "0.2.5"),
+            upstream.replace(INDEX, "other"),
+            upstream.replace("1" * 64, ""),
+        ):
+            sdk, lib = package(SDK, "sdk", (STREAM,), invalid, dependency_version="=" + VERSION)
+            with self.subTest(lock=invalid), self.assertRaisesRegex(ValueError, "nominal-streaming"):
+                verify_crates(COMMIT, {SDK: sdk}, {SDK: lib})
+
     def test_wheel_only_binding(self) -> None:
         """A valid Cargo archive for the streaming binding must never enter the crate batch."""
         key = "crates.io/py-nominal-streaming"

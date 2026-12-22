@@ -134,31 +134,35 @@ def _check_manifest(key: str, data: bytes, crate: Crate) -> str | None:
 
 
 def _check_lock(key: str, data: bytes, batch: Mapping[str, Crate]) -> None:
-    """Require exact staged checksums even for transitive dependencies in the packaged lock."""
+    """Check every workspace pin, including dependencies already on crates.io."""
+    versions: dict[str, str] = {}
     dependencies: dict[str, set[str]] = {}
     for entry in tomllib.loads(data.decode())["package"]:
         name = "crates.io/" + entry["name"]
-        if name not in batch:
+        if name not in PUBLIC_CRATES:
             continue
-        expected = batch[name]
-        if name in dependencies or entry["version"] != expected.version:
-            raise ValueError(f"{key} has an unexpected locked version of {name}")
+        if name in versions:
+            raise ValueError(f"{key} has multiple locked versions of {name}")
+        versions[name] = entry["version"]
         if name == key:
             if "source" in entry:
                 raise ValueError(f"Expected {key} as the lockfile root")
-        elif entry.get("source") != INDEX or entry.get("checksum") != expected.sha256:
-            raise ValueError(f"{key} did not lock the staged bytes of {name}")
-        dependencies[name] = {"crates.io/" + dep for dep in entry.get("dependencies", [])}
+        elif entry.get("source") != INDEX or not re.fullmatch("[0-9a-f]{64}", entry.get("checksum", "")):
+            raise ValueError(f"{key} needs a crates.io checksum for {name}")
+
+        if name in batch:
+            expected = batch[name]
+            if versions[name] != expected.version or (name != key and entry["checksum"] != expected.sha256):
+                raise ValueError(f"{key} did not lock the staged bytes of {name}")
+            dependencies[name] = {"crates.io/" + dep for dep in entry.get("dependencies", [])}
 
     if key not in dependencies:
         raise ValueError(f"Missing {key} lockfile root")
     # The CLI lock must also capture the SDK's edge to streaming, even though the CLI never declares it.
     for consumer, direct in dependencies.items():
         for name, requirement in batch[consumer].requires:
-            if name in batch and (
-                name not in dependencies or name not in direct or not _accepts(requirement, batch[name].version)
-            ):
-                raise ValueError(f"{key} cannot resolve {consumer}'s staged dependency {name}")
+            if name not in direct or name not in versions or not _accepts(requirement, versions[name]):
+                raise ValueError(f"{key} cannot resolve {consumer}'s dependency {name}")
 
 
 def _verify(key: str, commit: str, batch: Mapping[str, Crate], archive: bytes) -> VerifiedCrate:
