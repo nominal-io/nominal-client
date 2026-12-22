@@ -876,6 +876,78 @@ def test_sync_streams_a_channel_once_when_the_destination_cannot_be_counted(monk
     assert report.channels_already_present == []
 
 
+def test_sync_retries_only_the_buckets_it_never_streamed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Streamed points can take longer than the settle time to count; sending them again duplicates them."""
+    source = SimpleNamespace(rid="src", search_channels=lambda: [_channel("c")])
+    stream = FakeStream()
+    dest = SimpleNamespace(rid="dst", search_channels=lambda: [], get_write_stream=lambda **_k: stream)
+    exports: list[tuple[int, int]] = []
+
+    def export_to_files(
+        channels: Any, start: int, end: int, out_dir: str, *, file_prefix: str, on_file_complete: Any, **_k: Any
+    ) -> list[Path]:
+        exports.append((start, end + 1))
+        if exports.count((start, end + 1)) == 1 and start == 2 * SEC:
+            raise RuntimeError("export failed")
+        path = Path(out_dir) / f"{file_prefix}.csv.gz"
+        _write_csv_gz(path, f"timestamp,c\n{start},1\n")
+        on_file_complete(path)
+        return [path]
+
+    counts = {"c": ChannelBucketCounts("c", {0: 1, SEC: 0, 2 * SEC: 1}, True)}
+    monkeypatch.setattr(sync_mod, "count_channels", lambda channels, *a, **k: counts if channels else {})
+    monkeypatch.setattr(
+        sync_mod, "PolarsExportHandler", lambda *a, **k: SimpleNamespace(export_to_files=export_to_files)
+    )
+    options = ChannelSyncOptions(bucket=SEC, settle_seconds=0, show_progress=False, output_dir=tmp_path)
+
+    report = sync_missing_channel_data(source, object(), dest, 0, 3 * SEC, options)
+
+    assert exports == [(0, SEC), (2 * SEC, 3 * SEC), (2 * SEC, 3 * SEC)]
+    assert [call[1] for call in stream.calls] == [[0], [2 * SEC]]
+    assert [s.time_range for s in report.still_short] == [(0, SEC), (2 * SEC, 3 * SEC)]
+
+
+@pytest.mark.parametrize("late", [({"a": [(0, SEC)]}, set()), ({}, {"a"})], ids=["short", "uncountable"])
+def test_sync_waits_for_late_points(
+    monkeypatch: pytest.MonkeyPatch, late: tuple[dict[str, list[tuple[int, int]]], set[str]]
+) -> None:
+    """Fresh points first read as short, and a channel the stream created cannot be counted at first."""
+    source = SimpleNamespace(rid="src", search_channels=lambda: [_channel("a")])
+    clock = SimpleNamespace(now=0.0)
+    streams: list[object] = []
+
+    def fake_stream(*args: object, sent: dict[str, set[int]], **_k: object) -> int:
+        streams.append(args)
+        sent["a"] = {0}
+        return 1
+
+    def fake_sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    monkeypatch.setattr(sync_mod.time, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(sync_mod.time, "sleep", fake_sleep)
+    monkeypatch.setattr(sync_mod, "count_channels", lambda *a, **k: {"a": ChannelBucketCounts("a", {0: 1}, True)})
+    monkeypatch.setattr(sync_mod, "PolarsExportHandler", lambda *a, **k: object())
+
+    def fake_detect(*_a: object, **_k: object) -> tuple[dict[str, list[tuple[int, int]]], set[str]]:
+        if not streams:
+            return {"a": [(0, SEC)]}, set()
+        return late if clock.now < 70 else ({}, set())
+
+    monkeypatch.setattr(sync_mod, "_detect_missing", fake_detect)
+    monkeypatch.setattr(sync_mod, "_stream_missing", fake_stream)
+
+    options = ChannelSyncOptions(bucket=SEC, settle_seconds=120)
+    report = sync_missing_channel_data(source, object(), SimpleNamespace(rid="dst"), 0, SEC, options)
+
+    assert len(streams) == 1
+    assert report.still_short == []
+    assert report.unverified == []
+    assert report.channels_synced == 1
+    assert clock.now < options.settle_seconds  # returned as soon as the points were countable
+
+
 def test_options_reject_an_unknown_phase() -> None:
     """A typo such as ``Plan`` would otherwise run a full sync."""
     with pytest.raises(ValueError, match="phase"):

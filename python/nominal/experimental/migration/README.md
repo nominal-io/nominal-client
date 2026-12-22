@@ -266,11 +266,12 @@ over the window, both read as "missing"), exports only the short time-ranges fro
 server-side export jobs, and streams the points into the destination (auto-creating series as
 needed).
 
-It then waits for ingestion to settle, re-checks, and re-streams anything still short
-(`max_retries`). A re-run syncs whatever is still missing; no state file is kept. Anything that
-cannot be filled is logged with its channel, tags, and time-slice, and listed in `report.still_short`.
-`report.unverified` lists channels whose points could not be counted on one side, so their completeness
-is unknown.
+It then re-checks until ingestion settles (at most `settle_seconds`) and retries the buckets it could
+not stream (`max_retries`). One run streams each channel bucket at most once, because a bucket that
+still reads as short can be late, and sending it again would append duplicates. A re-run syncs
+whatever is still missing; no state file is kept. Anything that cannot be filled is logged with its
+channel, tags, and time-slice, and listed in `report.still_short`. `report.unverified` lists channels
+whose points could not be counted on one side, so their completeness is unknown.
 
 > **Notes:** only `DOUBLE`/`INT`/`STRING` channels are synced. Each channel is treated as a single
 > series under the optional `tags` filter (extra tag dimensions are not enumerated). Streaming is

@@ -9,9 +9,10 @@ For a single ``(source_dataset, destination_dataset)`` pair over a window, this:
    (:meth:`PolarsExportHandler.export_to_files`) to gzipped CSVs on disk.
 3. Re-reads those CSVs and streams the points into the destination via
    :meth:`Dataset.get_write_stream` (which auto-creates the series if absent).
-4. Waits for the asynchronous ingestion to settle, re-detects, and re-streams anything still short
-   up to ``max_retries`` times. Whatever remains short is logged (channel + tags + time-slice) and
-   recorded in the returned :class:`ChannelSyncReport`; it is non-fatal.
+4. Re-detects until the asynchronous ingestion has settled, then retries the buckets it could not
+   stream, up to ``max_retries`` times. A run streams each channel bucket at most once. Whatever
+   remains short is logged (channel + tags + time-slice) and recorded in the returned
+   :class:`ChannelSyncReport`; it is non-fatal.
 
 Resumability is implicit: detection is idempotent, so re-running simply re-syncs whatever is still
 short. There is no state file.
@@ -42,7 +43,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Any, Literal, Protocol, get_args
 
 import polars as pl
 
@@ -80,6 +81,10 @@ ONE_HOUR_NS = 3_600_000_000_000
 _TIMESTAMP_TYPE: Literal["iso_8601"] = "iso_8601"
 
 
+# How often to re-detect while waiting for streamed points to become countable.
+_SETTLE_POLL_SECONDS = 10.0
+
+
 Phase = Literal["all", "plan", "download", "stream"]
 
 
@@ -95,9 +100,10 @@ class ChannelSyncOptions:
     bucket: IntegralNanosecondsUTC = ONE_HOUR_NS
     tags: Mapping[str, str] | None = None
     max_retries: int = 2
-    """How many times to re-stream a still-short range after the first attempt."""
-    settle_seconds: float = 30.0
-    """How long to wait for asynchronous ingestion to settle before re-detecting."""
+    """How many times to retry the buckets that could not be streamed, after the first attempt."""
+    settle_seconds: float = 120.0
+    """The longest time to wait for streamed points to become countable in the destination. The wait
+    ends early once nothing streamed is still short. STRING points can take more than 30 seconds."""
     detect_workers: int = DEFAULT_DETECT_WORKERS
     """Threads issuing batched detection (count) requests concurrently."""
     detect_channels_per_request: int = DEFAULT_DETECT_CHANNELS_PER_REQUEST
@@ -153,6 +159,31 @@ class ChannelSyncOptions:
         """Reject an unknown phase, which would otherwise run a full sync."""
         if self.phase not in get_args(Phase):
             raise ValueError(f"phase must be one of {get_args(Phase)}, got {self.phase!r}")
+
+
+class _PointStream(Protocol):
+    """The part of a write stream that the sync uses."""
+
+    def enqueue_batch(
+        self, channel_name: str, timestamps: Sequence[int], values: Sequence[Any], tags: Mapping[str, str] | None
+    ) -> None: ...
+
+
+@dataclass(frozen=True)
+class _RecordingStream:
+    """A write stream that records which buckets of each channel it was given."""
+
+    stream: _PointStream
+    bucket: IntegralNanosecondsUTC
+    sent: dict[str, set[int]]
+
+    def enqueue_batch(
+        self, channel_name: str, timestamps: Sequence[int], values: Sequence[Any], tags: Mapping[str, str] | None
+    ) -> None:
+        # Record first: a batch that fails partway may already have sent some of its points.
+        width = int(self.bucket)
+        self.sent.setdefault(channel_name, set()).update(t // width * width for t in timestamps)
+        self.stream.enqueue_batch(channel_name, timestamps, values, tags)
 
 
 @dataclass(frozen=True)
@@ -542,34 +573,45 @@ def _sync_and_retry(
     options: ChannelSyncOptions,
     report: ChannelSyncReport,
 ) -> None:
-    """Stream the missing ranges, then settle + re-detect + re-stream until nothing is short or retries
-    are exhausted. Mutates ``report`` (points_streamed, channels_synced, still_short, unverified).
+    """Stream the missing ranges, wait for them to settle, and retry the buckets that never streamed.
+
+    A bucket that was streamed but still reads as short can be late, so streaming it again could append
+    duplicates. It is reported as still short instead. Mutates ``report`` (points_streamed,
+    channels_synced, still_short, unverified).
     """
     initially_missing = set(missing)
     unverified = set(report.unverified)
+    to_stream = missing
+    sent: dict[str, set[int]] = {}
     for attempt in range(options.max_retries + 1):
         if attempt == 0:
             logger.info("Syncing %d channel(s) with missing data", len(missing))
         else:
-            logger.info("Retry %d/%d: %d channel(s) still short", attempt, options.max_retries, len(missing))
+            logger.info("Retry %d/%d: %d channel(s) not fully streamed", attempt, options.max_retries, len(to_stream))
 
         report.points_streamed += _stream_missing(
-            handler, destination_dataset, missing, source_by_name, non_precise, options
+            handler, destination_dataset, to_stream, source_by_name, non_precise, options, sent=sent
         )
 
-        # Streaming ingestion is eventually-consistent; let it settle before re-counting so we don't
-        # report false shortfalls (and needlessly re-stream).
-        if options.settle_seconds > 0:
-            logger.debug("Waiting %.1fs for ingestion to settle", options.settle_seconds)
-            time.sleep(options.settle_seconds)
-
-        retry_channels = [source_by_name[name] for name in missing]
-        unverified -= set(missing)
-        missing, still_unverified = _detect_missing(
-            source_counts, destination_dataset, start, end, options, only=retry_channels
-        )
-        unverified |= still_unverified
-        if not missing:
+        deadline = time.monotonic() + options.settle_seconds
+        to_check = set(missing)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(_SETTLE_POLL_SECONDS, remaining))
+            unverified -= to_check
+            missing, still_unverified = _detect_missing(
+                source_counts, destination_dataset, start, end, options, only=[source_by_name[n] for n in to_check]
+            )
+            unverified |= still_unverified
+            to_stream = _unsent_ranges(missing, sent, options.bucket)
+            # A channel the stream just created cannot be counted until its metadata has caught up.
+            uncounted = {name for name in still_unverified if source_counts[name].precise}
+            # Stop once no streamed bucket is short: the rest never streamed, so waiting cannot fill it.
+            if (to_stream == missing and not uncounted) or time.monotonic() >= deadline:
+                break
+            to_check = set(missing) | uncounted
+        if not to_stream:
             break
 
     report.unverified = sorted(unverified)
@@ -586,6 +628,23 @@ def _sync_and_retry(
                 options.max_retries + 1,
             )
             report.still_short.append(StillShort(name, base_tags, time_range))
+
+
+def _unsent_ranges(
+    missing: Mapping[str, list[tuple[int, int]]],
+    sent: Mapping[str, set[int]],
+    bucket: IntegralNanosecondsUTC,
+) -> dict[str, list[tuple[int, int]]]:
+    """Return the parts of ``missing`` whose buckets are not in ``sent``, without the emptied channels."""
+    unsent: dict[str, list[tuple[int, int]]] = {}
+    for name, ranges in missing.items():
+        done = sent.get(name, set())
+        for range_start, range_end in ranges:
+            buckets = [b for b in _iter_bucket_starts(range_start, range_end, bucket) if b not in done]
+            if buckets:
+                left = _clip_ranges(merge_bucket_ranges(buckets, bucket), range_start, range_end)
+                unsent.setdefault(name, []).extend(left)
+    return unsent
 
 
 def _detect_missing(
@@ -680,6 +739,7 @@ def _stream_missing(
     non_precise: set[str],
     options: ChannelSyncOptions,
     download_only: bool = False,
+    sent: dict[str, set[int]] | None = None,
 ) -> int:
     """Export each channel's missing ranges from the source and stream them to the destination.
 
@@ -691,6 +751,8 @@ def _stream_missing(
     When ``download_only`` is set, no write stream is opened: each exported file is downloaded to
     ``output_dir`` and kept (not streamed, not deleted). The progress bar still advances by the slices
     each downloaded file covers. The return value is the would-stream point count and is ignored.
+
+    ``sent`` collects the bucket starts streamed per channel, including those of a file that fails partway.
     """
     # Source channels were filtered to exportable (non-None) data types upstream, so data_type is
     # always present here; the comprehension makes that explicit for the type checker.
@@ -739,8 +801,11 @@ def _stream_missing(
 
     with (
         _progress_bar(options.show_progress, total_slices, description) as advance,
-        stream_ctx as stream,
+        stream_ctx as write_stream,
     ):
+        stream: _PointStream | None = write_stream
+        if write_stream is not None and sent is not None:
+            stream = _RecordingStream(write_stream, options.bucket, sent)
         if download_only and options.download_workers > 1:
             # Download-only opens no shared write stream, so range exports are independent — fan them
             # out. Rich's Progress locks internally, so `advance` is safe from worker threads. The
@@ -868,7 +933,7 @@ def _count_file_rows(
 
 def _export_and_stream(
     handler: PolarsExportHandler,
-    stream: DataStream | None,
+    stream: _PointStream | None,
     channels: Sequence[Channel],
     range_start: int,
     range_end: int,
@@ -945,7 +1010,7 @@ def _export_and_stream(
 
 def _export_and_stream_range(
     handler: PolarsExportHandler,
-    stream: DataStream | None,
+    stream: _PointStream | None,
     channels: Sequence[Channel],
     range_start: int,
     range_end: int,
@@ -983,7 +1048,7 @@ def _export_and_stream_range(
 
 def _export_and_stream_halving(
     handler: PolarsExportHandler,
-    stream: DataStream | None,
+    stream: _PointStream | None,
     channels: Sequence[Channel],
     range_start: int,
     range_end: int,
@@ -1074,7 +1139,7 @@ def _export_and_stream_halving(
 
 def _export_and_stream_channel(
     handler: PolarsExportHandler,
-    stream: DataStream | None,
+    stream: _PointStream | None,
     channel: Channel,
     range_start: int,
     range_end: int,
@@ -1229,7 +1294,7 @@ def _read_export(path: Path, type_by_name: Mapping[str, ChannelDataType]) -> tup
 
 
 def _stream_file(
-    stream: DataStream | None,
+    stream: _PointStream | None,
     path: Path,
     type_by_name: Mapping[str, ChannelDataType],
     tags: Mapping[str, str] | None,

@@ -74,8 +74,8 @@ B_POINT_COUNT = FILE_POINT_COUNT
 # read of all STRESS_ROWS labels (which hits Compute:TooManyCategories / ServerOverloaded).
 _HI_CARD_PROBE_NS = 60 * 1_000_000_000
 
-# Give asynchronous streaming ingestion time to settle inside the sync before it re-detects.
-SETTLE_SECONDS = 20.0
+# The longest the sync waits for streamed points to become countable. It returns early once they are.
+SETTLE_SECONDS = 120.0
 # Bounded retry for post-sync verification reads (data can lag the sync's own settle briefly).
 _READ_RETRY_ATTEMPTS = 30
 _READ_RETRY_DELAY = 2.0
@@ -89,7 +89,7 @@ _NO_INGESTED_DATA = "have no ingested data yet"
 
 
 def _options(**overrides: Any) -> ChannelSyncOptions:
-    """ChannelSyncOptions with test defaults (no progress bar, modest settle) plus overrides."""
+    """ChannelSyncOptions with test defaults (no progress bar, bounded settle) plus overrides."""
     base: dict[str, Any] = {"show_progress": False, "settle_seconds": SETTLE_SECONDS}
     base.update(overrides)
     return ChannelSyncOptions(**base)
@@ -333,10 +333,8 @@ def test_partial_shortfall_fills_only_missing_buckets(
     pre-loaded buckets rather than re-copying the whole window -- and the destination must end covering
     every source point.
 
-    The exact streamed count is not asserted: ``points_streamed`` is cumulative across the
-    settle/re-detect retries, and under eventual consistency the loop can re-stream a not-yet-visible
-    bucket (append-only, so a re-streamed present bucket also leaves duplicate points). Correctness is
-    therefore asserted as timestamp *coverage*, tolerant of those duplicates.
+    Correctness is asserted as timestamp *coverage*: streaming is append-only, so a pre-loaded bucket
+    that is not yet countable on the first detection would be streamed as well.
     """
     # Tag A's first three buckets: header + HALF_POINT_COUNT data rows (an exact bucket boundary).
     partial_csv = b"\n".join(sync_csv_a.split(b"\n")[: HALF_POINT_COUNT + 1]) + b"\n"

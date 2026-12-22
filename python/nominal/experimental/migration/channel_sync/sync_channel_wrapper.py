@@ -8,7 +8,7 @@ dataset on each, then:
      source over the window;
   2. exports only the short ranges from the source with export jobs (PolarsExportHandler);
   3. streams the points into the destination dataset (auto-creating series); and
-  4. waits for ingestion to settle, re-detects, and re-streams anything still short.
+  4. re-detects until ingestion settles, then retries the buckets it could not stream.
 
 Anything that cannot be filled is logged (channel + tags + time-slice) and listed in the report.
 
@@ -100,7 +100,7 @@ def sync_from_config(cfg: Mapping[str, Any]) -> None:
     base_options = ChannelSyncOptions(
         bucket=int(float(cfg.get("bucket_seconds", 3600)) * 1_000_000_000),
         max_retries=int(cfg.get("max_retries", 2)),
-        settle_seconds=float(cfg.get("settle_seconds", 30)),
+        settle_seconds=float(cfg.get("settle_seconds", defaults.settle_seconds)),
         detect_workers=int(cfg.get("detect_workers", defaults.detect_workers)),
         detect_channels_per_request=int(cfg.get("detect_channels_per_request", defaults.detect_channels_per_request)),
         detect_request_delay=float(cfg.get("detect_request_delay", defaults.detect_request_delay)),
