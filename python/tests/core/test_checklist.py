@@ -3,13 +3,15 @@ from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
-from nominal_api import scout_checklistexecution_api as api
-from nominal_api import scout_checks_api, scout_integrations_api, scout_run_api, scout_versioning_api
+from nominal_api import scout_checks_api, scout_versioning_api
 
 from nominal.core import Asset, Checklist, Integration, NominalClient
 from nominal.core import streaming_checklist as streaming
 from nominal.protos.asset.v2 import asset_pb2
+from nominal.protos.checklistexecutions.v1 import checklist_executions_pb2 as api
+from nominal.protos.datareview.v2 import data_review_pb2
 from nominal.protos.integrations.v1 import integrations_pb2
+from nominal.protos.types import common_pb2
 
 
 @pytest.fixture
@@ -55,15 +57,16 @@ def test_notification_configuration_preserves_options(checklist):
     checklist.execute_streaming(
         ["asset"], notifications=[config], evaluation_delay=1_000_000_001, auto_create_events=True
     )
-    request = checklist._clients.checklist_execution.execute_streaming_checklist.call_args.args[1]
-    notification = request.notification_configurations[0]
+    request = checklist._clients.checklist_execution.BatchCreateAssetStreamingConfigurations.call_args.args[0]
+    config = request.asset_streaming_configurations[0]
+    notification = config.notification_configurations[0]
     assert notification.integration_rid == "integration"
     assert notification.tags == ["flight"]
     assert notification.appended_workbook_rid == "workbook"
-    assert datetime.fromisoformat(notification.mute_until) == until
-    assert notification.notification_filters == [scout_integrations_api.NotificationFilter.EXECUTION_ERROR]
-    assert (request.evaluation_delay.seconds, request.evaluation_delay.nanos) == (1, 1)
-    assert request.auto_create_events is True
+    assert notification.mute_until.ToDatetime(UTC) == until
+    assert notification.notification_filters == [data_review_pb2.NotificationFilter.EXECUTION_ERROR]
+    assert (config.evaluation_delay.seconds, config.evaluation_delay.nanos) == (1, 1)
+    assert config.auto_create_events is True
 
 
 @pytest.mark.parametrize("keyword", [False, True])
@@ -77,18 +80,19 @@ def test_existing_rid_calls_keep_their_behavior(checklist, integrations, keyword
             checklist.execute_streaming(["asset"], integrations)
     assert len(caught) == 1
     assert caught[0].filename == __file__
-    request = checklist._clients.checklist_execution.execute_streaming_checklist.call_args.args[1]
-    assert [n.integration_rid for n in request.notification_configurations] == integrations
-    assert all(n.tags == [] for n in request.notification_configurations)
-    assert request.recovery_delay.seconds == 15
-    assert request.auto_create_events is False
+    request = checklist._clients.checklist_execution.BatchCreateAssetStreamingConfigurations.call_args.args[0]
+    config = request.asset_streaming_configurations[0]
+    assert [n.integration_rid for n in config.notification_configurations] == integrations
+    assert all(n.tags == [] for n in config.notification_configurations)
+    assert config.recovery_delay.seconds == 15
+    assert config.auto_create_events is False
 
 
 def test_conflicting_notification_arguments_fail_before_request(checklist):
     """Two notification inputs are rejected even when explicitly empty."""
     with pytest.raises(ValueError, match="integration_rids.*notifications"):
         checklist.execute_streaming(["asset"], [], notifications=[])
-    checklist._clients.checklist_execution.execute_streaming_checklist.assert_not_called()
+    checklist._clients.checklist_execution.BatchCreateAssetStreamingConfigurations.assert_not_called()
 
 
 def test_naive_mute_time_is_rejected(checklist):
@@ -98,35 +102,34 @@ def test_naive_mute_time_is_rejected(checklist):
             ["asset"],
             notifications=[streaming.StreamingNotificationConfig("integration", mute_until=datetime(2030, 1, 1))],
         )
-    checklist._clients.checklist_execution.execute_streaming_checklist.assert_not_called()
+    checklist._clients.checklist_execution.BatchCreateAssetStreamingConfigurations.assert_not_called()
 
 
 def test_configuration_readback_can_be_reapplied(checklist):
     """Readback retains each asset's options and exact durations for a subsequent replacement."""
-    raw = scout_integrations_api.NotificationConfiguration(
+    raw = data_review_pb2.NotificationConfiguration(
         integration_rid="integration",
         tags=["flight"],
         appended_workbook_rid="workbook",
-        mute_until="2030-01-01T00:00:00.123456+00:00",
-        notification_filters=[scout_integrations_api.NotificationFilter.EXECUTION_ERROR],
+        mute_until=datetime(2030, 1, 1, microsecond=123456, tzinfo=UTC),
+        notification_filters=[data_review_pb2.NotificationFilter.EXECUTION_ERROR],
     )
-    checklist._clients.checklist_execution.get_streaming_checklist.return_value = api.StreamingChecklistInfo(
-        checklist_rid="checklist",
-        asset_configurations={
-            "asset": api.AssetStreamConfiguration(
-                auto_create_events=True,
-                evaluation_delay=scout_run_api.Duration(seconds=1, nanos=1),
-                recovery_delay=scout_run_api.Duration(seconds=20, nanos=123),
-                notification_configurations=[raw],
-            ),
-            "other": api.AssetStreamConfiguration(
-                auto_create_events=False,
-                evaluation_delay=scout_run_api.Duration(seconds=0, nanos=0),
-                recovery_delay=scout_run_api.Duration(seconds=15, nanos=0),
-                notification_configurations=[],
-            ),
-        },
+    response = api.GetStreamingChecklistResponse(
+        streaming_checklist=api.StreamingChecklist(
+            checklist_rid="checklist",
+            asset_streaming_configurations=[
+                api.AssetStreamingConfiguration(
+                    asset_rid="asset",
+                    auto_create_events=True,
+                    evaluation_delay=common_pb2.Duration(seconds=1, nanos=1),
+                    recovery_delay=common_pb2.Duration(seconds=20, nanos=123),
+                    notification_configurations=[raw],
+                ),
+                api.AssetStreamingConfiguration(asset_rid="other", recovery_delay=common_pb2.Duration(seconds=15)),
+            ],
+        )
     )
+    checklist._clients.checklist_execution.GetStreamingChecklist.return_value = response
     configurations = checklist.get_streaming_configurations()
     config = configurations["asset"]
     assert config.evaluation_delay == 1_000_000_001
@@ -134,7 +137,7 @@ def test_configuration_readback_can_be_reapplied(checklist):
     assert config.notifications[0].mute_until == datetime(2030, 1, 1, microsecond=123456, tzinfo=UTC)
     assert config.notifications[0].mute_execution_errors is True
     assert configurations["other"].notifications == ()
-    raw.tags.append("later")
+    response.streaming_checklist.asset_streaming_configurations[0].notification_configurations[0].tags.append("later")
     assert config.notifications[0].tags == ("flight",)
     checklist.execute_streaming(
         ["asset"],
@@ -143,44 +146,34 @@ def test_configuration_readback_can_be_reapplied(checklist):
         recovery_delay=config.recovery_delay,
         auto_create_events=config.auto_create_events,
     )
-    request = checklist._clients.checklist_execution.execute_streaming_checklist.call_args.args[1]
-    assert request.notification_configurations[0].tags == ["flight"]
-    assert request.recovery_delay.nanos == 123
-    assert request.auto_create_events is True
+    request = checklist._clients.checklist_execution.BatchCreateAssetStreamingConfigurations.call_args.args[0]
+    config = request.asset_streaming_configurations[0]
+    assert config.notification_configurations[0].tags == ["flight"]
+    assert config.recovery_delay.nanos == 123
+    assert config.auto_create_events is True
 
 
 def test_live_status_keeps_state_commit_and_parameter_indices(checklist):
     """Status readback distinguishes lifecycle states and preserves check identities including index zero."""
-    variants = {
-        "running": api.ChecklistLiveStatus(
-            running=api.StreamingChecklistRunning(
-                commit_id="commit",
-                check_results=[
-                    api.CheckLiveStatusResponse(
-                        check_rid="check", check_parameter_index=0, status=api.CheckStatus(pass_=api.Pass())
-                    ),
-                    api.CheckLiveStatusResponse(
-                        check_rid="check", check_parameter_index=1, status=api.CheckStatus(skipped=api.Skipped())
-                    ),
-                    api.CheckLiveStatusResponse(check_rid="other", status=api.CheckStatus(invalid=api.Invalid())),
-                    api.CheckLiveStatusResponse(check_rid="failure", status=api.CheckStatus(fail=api.Fail())),
-                ],
-            )
-        ),
-        "initializing": api.ChecklistLiveStatus(initializing=api.StreamingChecklistInitializing()),
-        "failed": api.ChecklistLiveStatus(failed=api.StreamingChecklistFailed()),
-    }
-    checklist._clients.checklist_execution.checklist_live_status.return_value = api.BatchChecklistLiveStatusResponse(
-        checklist_live_status_responses=[
-            api.ChecklistLiveStatusResponse(
-                asset_rid=asset_rid,
-                checklist_rid="checklist",
-                status=status,
-            )
-            for asset_rid, status in variants.items()
-        ]
+    running = api.StreamingChecklistRunning(
+        commit_id="commit",
+        check_live_statuses=[
+            api.CheckLiveStatus(check_rid="check", check_implementation_index=0, check_status=api.CHECK_STATUS_PASS),
+            api.CheckLiveStatus(check_rid="check", check_implementation_index=1, check_status=api.CHECK_STATUS_SKIPPED),
+            api.CheckLiveStatus(check_rid="other", check_status=api.CHECK_STATUS_INVALID),
+            api.CheckLiveStatus(check_rid="failure", check_status=api.CHECK_STATUS_FAIL),
+        ],
     )
-    statuses = checklist.get_streaming_status(list(variants))
+    checklist._clients.checklist_execution.BatchGetChecklistLiveStatuses.return_value = (
+        api.BatchGetChecklistLiveStatusesResponse(
+            checklist_live_statuses=[
+                api.ChecklistLiveStatus(asset_rid="running", running=running),
+                api.ChecklistLiveStatus(asset_rid="initializing", initializing=api.StreamingChecklistInitializing()),
+                api.ChecklistLiveStatus(asset_rid="failed", failed=api.StreamingChecklistFailed()),
+            ]
+        )
+    )
+    statuses = checklist.get_streaming_status(["running", "initializing", "failed"])
     assert {asset: status.state.value for asset, status in statuses.items()} == {
         "running": "running",
         "initializing": "initializing",
@@ -207,48 +200,41 @@ def test_empty_asset_reads_do_not_request_status(checklist):
 
 def test_default_notification_readback_and_asset_objects(checklist):
     """Unconfigured optional notification fields stay absent and asset objects normalize to RIDs."""
-    config = streaming.StreamingNotificationConfig._from_conjure(
-        scout_integrations_api.NotificationConfiguration(integration_rid="integration", tags=[])
+    config = streaming.StreamingNotificationConfig._from_proto(
+        data_review_pb2.NotificationConfiguration(integration_rid="integration", tags=[])
     )
     assert config.mute_until is None
     assert config.workbook is None
     assert config.mute_execution_errors is False
     asset = Asset._from_proto(MagicMock(), asset_pb2.Asset(rid="asset"))
     checklist.execute_streaming([asset], notifications=[config])
-    request = checklist._clients.checklist_execution.execute_streaming_checklist.call_args.args[1]
-    assert request.assets == ["asset"]
-    assert request.notification_configurations[0].appended_workbook_rid is None
-    assert request.notification_configurations[0].mute_until is None
-    assert request.notification_configurations[0].notification_filters == []
+    request = checklist._clients.checklist_execution.BatchCreateAssetStreamingConfigurations.call_args.args[0]
+    config = request.asset_streaming_configurations[0]
+    assert config.asset_rid == "asset"
+    assert not config.notification_configurations[0].HasField("appended_workbook_rid")
+    assert not config.notification_configurations[0].HasField("mute_until")
+    assert config.notification_configurations[0].notification_filters == []
 
 
 def test_status_reads_batch_at_the_service_limit(checklist):
     """More than 10,000 assets are split into bounded requests without losing either response."""
-    checklist._clients.checklist_execution.checklist_live_status.side_effect = [
-        api.BatchChecklistLiveStatusResponse(
-            checklist_live_status_responses=[
-                api.ChecklistLiveStatusResponse(
-                    asset_rid="asset-0",
-                    checklist_rid="checklist",
-                    status=api.ChecklistLiveStatus(initializing=api.StreamingChecklistInitializing()),
-                ),
+    checklist._clients.checklist_execution.BatchGetChecklistLiveStatuses.side_effect = [
+        api.BatchGetChecklistLiveStatusesResponse(
+            checklist_live_statuses=[
+                api.ChecklistLiveStatus(asset_rid="asset-0", initializing=api.StreamingChecklistInitializing())
             ]
         ),
-        api.BatchChecklistLiveStatusResponse(
-            checklist_live_status_responses=[
-                api.ChecklistLiveStatusResponse(
-                    asset_rid="asset-10000",
-                    checklist_rid="checklist",
-                    status=api.ChecklistLiveStatus(failed=api.StreamingChecklistFailed()),
-                ),
+        api.BatchGetChecklistLiveStatusesResponse(
+            checklist_live_statuses=[
+                api.ChecklistLiveStatus(asset_rid="asset-10000", failed=api.StreamingChecklistFailed())
             ]
         ),
     ]
     assets = [f"asset-{i}" for i in range(10_001)]
     statuses = checklist.get_streaming_status(assets)
-    calls = checklist._clients.checklist_execution.checklist_live_status.call_args_list
-    assert [len(call.args[1].requests) for call in calls] == [10_000, 1]
-    assert [request.asset_rid for call in calls for request in call.args[1].requests] == assets
+    calls = checklist._clients.checklist_execution.BatchGetChecklistLiveStatuses.call_args_list
+    assert [len(call.args[0].streaming_checklist_assets) for call in calls] == [10_000, 1]
+    assert [config.asset_rid for call in calls for config in call.args[0].streaming_checklist_assets] == assets
     assert statuses["asset-0"].state is streaming.StreamingChecklistState.INITIALIZING
     assert statuses["asset-10000"].state is streaming.StreamingChecklistState.FAILED
 
@@ -262,12 +248,13 @@ def test_mixed_notification_destinations_use_defaults_without_warnings(checklist
             ["asset"],
             notifications=[integration, "rid", streaming.StreamingNotificationConfig("configured", tags=["tag"])],
         )
-    request = checklist._clients.checklist_execution.execute_streaming_checklist.call_args.args[1]
-    assert [n.integration_rid for n in request.notification_configurations] == ["object", "rid", "configured"]
-    assert [n.tags for n in request.notification_configurations] == [[], [], ["tag"]]
-    for notification in request.notification_configurations[:2]:
-        assert notification.appended_workbook_rid is None
-        assert notification.mute_until is None
+    request = checklist._clients.checklist_execution.BatchCreateAssetStreamingConfigurations.call_args.args[0]
+    config = request.asset_streaming_configurations[0]
+    assert [n.integration_rid for n in config.notification_configurations] == ["object", "rid", "configured"]
+    assert [n.tags for n in config.notification_configurations] == [[], [], ["tag"]]
+    for notification in config.notification_configurations[:2]:
+        assert not notification.HasField("appended_workbook_rid")
+        assert not notification.HasField("mute_until")
         assert notification.notification_filters == []
 
 
@@ -277,8 +264,62 @@ def test_omitted_notification_destinations_do_not_warn(checklist, kwargs):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         checklist.execute_streaming(["asset"], **kwargs)
-    request = checklist._clients.checklist_execution.execute_streaming_checklist.call_args.args[1]
-    assert request.notification_configurations == []
+    request = checklist._clients.checklist_execution.BatchCreateAssetStreamingConfigurations.call_args.args[0]
+    config = request.asset_streaming_configurations[0]
+    assert config.notification_configurations == []
+
+
+def test_configuration_read_rejects_only_truncated_results(checklist):
+    """Exactly 1,000 configurations still form a complete result unless the service signals truncation."""
+    response = api.GetStreamingChecklistResponse()
+    for i in range(1000):
+        response.streaming_checklist.asset_streaming_configurations.add(asset_rid=str(i))
+    checklist._clients.checklist_execution.GetStreamingChecklist.return_value = response
+    assert len(checklist.get_streaming_configurations()) == 1000
+    response.streaming_checklist.asset_streaming_configurations_truncated = True
+    with pytest.raises(ValueError, match="1,000"):
+        checklist.get_streaming_configurations()
+
+
+@pytest.mark.parametrize(
+    "assets", [[], ["a", "a"], [str(i) for i in range(1001)]], ids=["empty", "duplicate", "oversized"]
+)
+def test_configuration_changes_reject_invalid_asset_lists_before_writing(checklist, assets):
+    """Invalid requests fail before any assets can change."""
+    with pytest.raises(ValueError, match="asset"):
+        checklist.execute_streaming(assets)
+    with pytest.raises(ValueError, match="asset"):
+        checklist.stop_streaming_for_assets(assets)
+    assert not checklist._clients.checklist_execution.mock_calls
+
+
+def test_configuration_writes_target_each_selected_asset(checklist):
+    """Each selected asset gets the same options and only specified assets are stopped."""
+    service = checklist._clients.checklist_execution
+    checklist.execute_streaming(["a", "b"], notifications=["integration"])
+    request = service.BatchCreateAssetStreamingConfigurations.call_args.args[0]
+    assert request.checklist_rid == checklist.rid
+    assert [
+        (c.asset_rid, c.notification_configurations[0].integration_rid) for c in request.asset_streaming_configurations
+    ] == [("a", "integration"), ("b", "integration")]
+    checklist.stop_streaming_for_assets(["a"])
+    service.BatchDeleteAssetStreamingConfigurations.assert_called_once_with(
+        api.BatchDeleteAssetStreamingConfigurationsRequest(checklist_rid=checklist.rid, asset_rids=["a"])
+    )
+
+
+def test_asset_checklist_listing_follows_empty_pages(mock_clients):
+    """Hidden checklists can leave an empty page with a continuation token."""
+    rpc = mock_clients.checklist_execution.ListAssetStreamingChecklists
+    rpc.side_effect = [
+        api.ListAssetStreamingChecklistsResponse(next_page_token="next"),
+        api.ListAssetStreamingChecklistsResponse(checklist_rids=["visible"]),
+    ]
+    assert NominalClient(mock_clients).list_streaming_checklists("asset") == ["visible"]
+    assert [(call.args[0].asset_rid, call.args[0].page_token) for call in rpc.call_args_list] == [
+        ("asset", ""),
+        ("asset", "next"),
+    ]
 
 
 def test_get_checklist_keeps_the_commit_message_verbatim(mock_clients):

@@ -8,7 +8,7 @@ from typing import Iterable, Mapping, Protocol, Self, Sequence, TypeAlias
 
 from typing_extensions import deprecated
 
-from nominal.core import _display, data_review, streaming_checklist
+from nominal.core import _display, data_review
 from nominal.core._checklist_types import Priority
 from nominal.core._clientsbunch import HasScoutParams
 from nominal.core._dataset_scope_ingest import _DatasetScopeIngestMixin
@@ -26,7 +26,11 @@ from nominal.core._utils.api_tools import (
 from nominal.core._utils.api_types import NominalProperties
 from nominal.core._utils.frontend_urls import asset_url, run_url
 from nominal.core._utils.grpc_tools import translate_grpc_errors
-from nominal.core._utils.pagination_tools import search_runs_by_asset_paginated, search_runs_paginated
+from nominal.core._utils.pagination_tools import (
+    list_streaming_checklists_for_asset_paginated,
+    search_runs_by_asset_paginated,
+    search_runs_paginated,
+)
 from nominal.core._utils.properties import properties_from_proto, typed_property_update
 from nominal.core._utils.query_tools import ArchiveStatusFilter, create_search_runs_query
 from nominal.core.asset_type import AssetType, _get_asset_types
@@ -861,12 +865,7 @@ class Asset(_DatasetScopeIngestMixin, HasRid, RefreshableGrpcMixin[asset_pb2.Ass
         """List all Streaming Checklists associated with this Asset. See
         nominal.core.client.list_streaming_checklists for details.
         """
-        return list(
-            streaming_checklist._iter_list_streaming_checklists(
-                self._clients,
-                asset_rid=self.rid,
-            )
-        )
+        return list(list_streaming_checklists_for_asset_paginated(self._clients.checklist_execution, self.rid))
 
     def remove_attachments(self, attachments: Iterable[Attachment] | Iterable[str]) -> None:
         """Remove attachments from this asset.

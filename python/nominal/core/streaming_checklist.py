@@ -1,35 +1,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import Enum
-from typing import Iterable, Protocol, Self, Sequence
+from typing import Self, Sequence
 
-from nominal_api import scout_checklistexecution_api, scout_integrations_api
+from google.protobuf.timestamp_pb2 import Timestamp
 
-from nominal.core._clientsbunch import HasScoutParams
 from nominal.core._utils.api_tools import rid_from_instance_or_string
-from nominal.core._utils.pagination_tools import (
-    list_streaming_checklists_for_asset_paginated,
-    list_streaming_checklists_paginated,
-)
 from nominal.core.integration import Integration
 from nominal.core.workbook import Workbook
-from nominal.ts import IntegralNanosecondsDuration, _from_api_duration
-
-
-class _Clients(HasScoutParams, Protocol):
-    @property
-    def checklist_execution(self) -> scout_checklistexecution_api.ChecklistExecutionService: ...
-
-
-def _iter_list_streaming_checklists(
-    clients: _Clients,
-    asset_rid: str | None = None,
-) -> Iterable[str]:
-    if asset_rid is None:
-        return list_streaming_checklists_paginated(clients.checklist_execution, clients.auth_header)
-    return list_streaming_checklists_for_asset_paginated(clients.checklist_execution, clients.auth_header, asset_rid)
+from nominal.protos.checklistexecutions.v1 import checklist_executions_pb2
+from nominal.protos.datareview.v2 import data_review_pb2
+from nominal.ts import IntegralNanosecondsDuration, _from_proto_duration
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -52,28 +35,31 @@ class StreamingNotificationConfig:
     mute_execution_errors: bool = False
     mute_until: datetime | None = None
 
-    def _to_conjure(self) -> scout_integrations_api.NotificationConfiguration:
-        if self.mute_until is not None and self.mute_until.utcoffset() is None:
-            raise ValueError("mute_until must include a timezone")
-        return scout_integrations_api.NotificationConfiguration(
+    def _to_proto(self) -> data_review_pb2.NotificationConfiguration:
+        mute_until = None
+        if self.mute_until is not None:
+            if self.mute_until.utcoffset() is None:
+                raise ValueError("mute_until must include a timezone")
+            mute_until = Timestamp()
+            mute_until.FromDatetime(self.mute_until)
+        return data_review_pb2.NotificationConfiguration(
             integration_rid=rid_from_instance_or_string(self.integration),
             tags=list(self.tags),
             appended_workbook_rid=None if self.workbook is None else rid_from_instance_or_string(self.workbook),
-            notification_filters=[scout_integrations_api.NotificationFilter.EXECUTION_ERROR]
+            notification_filters=[data_review_pb2.NotificationFilter.EXECUTION_ERROR]
             if self.mute_execution_errors
             else [],
-            mute_until=None if self.mute_until is None else self.mute_until.isoformat(),
+            mute_until=mute_until,
         )
 
     @classmethod
-    def _from_conjure(cls, config: scout_integrations_api.NotificationConfiguration) -> Self:
+    def _from_proto(cls, config: data_review_pb2.NotificationConfiguration) -> Self:
         return cls(
             integration=config.integration_rid,
             tags=tuple(config.tags),
-            workbook=config.appended_workbook_rid,
-            mute_execution_errors=scout_integrations_api.NotificationFilter.EXECUTION_ERROR
-            in (config.notification_filters or []),
-            mute_until=None if config.mute_until is None else datetime.fromisoformat(config.mute_until),
+            workbook=config.appended_workbook_rid if config.HasField("appended_workbook_rid") else None,
+            mute_execution_errors=data_review_pb2.NotificationFilter.EXECUTION_ERROR in config.notification_filters,
+            mute_until=config.mute_until.ToDatetime(UTC) if config.HasField("mute_until") else None,
         )
 
 
@@ -91,13 +77,11 @@ class StreamingChecklistConfiguration:
     auto_create_events: bool
 
     @classmethod
-    def _from_conjure(cls, config: scout_checklistexecution_api.AssetStreamConfiguration) -> Self:
+    def _from_proto(cls, config: checklist_executions_pb2.AssetStreamingConfiguration) -> Self:
         return cls(
-            notifications=tuple(
-                StreamingNotificationConfig._from_conjure(n) for n in config.notification_configurations
-            ),
-            evaluation_delay=_from_api_duration(config.evaluation_delay),
-            recovery_delay=_from_api_duration(config.recovery_delay),
+            notifications=tuple(StreamingNotificationConfig._from_proto(n) for n in config.notification_configurations),
+            evaluation_delay=_from_proto_duration(config.evaluation_delay),
+            recovery_delay=_from_proto_duration(config.recovery_delay),
             auto_create_events=config.auto_create_events,
         )
 
@@ -140,11 +124,15 @@ class StreamingCheckStatus:
     state: StreamingCheckState
 
     @classmethod
-    def _from_conjure(cls, result: scout_checklistexecution_api.CheckLiveStatusResponse) -> Self:
+    def _from_proto(cls, result: checklist_executions_pb2.CheckLiveStatus) -> Self:
         return cls(
             check_rid=result.check_rid,
-            parameter_index=result.check_parameter_index,
-            state=StreamingCheckState(result.status.type),
+            parameter_index=result.check_implementation_index
+            if result.HasField("check_implementation_index")
+            else None,
+            state=StreamingCheckState(
+                checklist_executions_pb2.CheckStatus.Name(result.check_status).removeprefix("CHECK_STATUS_").lower()
+            ),
         )
 
 
@@ -161,12 +149,12 @@ class StreamingChecklistStatus:
     checks: Sequence[StreamingCheckStatus]
 
     @classmethod
-    def _from_conjure(cls, status: scout_checklistexecution_api.ChecklistLiveStatus) -> Self:
-        running = status.running
+    def _from_proto(cls, status: checklist_executions_pb2.ChecklistLiveStatus) -> Self:
+        state = StreamingChecklistState(status.WhichOneof("state"))
+        if state is not StreamingChecklistState.RUNNING:
+            return cls(state=state, commit_id=None, checks=())
         return cls(
-            state=StreamingChecklistState(status.type),
-            commit_id=None if running is None else running.commit_id,
-            checks=()
-            if running is None
-            else tuple(StreamingCheckStatus._from_conjure(c) for c in running.check_results),
+            state=state,
+            commit_id=status.running.commit_id,
+            checks=tuple(StreamingCheckStatus._from_proto(c) for c in status.running.check_live_statuses),
         )

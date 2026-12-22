@@ -4,7 +4,6 @@ from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence, TypeVar
 
 from nominal_api import (
     scout,
-    scout_checklistexecution_api,
     scout_checks_api,
     scout_notebook_api,
     scout_template_api,
@@ -17,6 +16,7 @@ from nominal.core._utils.query_tools import ArchiveStatusFilter
 from nominal.protos.asset.v2 import asset_pb2, asset_pb2_grpc
 from nominal.protos.authentication.users.v1 import users_pb2, users_pb2_grpc
 from nominal.protos.authorization.markings.v1 import markings_pb2, markings_pb2_grpc
+from nominal.protos.checklistexecutions.v1 import checklist_executions_pb2, checklist_executions_pb2_grpc
 from nominal.protos.datareview.v2 import data_review_pb2, data_review_pb2_grpc
 from nominal.protos.datasets.v1 import dataset_files_pb2, dataset_files_pb2_grpc, datasets_pb2, datasets_pb2_grpc
 from nominal.protos.event.v2 import event_pb2, event_pb2_grpc
@@ -170,33 +170,27 @@ def list_integrations_paginated(
 
 
 def list_streaming_checklists_paginated(
-    checklist_execution: scout_checklistexecution_api.ChecklistExecutionService, auth_header: str
+    client: checklist_executions_pb2_grpc.ChecklistExecutionServiceStub,
 ) -> Iterable[str]:
-    def factory(page_token: str | None) -> scout_checklistexecution_api.ListStreamingChecklistRequest:
-        return scout_checklistexecution_api.ListStreamingChecklistRequest(
-            workspaces=[],
-            page_size=DEFAULT_PAGE_SIZE,
-            page_token=page_token,
+    def factory(page_token: str | None) -> checklist_executions_pb2.ListStreamingChecklistsRequest:
+        return checklist_executions_pb2.ListStreamingChecklistsRequest(
+            page_size=DEFAULT_PAGE_SIZE, page_token=page_token or ""
         )
 
-    for response in paginate_rpc(checklist_execution.list_streaming_checklist, auth_header, request_factory=factory):
-        yield from response.checklists
+    for response in paginate_grpc(client.ListStreamingChecklists, request_factory=factory):
+        yield from response.checklist_rids
 
 
 def list_streaming_checklists_for_asset_paginated(
-    checklist_execution: scout_checklistexecution_api.ChecklistExecutionService, auth_header: str, asset: str
+    client: checklist_executions_pb2_grpc.ChecklistExecutionServiceStub, asset_rid: str
 ) -> Iterable[str]:
-    def factory(page_token: str | None) -> scout_checklistexecution_api.ListStreamingChecklistForAssetRequest:
-        return scout_checklistexecution_api.ListStreamingChecklistForAssetRequest(
-            asset_rid=asset,
-            page_size=DEFAULT_PAGE_SIZE,
-            page_token=page_token,
+    def factory(page_token: str | None) -> checklist_executions_pb2.ListAssetStreamingChecklistsRequest:
+        return checklist_executions_pb2.ListAssetStreamingChecklistsRequest(
+            asset_rid=asset_rid, page_size=DEFAULT_PAGE_SIZE, page_token=page_token or ""
         )
 
-    for response in paginate_rpc(
-        checklist_execution.list_streaming_checklist_for_asset, auth_header, request_factory=factory
-    ):
-        yield from response.checklists
+    for response in paginate_grpc(client.ListAssetStreamingChecklists, request_factory=factory):
+        yield from response.checklist_rids
 
 
 def search_checklists_paginated(

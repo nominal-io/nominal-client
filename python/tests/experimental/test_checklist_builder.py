@@ -344,7 +344,7 @@ def test_commit_replaces_definition_and_refreshes_in_place(client: NominalClient
     assert execution.asset_rid == "asset-rid"
     mock_clients.checklist.get.assert_not_called()
     mock_clients.checklist.update_metadata.assert_not_called()
-    mock_clients.checklist_execution.reload_streaming_checklist.assert_not_called()
+    mock_clients.checklist_execution.ReloadStreamingChecklist.assert_not_called()
 
 
 def test_commit_accepts_automatic_identities(client: NominalClient, mock_clients: MagicMock) -> None:

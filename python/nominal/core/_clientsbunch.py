@@ -10,7 +10,6 @@ from nominal_api import (
     ingest_api,
     scout,
     scout_catalog,
-    scout_checklistexecution_api,
     scout_checks_api,
     scout_dataexport_api,
     scout_datasource,
@@ -33,6 +32,7 @@ from nominal.protos.authorization.apikeys.v1 import api_keys_pb2_grpc
 from nominal.protos.authorization.markings.v1 import markings_pb2_grpc
 from nominal.protos.authorization.roles.v1 import roles_pb2_grpc
 from nominal.protos.channelmetadata.v1 import channel_metadata_pb2_grpc
+from nominal.protos.checklistexecutions.v1 import checklist_executions_pb2_grpc
 from nominal.protos.comments.v1 import comments_pb2_grpc
 from nominal.protos.compute.v1 import compute_pb2_grpc
 from nominal.protos.datareview.v2 import data_review_pb2_grpc
@@ -147,7 +147,6 @@ class ClientsBunch:
 
     # Conjure services
     catalog: scout_catalog.CatalogService
-    checklist_execution: scout_checklistexecution_api.ChecklistExecutionService
     checklist: scout_checks_api.ChecklistService
     compute: compute_pb2_grpc.ComputeServiceStub
     export_jobs: export_jobs_pb2_grpc.ExportJobServiceStub
@@ -170,6 +169,7 @@ class ClientsBunch:
     ingest_jobs: ingest_jobs_pb2_grpc.IngestJobServiceStub
     assets: asset_pb2_grpc.AssetServiceStub
     attachment: attachments_pb2_grpc.AttachmentServiceStub
+    checklist_execution: checklist_executions_pb2_grpc.ChecklistExecutionServiceStub
     channel_metadata: channel_metadata_pb2_grpc.ChannelMetadataServiceStub
     comments: comments_pb2_grpc.CommentsServiceStub
     containerized_extractor: containerized_extractor_pb2_grpc.ContainerizedExtractorServiceStub
@@ -365,7 +365,6 @@ class ClientsBunch:
             _grpc_channel_factory=grpc_channel_factory,
             # Conjure Service Stubs
             catalog=client_factory(scout_catalog.CatalogService),
-            checklist_execution=client_factory(scout_checklistexecution_api.ChecklistExecutionService),
             checklist=client_factory(scout_checks_api.ChecklistService),
             compute=grpc_factory(compute_pb2_grpc.ComputeServiceStub),
             export_jobs=grpc_factory(export_jobs_pb2_grpc.ExportJobServiceStub),
@@ -387,6 +386,7 @@ class ClientsBunch:
             ingest_jobs=grpc_factory(ingest_jobs_pb2_grpc.IngestJobServiceStub),
             assets=grpc_factory(asset_pb2_grpc.AssetServiceStub),
             attachment=grpc_factory(attachments_pb2_grpc.AttachmentServiceStub),
+            checklist_execution=grpc_factory(checklist_executions_pb2_grpc.ChecklistExecutionServiceStub),
             channel_metadata=grpc_factory(channel_metadata_pb2_grpc.ChannelMetadataServiceStub),
             comments=grpc_factory(comments_pb2_grpc.CommentsServiceStub),
             containerized_extractor=grpc_factory(containerized_extractor_pb2_grpc.ContainerizedExtractorServiceStub),
