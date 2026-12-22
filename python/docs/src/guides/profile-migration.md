@@ -185,6 +185,7 @@ def parse_logs_from_file(file_path):
             yield LogPoint.create(timestamp, message, None)
 
 dataset = client.get_dataset("dataset_rid")
-logs = parse_logs_from_file("logs.txt")
-dataset.write_logs(logs)
+with dataset.get_log_stream() as stream:
+    for point in parse_logs_from_file("logs.txt"):
+        stream.enqueue("logs", point.timestamp, point.message, point.args)
 ```
