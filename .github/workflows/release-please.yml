@@ -15,12 +15,26 @@ name: release-please
 
 jobs:
   release-please:
-    name: Release / Update Python PR
+    name: Release / Update release PR
     runs-on: depot-ubuntu-24.04-small
     env:
+      # Keep the Python writer active until coordinated publishing is ready.
+      ROLLING: "false"
       # `if:` cannot read the secrets context, so resolve availability here.
       USE_APP_TOKEN: ${{ secrets.NOMBOT_APP_ID != '' && secrets.NOMBOT_PRIVATE_KEY != '' }}
     steps:
+      - name: Checkout repository
+        if: env.ROLLING == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare release PR
+        id: prepare
+        if: env.ROLLING == 'true'
+        uses: ./.github/actions/prepare-release
+
       # A GitHub App installation gets its own API rate limit, rather than sharing
       # the bot user's limit with every other repo. Release-please pages through
       # every tag, so it is the step that exhausts the shared limit.
@@ -38,8 +52,17 @@ jobs:
           permissions: "contents:write, pull_requests:write, issues:write"
           revoke_token: true
 
+      - name: Update coordinated release PR
+        if: env.ROLLING == 'true' && steps.prepare.outputs.proposed == 'true'
+        working-directory: ${{ runner.temp }}/batch
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.NOMBOT_CLASSIC_PERSONAL_ACCESS_TOKEN }}
+          PROPOSAL_FILE: ${{ runner.temp }}/release-pr.json
+        run: node ci/release/write.cjs
+
       - uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
         id: release
+        if: env.ROLLING == 'false'
         with:
           token: ${{ steps.app-token.outputs.token || secrets.NOMBOT_CLASSIC_PERSONAL_ACCESS_TOKEN }}
           config-file: release-please-config.json

@@ -1,4 +1,4 @@
-// CI-only rehearsal. The checkout is the immutable input to both Release Please passes.
+// Read-only release planning. The checkout is the immutable input to both Release Please passes.
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { existsSync, readFileSync, writeFileSync } = require("node:fs");
@@ -119,7 +119,7 @@ async function plan({ commits, tags }, file = read) {
     body = body.replace(from, to);
     changelog.content = changelog.content.replace(from, to);
   }
-  return { body, changes };
+  return { body, changes, title: pr.title.toString(), branch: pr.headRefName, labels: pr.labels };
 }
 
 async function rehearse() {
@@ -132,6 +132,10 @@ async function rehearse() {
     assert(!path.startsWith("/") && !path.split("/").includes(".."), "Unexpected update path " + path);
     writeFileSync(path, content);
   }
+  const { changes, ...proposal } = result;
+  writeFileSync(process.env.PROPOSAL_FILE, JSON.stringify({ ...proposal, paths: [...changes.keys()] }), {
+    flag: "wx",
+  });
 }
 
 module.exports = { plan };
