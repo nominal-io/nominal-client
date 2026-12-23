@@ -1381,3 +1381,51 @@ def test_export_to_files_rejects_a_series_column_with_two_possible_channels(
         PolarsExportHandler(mock_client).export_to_files(
             [make_channel("a"), make_channel("a_b")], 0, TEN_SECONDS_NS, tmp_path, skip_rate_estimation=True
         )
+
+
+def test_export_series_to_files_keeps_tags_across_many_series(
+    mock_client, make_channel, make_enriched_dataset, monkeypatch, tmp_path
+):
+    """One unsorted job per channel group covers several tag values and lands on disk byte for byte."""
+    set_storage_types(mock_client, [("a", "DOUBLE"), ("b", "DOUBLE"), ("c", "INT64")], multiple_tags=("a",))
+    mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
+    _completed_job(mock_client)
+    monkeypatch.setattr("requests.get", MagicMock(side_effect=lambda *_, **__: _download_response(b"parquet")))
+    paths = PolarsExportHandler(mock_client, num_workers=1).export_series_to_files(
+        [make_channel(name) for name in ("a", "b", "c")], 0, 10**9, tmp_path / "out", tags={"unit": ["u-1", "u'2"]}
+    )
+    assert [p.name for p in paths] == ["export_00000.parquet", "export_00001.parquet"]
+    assert all(p.read_bytes() == b"parquet" for p in paths)
+    assert len(list((tmp_path / "out").iterdir())) == 2
+    calls = mock_client._clients.export_jobs.CreateExportJob.call_args_list
+    queries = [call.args[0].sql.query for call in calls]
+    assert ["FROM points_double" in queries[0], "FROM points_int" in queries[1]] == [True, True]
+    assert all('SELECT ts, channel, tags, "value"' in query for query in queries)
+    assert all("tags['unit'] IN ('u-1', 'u''2')" in query and "ORDER BY" not in query for query in queries)
+
+
+def test_export_series_to_files_refuses_channels_it_would_drop(
+    mock_client, make_channel, make_enriched_dataset, tmp_path
+):
+    """A channel missing from the stored point tables fails the export before any job starts."""
+    set_storage_types(mock_client, [("a", "DOUBLE")])
+    mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
+    handler = PolarsExportHandler(mock_client)
+    with pytest.raises(ValueError, match="no stored points"):
+        handler.export_series_to_files([make_channel("a"), make_channel("b")], 0, 1, tmp_path)
+    with pytest.raises(ValueError, match="No values given"):
+        handler.export_series_to_files([make_channel("a")], 0, 1, tmp_path, tags={"unit": []})
+    mock_client._clients.export_jobs.CreateExportJob.assert_not_called()
+
+
+def test_export_series_to_files_leaves_no_partial_file_as_complete(
+    mock_client, make_channel, make_enriched_dataset, monkeypatch, tmp_path
+):
+    """A failed job raises and writes nothing that looks finished."""
+    set_storage_types(mock_client, [("a", "DOUBLE")])
+    mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
+    _completed_job(mock_client)
+    monkeypatch.setattr("requests.get", MagicMock(side_effect=lambda *_, **__: _download_response(b"", 403)))
+    with pytest.raises(RuntimeError, match="Could not download"):
+        PolarsExportHandler(mock_client).export_series_to_files([make_channel("a")], 0, 1, tmp_path)
+    assert not list(tmp_path.glob("*.parquet"))

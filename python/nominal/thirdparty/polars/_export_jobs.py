@@ -77,6 +77,39 @@ def _channel_filter(channels: Sequence[Channel], tags: Mapping[str, str]) -> str
     return " WHERE " + " AND ".join(filters)
 
 
+def tagged_export_query(
+    kind: RawSource, channels: Sequence[Channel], bounds: Bounds, tags: Mapping[str, Sequence[str]]
+) -> str:
+    """Return SQL for one long-format row per sample that keeps each sample's tags.
+
+    Like `raw_export_query` with a ``tags`` column, except that each tag key can match any of several
+    values and rows are not ordered, because sorting on the server costs memory.
+    """
+    filters = "".join(
+        f" AND tags[{_sql_string(key)}] IN ({', '.join(_sql_string(value) for value in values)})"
+        for key, values in tags.items()
+    )
+    where = _channel_filter(channels, {}) + filters + _time_filter(bounds)
+    if kind != "mixed_numeric":
+        return f'SELECT ts, channel, tags, "value" FROM {kind}' + where
+    return (
+        'SELECT ts, channel, tags, "value", CAST(NULL AS BIGINT) AS integer_value FROM points_double'
+        + where
+        + ' UNION ALL SELECT ts, channel, tags, CAST(NULL AS DOUBLE) AS "value", "value" AS integer_value'
+        + " FROM points_int"
+        + where
+    )
+
+
+def _time_filter(bounds: Bounds) -> str:
+    """Return the SQL condition for inclusive time bounds."""
+    start_literal, end_literal = (
+        _SecondsNanos.from_nanoseconds(ns).to_iso8601().removesuffix("Z").replace("T", " ")
+        for ns in (bounds.start, bounds.end)
+    )
+    return f" AND ts >= TIMESTAMP '{start_literal}' AND ts <= TIMESTAMP '{end_literal}'"
+
+
 def raw_storage_types(
     client: NominalClient, channels: Sequence[Channel], tags: Mapping[str, str]
 ) -> Iterator[tuple[str, frozenset[str], int]]:
@@ -166,13 +199,7 @@ def raw_export_query(kind: RawSource, channels: Sequence[Channel], bounds: Bound
     ``integer_value``, and each row fills exactly one of the two value columns.
     """
     # All caller-controlled strings are SQL literals.
-    start_literal, end_literal = (
-        _SecondsNanos.from_nanoseconds(ns).to_iso8601().removesuffix("Z").replace("T", " ")
-        for ns in (bounds.start, bounds.end)
-    )
-    where = (
-        _channel_filter(channels, tags) + f" AND ts >= TIMESTAMP '{start_literal}' AND ts <= TIMESTAMP '{end_literal}'"
-    )
+    where = _channel_filter(channels, tags) + _time_filter(bounds)
     if kind != "mixed_numeric":
         source = f'SELECT ts, channel, "value" FROM {kind}' + where
     else:

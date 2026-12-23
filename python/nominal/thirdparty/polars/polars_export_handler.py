@@ -23,6 +23,7 @@ import functools
 import gzip
 import logging
 import pathlib
+import shutil
 import threading
 import time
 from typing import Callable, Iterable, Iterator, Mapping, Self, Sequence
@@ -45,6 +46,7 @@ from nominal.thirdparty.polars._export_jobs import (
     download_export,
     raw_export_query,
     raw_sources,
+    tagged_export_query,
 )
 from nominal.thirdparty.polars._frames import (
     POLARS_TYPES,
@@ -711,6 +713,95 @@ class PolarsExportHandler:
             if on_file_complete is not None:
                 on_file_complete(path)
         return sorted(paths)
+
+    def export_series_to_files(
+        self,
+        channels: Sequence[Channel],
+        start: IntegralNanosecondsUTC,
+        end: IntegralNanosecondsUTC,
+        output_dir: str | pathlib.Path,
+        *,
+        tags: Mapping[str, Sequence[str]] | None = None,
+        file_prefix: str = "export",
+    ) -> list[pathlib.Path]:
+        """Export every matching series to Parquet files that record each sample's tags.
+
+        Warning:
+            For experimental use only. The behavior and signature can change without notice.
+
+        :meth:`export_to_files` drops tags, so keeping series apart takes one call per tag combination.
+        This method keeps the tags, so one job can cover many series. Each file is long format with
+        ``ts``, ``channel``, ``tags`` and ``value`` columns, in no particular row order. A channel stored
+        as both integers and floats also has ``integer_value``, and each row fills one of the two.
+
+        The caller controls job size through the time range, the tag values and ``channels_per_request``.
+        Files are streamed to disk without being decoded.
+
+        Args:
+            channels: Channels to export, all stored in Nominal datasets.
+            start: Start of the export range, inclusive (nanoseconds UTC).
+            end: End of the export range, inclusive (nanoseconds UTC).
+            output_dir: Directory to write files into. Created if it does not exist.
+            tags: For each tag key, the values to match. A sample must match every key.
+            file_prefix: Prefix for written file names.
+
+        Returns:
+            The written file paths, sorted. A job that matched no samples still writes a file.
+
+        Raises:
+            ValueError: If the range is reversed, a tag key has no values, or a channel cannot be read
+                from the stored point tables.
+            TimeoutError: If a job is still pending after an hour of polling.
+            RuntimeError: If a job fails or its result cannot be downloaded.
+        """
+        if end < start:
+            raise ValueError("end must be at or after start")
+        tags = tags or {}
+        if empty := [key for key, values in tags.items() if not values]:
+            raise ValueError(f"No values given for tag keys {empty!r}")
+        channels = list({_key(ch): ch for ch in channels}.values())
+        sources, _ = raw_sources(self._client, channels, {})
+        if unreadable := [ch.name for ch in channels if _key(ch) not in sources]:
+            raise ValueError(f"{len(unreadable)} channel(s) have no stored points to read, such as {unreadable[0]!r}")
+
+        groups: dict[tuple[str, RawSource], list[Channel]] = collections.defaultdict(list)
+        for ch in channels:
+            groups[ch.data_source, sources[_key(ch)]].append(ch)
+        queries = [
+            tagged_export_query(kind, batch, Bounds(start, end), tags)
+            for (_, kind), group in groups.items()
+            for batch in batched(group, self._channels_per_request)
+        ]
+        if any(len(query) > MAX_SQL_QUERY_LENGTH for query in queries):
+            raise ValueError(
+                "Too many channels or tag values for one job. Use fewer channels_per_request or tag values."
+            )
+
+        output_dir = pathlib.Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        workspace = self._client._clients.resolve_default_workspace_rid()
+        stop = threading.Event()
+
+        def run(index: int, query: str) -> pathlib.Path:
+            path = output_dir / f"{file_prefix}_{index:05d}.parquet"
+            partial = path.with_suffix(".part")
+            request = jobs_api.CreateExportJobRequest(
+                workspace_rid=workspace,
+                sql=jobs_api.SqlExportSource(query=query),
+                settings=jobs_api.ExportSettings(file_format=jobs_api.EXPORT_FILE_FORMAT_PARQUET),
+            )
+            with download_export(self._client, request, stop) as result, partial.open("wb") as file:
+                shutil.copyfileobj(result, file)
+            return partial.replace(path)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self._num_workers) as pool:
+            futures = [pool.submit(run, index, query) for index, query in enumerate(queries)]
+            try:
+                return sorted(future.result() for future in concurrent.futures.as_completed(futures))
+            except BaseException:
+                stop.set()
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
 
     def _export_dataframes(
         self,
