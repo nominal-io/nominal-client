@@ -1429,3 +1429,12 @@ def test_export_series_to_files_leaves_no_partial_file_as_complete(
     with pytest.raises(RuntimeError, match="Could not download"):
         PolarsExportHandler(mock_client).export_series_to_files([make_channel("a")], 0, 1, tmp_path)
     assert not list(tmp_path.glob("*.parquet"))
+
+
+def test_split_readable_channels_names_what_it_cannot_read(mock_client, make_channel):
+    """Unlisted channels and channels stored as both strings and floats are unreadable."""
+    set_storage_types(mock_client, [("a", "DOUBLE"), ("b", "DOUBLE"), ("b", "STRING"), ("c", "INT64"), ("c", "DOUBLE")])
+    channels = [make_channel(name) for name in ("a", "b", "c", "d")]
+    readable, unreadable = PolarsExportHandler(mock_client).split_readable_channels(channels)
+    assert [ch.name for ch in readable] == ["a", "c"]
+    assert [ch.name for ch in unreadable] == ["b", "d"]

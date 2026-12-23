@@ -141,7 +141,7 @@ RawSource = Literal["points_int", "points_double", "points_string", "mixed_numer
 """Where a channel's raw points live: one typed point table, or both numeric tables for a
 channel whose stored type changed between integers and floats."""
 
-_RAW_SOURCES: dict[frozenset[str], RawSource] = {
+RAW_SOURCES: dict[frozenset[str], RawSource] = {
     frozenset({"INT64"}): "points_int",
     frozenset({"DOUBLE"}): "points_double",
     frozenset({"STRING"}): "points_string",
@@ -181,7 +181,7 @@ def raw_sources(
         ):
             continue
         for name, kinds, tag_sets in raw_storage_types(client, by_dataset[ds.rid], tags):
-            source = _RAW_SOURCES.get(kinds)
+            source = RAW_SOURCES.get(kinds)
             if source is None:
                 raise ValueError(
                     f"Cannot export channel {name!r} from {ds.rid} with physical storage types {sorted(kinds)}"

@@ -41,11 +41,13 @@ from nominal.core.client import NominalClient
 from nominal.protos.exportjobs.v1 import export_jobs_pb2 as jobs_api
 from nominal.thirdparty.polars._export_jobs import (
     MAX_SQL_QUERY_LENGTH,
+    RAW_SOURCES,
     RawSource,
     compute_export_request,
     download_export,
     raw_export_query,
     raw_sources,
+    raw_storage_types,
     tagged_export_query,
 )
 from nominal.thirdparty.polars._frames import (
@@ -713,6 +715,29 @@ class PolarsExportHandler:
             if on_file_complete is not None:
                 on_file_complete(path)
         return sorted(paths)
+
+    def split_readable_channels(self, channels: Sequence[Channel]) -> tuple[list[Channel], list[Channel]]:
+        """Split channels into those :meth:`export_series_to_files` can read and those it cannot.
+
+        Warning:
+            For experimental use only. The behavior and signature can change without notice.
+
+        A channel cannot be read when it has no stored points or its points mix storage types that no
+        single column can hold, such as strings and floats.
+
+        Returns:
+            The readable channels and the unreadable ones, each in input order.
+        """
+        by_dataset: dict[str, list[Channel]] = collections.defaultdict(list)
+        for ch in channels:
+            by_dataset[ch.data_source].append(ch)
+        readable = {
+            (rid, name)
+            for rid, group in by_dataset.items()
+            for name, kinds, _ in raw_storage_types(self._client, group, {})
+            if kinds in RAW_SOURCES
+        }
+        return [ch for ch in channels if _key(ch) in readable], [ch for ch in channels if _key(ch) not in readable]
 
     def export_series_to_files(
         self,
