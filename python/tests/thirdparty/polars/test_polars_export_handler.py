@@ -1281,3 +1281,160 @@ def test_joined_raw_frame_rejects_repeated_samples(make_channel):
     file.seek(0)
     with pytest.raises(ValueError, match="several samples at the same timestamp.*join_batches=False"):
         read_raw_frames(file, [make_channel("signal")], "timestamp", joined=True, mixed_numeric=False)
+
+
+def test_export_to_files_writes_one_file_per_frame(
+    mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch, tmp_path
+):
+    """Each exported frame becomes one gzipped CSV, reported as it lands."""
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
+
+    def export(job, *_):
+        return [pl.DataFrame({"timestamp": [job.bounds.start], ch.name: [1.5]}) for ch in job.channels]
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler._export_job", export)
+    completed = []
+    paths = PolarsExportHandler(mock_client).export_to_files(
+        [make_channel("a"), make_channel("b")],
+        0,
+        TEN_SECONDS_NS,
+        tmp_path / "out",
+        batch_duration=datetime.timedelta(seconds=10),
+        timestamp_type="epoch_nanoseconds",
+        on_file_complete=completed.append,
+    )
+
+    assert len(paths) == 2
+    assert paths == sorted(paths)
+    assert sorted(completed) == paths
+    assert all(p.parent == tmp_path / "out" and p.name.endswith(".csv.gz") for p in paths)
+    columns = sorted(tuple(pl.read_csv(gzip.decompress(p.read_bytes())).columns) for p in paths)
+    assert columns == [("timestamp", "a"), ("timestamp", "b")]
+
+
+def test_export_to_files_empty_channels_returns_empty(mock_client, tmp_path):
+    assert PolarsExportHandler(mock_client).export_to_files([], 0, TEN_SECONDS_NS, tmp_path) == []
+
+
+def test_export_to_files_raises_when_a_job_fails(
+    mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch, tmp_path
+):
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1])
+
+    def export(*_):
+        raise RuntimeError("Export job x ended with status EXPORT_JOB_STATUS_FAILED")
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler._export_job", export)
+    with pytest.raises(RuntimeError, match="FAILED"):
+        PolarsExportHandler(mock_client).export_to_files(
+            [make_channel("a")], 0, TEN_SECONDS_NS, tmp_path / "out", batch_duration=datetime.timedelta(seconds=10)
+        )
+
+
+def test_export_to_files_skip_rate_estimation_exports_the_whole_range_at_once(
+    mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch, tmp_path
+):
+    """Channels whose rate cannot be estimated export in one window without sampling rates."""
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([1, 1])
+    windows = set()
+
+    def export(job, *_):
+        windows.add(job.bounds)
+        return []
+
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler._export_job", export)
+    channels = [make_channel("high_card_enum", ChannelDataType.STRING), make_channel("plain", ChannelDataType.DOUBLE)]
+    PolarsExportHandler(mock_client).export_to_files(
+        channels, 0, TEN_SECONDS_NS + 1, tmp_path, skip_rate_estimation=True
+    )
+
+    assert windows == {Bounds(0, TEN_SECONDS_NS + 1)}
+    mock_clients.compute.BatchComputeWithUnits.assert_not_called()
+
+
+def test_export_to_files_writes_each_series_of_a_channel_under_its_name(
+    mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch, tmp_path
+):
+    """Compute names one column per series, so a reader could not match those columns to a channel."""
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([2, 1])
+    frame = pl.DataFrame(
+        {"timestamp": [0, 1], "a": [None, None], "b": [5.0, 6.0], "a_x": [1.0, None], "a_y": [2.0, 3.0]}
+    )
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler._export_job", lambda *_: [frame])
+
+    paths = PolarsExportHandler(mock_client).export_to_files(
+        [make_channel("a"), make_channel("b")], 0, TEN_SECONDS_NS, tmp_path, skip_rate_estimation=True
+    )
+
+    written = [pl.read_csv(gzip.decompress(p.read_bytes())).drop("timestamp").to_dict(as_series=False) for p in paths]
+    assert written == [{"b": [5.0, 6.0]}, {"a": [1.0]}, {"a": [2.0, 3.0]}]
+
+
+def test_export_to_files_rejects_a_series_column_with_two_possible_channels(
+    mock_client, mock_clients, make_channel, make_series_count_response, monkeypatch, tmp_path
+):
+    mock_clients.datasource.batch_get_series_count.return_value = make_series_count_response([2, 2])
+    frame = pl.DataFrame({"timestamp": [0], "a": [None], "a_b": [None], "a_b_c": [1.0]})
+    monkeypatch.setattr("nominal.thirdparty.polars.polars_export_handler._export_job", lambda *_: [frame])
+
+    with pytest.raises(ValueError, match="a_b_c"):
+        PolarsExportHandler(mock_client).export_to_files(
+            [make_channel("a"), make_channel("a_b")], 0, TEN_SECONDS_NS, tmp_path, skip_rate_estimation=True
+        )
+
+
+def test_export_series_to_files_keeps_tags_across_many_series(
+    mock_client, make_channel, make_enriched_dataset, monkeypatch, tmp_path
+):
+    """One unsorted job per channel group covers several tag values and lands on disk byte for byte."""
+    set_storage_types(mock_client, [("a", "DOUBLE"), ("b", "DOUBLE"), ("c", "INT64")], multiple_tags=("a",))
+    mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
+    _completed_job(mock_client)
+    monkeypatch.setattr("requests.get", MagicMock(side_effect=lambda *_, **__: _download_response(b"parquet")))
+    paths = PolarsExportHandler(mock_client, num_workers=1).export_series_to_files(
+        [make_channel(name) for name in ("a", "b", "c")], 0, 10**9, tmp_path / "out", tags={"unit": ["u-1", "u'2"]}
+    )
+    assert [p.name for p in paths] == ["export_00000.parquet", "export_00001.parquet"]
+    assert all(p.read_bytes() == b"parquet" for p in paths)
+    assert len(list((tmp_path / "out").iterdir())) == 2
+    calls = mock_client._clients.export_jobs.CreateExportJob.call_args_list
+    queries = [call.args[0].sql.query for call in calls]
+    assert ["FROM points_double" in queries[0], "FROM points_int" in queries[1]] == [True, True]
+    assert all('SELECT ts, channel, tags, "value"' in query for query in queries)
+    assert all("tags['unit'] IN ('u-1', 'u''2')" in query and "ORDER BY" not in query for query in queries)
+
+
+def test_export_series_to_files_refuses_channels_it_would_drop(
+    mock_client, make_channel, make_enriched_dataset, tmp_path
+):
+    """A channel missing from the stored point tables fails the export before any job starts."""
+    set_storage_types(mock_client, [("a", "DOUBLE")])
+    mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
+    handler = PolarsExportHandler(mock_client)
+    with pytest.raises(ValueError, match="no stored points"):
+        handler.export_series_to_files([make_channel("a"), make_channel("b")], 0, 1, tmp_path)
+    with pytest.raises(ValueError, match="No values given"):
+        handler.export_series_to_files([make_channel("a")], 0, 1, tmp_path, tags={"unit": []})
+    mock_client._clients.export_jobs.CreateExportJob.assert_not_called()
+
+
+def test_export_series_to_files_leaves_no_partial_file_as_complete(
+    mock_client, make_channel, make_enriched_dataset, monkeypatch, tmp_path
+):
+    """A failed job raises and writes nothing that looks finished."""
+    set_storage_types(mock_client, [("a", "DOUBLE")])
+    mock_client._clients.catalog.get_enriched_datasets.return_value = [make_enriched_dataset("ds-1")]
+    _completed_job(mock_client)
+    monkeypatch.setattr("requests.get", MagicMock(side_effect=lambda *_, **__: _download_response(b"", 403)))
+    with pytest.raises(RuntimeError, match="Could not download"):
+        PolarsExportHandler(mock_client).export_series_to_files([make_channel("a")], 0, 1, tmp_path)
+    assert not list(tmp_path.glob("*.parquet"))
+
+
+def test_split_readable_channels_names_what_it_cannot_read(mock_client, make_channel):
+    """Unlisted channels and channels stored as both strings and floats are unreadable."""
+    set_storage_types(mock_client, [("a", "DOUBLE"), ("b", "DOUBLE"), ("b", "STRING"), ("c", "INT64"), ("c", "DOUBLE")])
+    channels = [make_channel(name) for name in ("a", "b", "c", "d")]
+    readable, unreadable = PolarsExportHandler(mock_client).split_readable_channels(channels)
+    assert [ch.name for ch in readable] == ["a", "c"]
+    assert [ch.name for ch in unreadable] == ["b", "d"]

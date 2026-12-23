@@ -252,3 +252,47 @@ nom migrate copy \
   --max-workers 4 \
   -vv
 ```
+
+## Syncing missing channel data (experimental)
+
+> **Warning:** for experimental use only. The behavior and signatures can change without notice.
+> There is no `nom migrate` command for this yet; call the Python functions directly, and try them
+> on a test dataset first.
+
+`sync_missing_channel_data` backfills the channel **data** an existing destination dataset is missing
+relative to a source dataset, over a time window. For every source channel it compares per-bucket data
+counts in the source vs. the destination (a channel absent in the destination, or present but empty
+over the window, both read as "missing"), exports only the short time-ranges from the source with
+server-side export jobs, and streams the points into the destination (auto-creating series as
+needed).
+
+It then re-checks until ingestion settles (at most `settle_seconds`) and retries the buckets it could
+not stream (`max_retries`). One run streams each channel bucket at most once, because a bucket that
+still reads as short can be late, and sending it again would append duplicates. A re-run syncs
+whatever is still missing; no state file is kept. Anything that cannot be filled is logged with its
+channel, tags, and time-slice, and listed in `report.still_short`. `report.unverified` lists channels
+whose points could not be counted on one side, so their completeness is unknown.
+
+> **Notes:** only `DOUBLE`/`INT`/`STRING` channels are synced. Each channel is treated as a single
+> series under the optional `tags` filter (extra tag dimensions are not enumerated). Streaming is
+> append-only, so a *partially* present bucket is re-streamed in full.
+
+Start with `phase="plan"`, which reports the missing ranges without writing to the destination:
+
+```python
+from nominal.core import NominalClient
+from nominal.experimental.migration.channel_sync import ChannelSyncOptions, sync_missing_channel_data
+
+source_client = NominalClient.from_profile("SOURCE")
+destination_client = NominalClient.from_profile("DEST")
+
+report = sync_missing_channel_data(
+    source_client.get_dataset("ri.catalog.main.dataset.<uuid>"),
+    source_client,
+    destination_client.get_dataset("ri.catalog.main.dataset.<uuid>"),
+    start=1_704_067_200_000_000_000,  # 2024-01-01T00:00:00Z, in nanoseconds
+    end=1_704_153_600_000_000_000,  # 2024-01-02T00:00:00Z
+    options=ChannelSyncOptions(tags={"site": "daq"}, phase="plan"),
+)
+print(report.planned_ranges)
+```

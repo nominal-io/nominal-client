@@ -20,10 +20,13 @@ import concurrent.futures
 import dataclasses
 import datetime
 import functools
+import gzip
 import logging
+import pathlib
+import shutil
 import threading
 import time
-from typing import Iterable, Iterator, Mapping, Self, Sequence
+from typing import Callable, Iterable, Iterator, Mapping, Self, Sequence
 
 import polars as pl
 from nominal._utils.iterator_tools import batched
@@ -38,11 +41,14 @@ from nominal.core.client import NominalClient
 from nominal.protos.exportjobs.v1 import export_jobs_pb2 as jobs_api
 from nominal.thirdparty.polars._export_jobs import (
     MAX_SQL_QUERY_LENGTH,
+    RAW_SOURCES,
     RawSource,
     compute_export_request,
     download_export,
     raw_export_query,
     raw_sources,
+    raw_storage_types,
+    tagged_export_query,
 )
 from nominal.thirdparty.polars._frames import (
     POLARS_TYPES,
@@ -246,6 +252,32 @@ def _export_job(
             sum(frame.estimated_size() for frame in frames),
         )
     return frames
+
+
+def _split_series_columns(frame: pl.DataFrame, names: Sequence[str]) -> Iterator[pl.DataFrame]:
+    """Give each tag-expanded ``<channel>_<tag values>`` column its own frame, named by its channel.
+
+    A channel that matched several series has an all-null column under its own name, which tells its
+    expanded columns apart from other channels.
+
+    Raises:
+        ValueError: If an expanded column could belong to more than one channel, or to none.
+    """
+    time_col = _get_exported_timestamp_channel(list(names))
+    requested = {time_col, *names}
+    expanded = [col for col in frame.columns if col not in requested]
+    if not expanded:
+        yield frame
+        return
+    empty = [name for name in names if name in frame.columns and frame[name].null_count() == frame.height]
+    kept = [col for col in frame.columns if col in requested and col not in empty]
+    if kept != [time_col]:
+        yield frame[kept]
+    for col in expanded:
+        owners = [name for name in empty if col.startswith(f"{name}_")]
+        if len(owners) != 1:
+            raise ValueError(f"Cannot tell which channel exported column {col!r} belongs to: {owners}")
+        yield pl.DataFrame([frame[time_col], frame[col].alias(owners[0])]).filter(frame[col].is_not_null())
 
 
 class PolarsExportHandler:
@@ -603,6 +635,198 @@ class PolarsExportHandler:
         )
         time_column = _get_exported_timestamp_channel(names)
         yield from self._export_dataframes(export_jobs, time_column, timestamp_type, join_batches)
+
+    def export_to_files(
+        self,
+        channels: Sequence[Channel],
+        start: IntegralNanosecondsUTC,
+        end: IntegralNanosecondsUTC,
+        output_dir: str | pathlib.Path,
+        *,
+        tags: Mapping[str, str] | None = None,
+        batch_duration: datetime.timedelta | None = None,
+        timestamp_type: _AnyExportableTimestampType = "epoch_seconds",
+        buckets: int | None = None,
+        resolution: IntegralNanosecondsDuration | None = None,
+        file_prefix: str = "export",
+        on_file_complete: Callable[[pathlib.Path], None] | None = None,
+        skip_rate_estimation: bool = False,
+    ) -> list[pathlib.Path]:
+        """Export channels to gzipped CSV files in ``output_dir`` and return the written paths.
+
+        Runs the same jobs as :meth:`export` with ``join_batches=False`` and writes each frame to
+        its own file, so no window is held in memory beyond one job's frames. Each file is a wide
+        CSV with one timestamp column and one column per channel. A channel that matches several
+        series gets one file per series, with the channel name as the column. Files are not merged.
+
+        Args:
+            channels: Channels to export.
+            start: Start of the export range (nanoseconds UTC).
+            end: End of the export range (nanoseconds UTC).
+            output_dir: Directory to write files into. Created if it does not exist.
+            tags: Exact tags to match.
+            batch_duration: Time covered by each output window. See :meth:`export`.
+            timestamp_type: Output timestamp representation (`epoch_seconds`, `iso_8601`, etc.).
+            buckets: Decimate each channel to at most this many buckets per request. Mutually
+                exclusive with ``resolution``.
+            resolution: Decimate each channel to samples at this interval (nanoseconds).
+                Mutually exclusive with ``buckets``.
+            file_prefix: Prefix for written file names.
+            on_file_complete: Called with each file's path as soon as it is written, before this
+                method returns, so callers can process files as they land. Called from the
+                calling thread.
+            skip_rate_estimation: Export the whole range as one window instead of sizing windows
+                from channel rates. Use for channels whose rate cannot be estimated, such as
+                high-cardinality strings. The caller controls request size through the range. Rates
+                are still sampled when the handler has a ``points_per_request`` budget.
+
+        Returns:
+            The written file paths, sorted.
+
+        Raises:
+            ValueError: If the arguments are invalid. See :meth:`export`.
+            TimeoutError: If a job is still pending after an hour of polling.
+            RuntimeError: If an export job fails or its result cannot be downloaded. Files written
+                before the failure stay in ``output_dir``.
+        """
+        output_dir = pathlib.Path(output_dir)
+        if skip_rate_estimation and end > start:
+            # Round up so the window covers the whole range.
+            batch_duration = datetime.timedelta(microseconds=-(-(end - start) // 1000))
+        paths = []
+        frames = self.export(
+            channels,
+            start,
+            end,
+            tags=tags,
+            batch_duration=batch_duration,
+            timestamp_type=timestamp_type,
+            buckets=buckets,
+            resolution=resolution,
+            join_batches=False,
+        )
+        names = [ch.name for ch in channels if ch.data_type in POLARS_TYPES]
+        per_file = (part for frame in frames for part in _split_series_columns(frame, names))
+        for index, frame in enumerate(per_file):
+            output_dir.mkdir(parents=True, exist_ok=True)
+            path = output_dir / f"{file_prefix}_{index:05d}.csv.gz"
+            path.write_bytes(gzip.compress(frame.write_csv().encode()))
+            paths.append(path)
+            if on_file_complete is not None:
+                on_file_complete(path)
+        return sorted(paths)
+
+    def split_readable_channels(self, channels: Sequence[Channel]) -> tuple[list[Channel], list[Channel]]:
+        """Split channels into those :meth:`export_series_to_files` can read and those it cannot.
+
+        Warning:
+            For experimental use only. The behavior and signature can change without notice.
+
+        A channel cannot be read when it has no stored points or its points mix storage types that no
+        single column can hold, such as strings and floats.
+
+        Returns:
+            The readable channels and the unreadable ones, each in input order.
+        """
+        by_dataset: dict[str, list[Channel]] = collections.defaultdict(list)
+        for ch in channels:
+            by_dataset[ch.data_source].append(ch)
+        readable = {
+            (rid, name)
+            for rid, group in by_dataset.items()
+            for name, kinds, _ in raw_storage_types(self._client, group, {})
+            if kinds in RAW_SOURCES
+        }
+        return [ch for ch in channels if _key(ch) in readable], [ch for ch in channels if _key(ch) not in readable]
+
+    def export_series_to_files(
+        self,
+        channels: Sequence[Channel],
+        start: IntegralNanosecondsUTC,
+        end: IntegralNanosecondsUTC,
+        output_dir: str | pathlib.Path,
+        *,
+        tags: Mapping[str, Sequence[str]] | None = None,
+        file_prefix: str = "export",
+    ) -> list[pathlib.Path]:
+        """Export every matching series to Parquet files that record each sample's tags.
+
+        Warning:
+            For experimental use only. The behavior and signature can change without notice.
+
+        :meth:`export_to_files` drops tags, so keeping series apart takes one call per tag combination.
+        This method keeps the tags, so one job can cover many series. Each file is long format with
+        ``ts``, ``channel``, ``tags`` and ``value`` columns, in no particular row order. A channel stored
+        as both integers and floats also has ``integer_value``, and each row fills one of the two.
+
+        The caller controls job size through the time range, the tag values and ``channels_per_request``.
+        Files are streamed to disk without being decoded.
+
+        Args:
+            channels: Channels to export, all stored in Nominal datasets.
+            start: Start of the export range, inclusive (nanoseconds UTC).
+            end: End of the export range, inclusive (nanoseconds UTC).
+            output_dir: Directory to write files into. Created if it does not exist.
+            tags: For each tag key, the values to match. A sample must match every key.
+            file_prefix: Prefix for written file names.
+
+        Returns:
+            The written file paths, sorted. A job that matched no samples still writes a file.
+
+        Raises:
+            ValueError: If the range is reversed, a tag key has no values, or a channel cannot be read
+                from the stored point tables.
+            TimeoutError: If a job is still pending after an hour of polling.
+            RuntimeError: If a job fails or its result cannot be downloaded.
+        """
+        if end < start:
+            raise ValueError("end must be at or after start")
+        tags = tags or {}
+        if empty := [key for key, values in tags.items() if not values]:
+            raise ValueError(f"No values given for tag keys {empty!r}")
+        channels = list({_key(ch): ch for ch in channels}.values())
+        sources, _ = raw_sources(self._client, channels, {})
+        if unreadable := [ch.name for ch in channels if _key(ch) not in sources]:
+            raise ValueError(f"{len(unreadable)} channel(s) have no stored points to read, such as {unreadable[0]!r}")
+
+        groups: dict[tuple[str, RawSource], list[Channel]] = collections.defaultdict(list)
+        for ch in channels:
+            groups[ch.data_source, sources[_key(ch)]].append(ch)
+        queries = [
+            tagged_export_query(kind, batch, Bounds(start, end), tags)
+            for (_, kind), group in groups.items()
+            for batch in batched(group, self._channels_per_request)
+        ]
+        if any(len(query) > MAX_SQL_QUERY_LENGTH for query in queries):
+            raise ValueError(
+                "Too many channels or tag values for one job. Use fewer channels_per_request or tag values."
+            )
+
+        output_dir = pathlib.Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        workspace = self._client._clients.resolve_default_workspace_rid()
+        stop = threading.Event()
+
+        def run(index: int, query: str) -> pathlib.Path:
+            path = output_dir / f"{file_prefix}_{index:05d}.parquet"
+            partial = path.with_suffix(".part")
+            request = jobs_api.CreateExportJobRequest(
+                workspace_rid=workspace,
+                sql=jobs_api.SqlExportSource(query=query),
+                settings=jobs_api.ExportSettings(file_format=jobs_api.EXPORT_FILE_FORMAT_PARQUET),
+            )
+            with download_export(self._client, request, stop) as result, partial.open("wb") as file:
+                shutil.copyfileobj(result, file)
+            return partial.replace(path)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self._num_workers) as pool:
+            futures = [pool.submit(run, index, query) for index, query in enumerate(queries)]
+            try:
+                return sorted(future.result() for future in concurrent.futures.as_completed(futures))
+            except BaseException:
+                stop.set()
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
 
     def _export_dataframes(
         self,
