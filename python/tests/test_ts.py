@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import dateutil.parser
 import pytest
@@ -126,3 +126,16 @@ def test_to_api_duration_encodes_the_same_split_for_both_input_types(duration, e
 def test_api_duration_round_trip_preserves_signed_nanoseconds(nanoseconds: int) -> None:
     """Conjure duration decoding preserves signs and nanoseconds beyond float's exact integer range."""
     assert ts._from_api_duration(_to_api_duration(nanoseconds)) == nanoseconds
+
+
+@pytest.mark.parametrize(
+    ("nanoseconds", "expected"),
+    [
+        (1_700_000_000_999_999_999, datetime(2023, 11, 14, 22, 13, 20, 999_999, tzinfo=UTC)),
+        (-1, datetime(1969, 12, 31, 23, 59, 59, 999_999, tzinfo=UTC)),
+    ],
+    ids=["sub-microsecond", "negative"],
+)
+def test_to_datetime_floors_nanoseconds_to_microseconds(nanoseconds: int, expected: datetime) -> None:
+    """Conversion floors exactly to datetime's microseconds rather than rounding float seconds past the instant."""
+    assert ts._SecondsNanos.from_nanoseconds(nanoseconds).to_datetime() == expected
