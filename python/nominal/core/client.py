@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import enum
 import logging
+import warnings
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from io import TextIOBase
@@ -249,7 +250,7 @@ class NominalClient:
             connect_timeout=timeout_seconds,
         )
         agent = construct_user_agent_string()
-        return cls(
+        client = cls(
             _clients=ClientsBunch.from_config(
                 cfg,
                 base_url,
@@ -260,6 +261,14 @@ class NominalClient:
             ),
             _profile=_profile,
         )
+        if workspace_rid is None:
+            warnings.warn(
+                "NominalClient will soon require a workspace RID. "
+                "Any client which doesn't have a workspace RID specified will fail.",
+                UserWarning,
+                stacklevel=2,
+            )
+        return client
 
     @classmethod
     def create(

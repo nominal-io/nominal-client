@@ -271,7 +271,7 @@ def test_create_removes_the_revisions_it_saved_when_the_refusal_arrives_over_htt
     refusal.headers["content-type"] = "application/json"
     refusal._content = b'{"errorCode": "CONFLICT", "errorName": "NominalSkillsV1:SkillErrorSkillAlreadyExists"}'
     monkeypatch.setattr(requests.Session, "send", MagicMock(return_value=refusal))
-    shim = with_http_shim(NominalClient.from_token("test", "https://api.example.test/api"))
+    shim = with_http_shim(NominalClient.from_token("test", "https://api.example.test/api", workspace_rid=_WORKSPACE))
     clients.skills.CreateSkill = shim._clients.skills.CreateSkill
 
     with pytest.raises(NominalAlreadyExistsError) as raised:

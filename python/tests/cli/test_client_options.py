@@ -16,7 +16,9 @@ def test_http_transcoding_flag_routes_the_injected_client_over_http(
     monkeypatch: pytest.MonkeyPatch, args: list[str], shimmed: bool
 ) -> None:
     """--http-transcoding injects a client with the HTTP shim applied; without it the client keeps gRPC."""
-    profile_client = NominalClient.from_token("test-token", "https://api.example.test/api")
+    profile_client = NominalClient.from_token(
+        "test-token", "https://api.example.test/api", workspace_rid="ri.workspace.main.workspace.test"
+    )
     monkeypatch.setattr(NominalClient, "from_profile", lambda profile, **kwargs: profile_client)
     injected: list[NominalClient] = []
 
