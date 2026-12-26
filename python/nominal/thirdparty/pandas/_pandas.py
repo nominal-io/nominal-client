@@ -4,21 +4,22 @@ import concurrent.futures
 import logging
 from datetime import datetime
 from threading import Thread
-from typing import Any, BinaryIO, Mapping, Sequence, cast
+from typing import Any, BinaryIO, Mapping, Sequence
 
-from nominal_api import api, scout_compute_api, scout_dataexport_api
+import polars as pl
 
 import pandas as pd
 from nominal import ts
 from nominal._utils import batched, reader_writer
 from nominal.core._utils.api_types import NominalProperties
-from nominal.core.channel import Channel
+from nominal.core._utils.dataexport import MAX_EXPORT_COLUMNS, stream_channel_export
+from nominal.core.channel import Channel, ChannelDataType
 from nominal.core.client import NominalClient
 from nominal.core.dataset import Dataset
 from nominal.core.dataset_file import DatasetFile
 from nominal.core.filetype import FileTypes
+from nominal.exceptions import NominalInvalidArgumentError
 from nominal.protos.types.time import time_pb2
-from nominal.ts import _AnyExportableTimestampType, _to_export_timestamp_format
 
 logger = logging.getLogger(__name__)
 
@@ -153,23 +154,48 @@ def channel_to_series(
     The ``timestamp`` index uses UTC even when the series is empty. Pass ``relative_to`` to
     get numeric offsets from that time in the units specified by ``relative_resolution``.
 
+    The SDK buffers the Arrow response in memory. Arrow preserves stored integer counters
+    and strings, including strings such as ``"NA"``.
+    Relative timestamps, logs, and queries the service rejects for Arrow use CSV with
+    pandas type inference. ``enable_gzip`` controls compression for CSV.
+
     Example:
         ```python
         s = channel_to_series(channel)
         print(s.name, "mean:", s.mean())
         ```
     """
-    start_time = ts._MIN_TIMESTAMP.to_api() if start is None else ts._SecondsNanos.from_flexible(start).to_api()
-    end_time = ts._MAX_TIMESTAMP.to_api() if end is None else ts._SecondsNanos.from_flexible(end).to_api()
-    body = channel._get_series_values_csv(
+    start_time = ts._MIN_TIMESTAMP if start is None else ts._SecondsNanos.from_flexible(start)
+    end_time = ts._MAX_TIMESTAMP if end is None else ts._SecondsNanos.from_flexible(end)
+    if relative_to is None and channel.data_type is not ChannelDataType.LOG:
+        try:
+            with stream_channel_export(
+                channel._clients, [channel], start_time, end_time, file_format="arrow", tags=tags, enable_gzip=False
+            ) as body:
+                # Finish the RPC in Python so late errors propagate before Polars decodes the stream.
+                payload = body.read()
+        except NominalInvalidArgumentError:
+            # Some sources and computed channels cannot be evaluated by the Arrow exporter.
+            logger.debug("Arrow export rejected for %s, retrying as CSV", channel.name)
+        else:
+            if not payload:
+                return pd.Series(
+                    name=channel.name, index=pd.DatetimeIndex([], name="timestamp", tz="UTC"), dtype=object
+                )
+            frame = pl.read_ipc_stream(payload)
+            index = pd.to_datetime(frame["timestamp"].to_numpy(), unit="ns", utc=True).rename("timestamp")
+            return pd.Series(frame["value"].to_numpy(), index=index, name=channel.name, copy=True)
+
+    with stream_channel_export(
+        channel._clients,
+        [channel],
         start_time,
         end_time,
-        relative_to=relative_to,
-        relative_resolution=relative_resolution,
+        timestamp_type=ts._to_export_timestamp_type(relative_to, relative_resolution),
         enable_gzip=enable_gzip,
         tags=tags,
-    )
-    df = pd.read_csv(body, index_col="timestamp", compression="gzip" if enable_gzip else "infer")
+    ) as body:
+        df = pd.read_csv(body, index_col="timestamp", compression="gzip" if enable_gzip else "infer")
     if relative_to is None:
         # Exported ISO timestamps vary in fractional-second precision, so a single inferred format can't parse them.
         df.index = pd.to_datetime(df.index, format="ISO8601", utc=True)
@@ -286,8 +312,8 @@ def datasource_to_dataframe(
         channels: List of channels to fetch data for. If provided, supercedes search parameters of
             `channel_exact_match` and `channel_fuzzy_search_text`.
         tags: Dictionary of tags to filter channels by
-        start: The minimum data updated time to filter channels by
-        end: The maximum data start time to filter channels by
+        start: Start of the export range. Integers are nanoseconds since the Unix epoch.
+        end: End of the export range. Pass ``0`` for the Unix epoch or ``None`` for the maximum timestamp.
         enable_gzip: If true, use gzip when exporting data from Nominal. This will almost always make export
             faster and use less bandwidth.
         num_workers: Use this many parallel processes for performing export requests against the backend. This should
@@ -316,8 +342,8 @@ def datasource_to_dataframe(
 
 
     """
-    start_time = ts._SecondsNanos.from_flexible(start).to_api() if start else ts._MIN_TIMESTAMP.to_api()
-    end_time = ts._SecondsNanos.from_flexible(end).to_api() if end else ts._MAX_TIMESTAMP.to_api()
+    start_time = ts._MIN_TIMESTAMP if start is None else ts._SecondsNanos.from_flexible(start)
+    end_time = ts._MAX_TIMESTAMP if end is None else ts._SecondsNanos.from_flexible(end)
 
     # Get all channels from the datasource
     if channels is None:
@@ -341,19 +367,16 @@ def datasource_to_dataframe(
     renamed_timestamp_col = _get_renamed_timestamp_column(list(channels))
 
     def _export_channel_batch(channel_batch: tuple[Channel, ...]) -> pd.DataFrame:
-        export_request = _construct_export_request(
+        with stream_channel_export(
+            datasource._clients,
             channel_batch,
             start_time,
             end_time,
             tags=tags,
             enable_gzip=enable_gzip,
             timestamp_type=ts._to_export_timestamp_type(relative_to, relative_resolution),
-        )
-        export_response = cast(
-            BinaryIO,
-            datasource._clients.dataexport.export_channel_data(datasource._clients.auth_header, export_request),
-        )
-        batch_df = pd.DataFrame(pd.read_csv(export_response, compression="gzip" if enable_gzip else "infer"))
+        ) as export_response:
+            batch_df = pd.DataFrame(pd.read_csv(export_response, compression="gzip" if enable_gzip else "infer"))
         if batch_df.empty:
             channel_names = [ch.name for ch in channel_batch]
             logger.warning(
@@ -373,7 +396,7 @@ def datasource_to_dataframe(
     with concurrent.futures.ThreadPoolExecutor(max_workers=num_workers) as pool:
         df_futures = {
             pool.submit(_export_channel_batch, channel_batch): channel_batch
-            for channel_batch in batched(channels, channel_batch_size)
+            for channel_batch in batched(channels, min(channel_batch_size, MAX_EXPORT_COLUMNS))
         }
 
         all_dataframes = []
@@ -408,39 +431,3 @@ def datasource_to_dataframe(
         result_df.index = result_df.index.rename(_EXPORTED_TIMESTAMP_COL_NAME)
 
     return result_df
-
-
-def _construct_export_request(
-    channels: Sequence[Channel],
-    start: api.Timestamp,
-    end: api.Timestamp,
-    tags: Mapping[str, str] | None,
-    enable_gzip: bool,
-    timestamp_type: _AnyExportableTimestampType = "iso_8601",
-) -> scout_dataexport_api.ExportDataRequest:
-    export_channels = [channel._to_time_domain_channel(tags=tags) for channel in channels]
-    request = scout_dataexport_api.ExportDataRequest(
-        channels=scout_dataexport_api.ExportChannels(
-            time_domain=scout_dataexport_api.ExportTimeDomainChannels(
-                channels=export_channels,
-                merge_timestamp_strategy=scout_dataexport_api.MergeTimestampStrategy(
-                    # only one series will be returned, so no need to merge
-                    none=scout_dataexport_api.NoneStrategy(),
-                ),
-                output_timestamp_format=_to_export_timestamp_format(timestamp_type),
-            )
-        ),
-        start_time=start,
-        end_time=end,
-        context=scout_compute_api.Context(
-            dataset_references={},
-            variables={},
-            function_variables={},
-        ),
-        format=scout_dataexport_api.ExportFormat(csv=scout_dataexport_api.Csv()),
-        resolution=scout_dataexport_api.ResolutionOption(
-            undecimated=scout_dataexport_api.UndecimatedResolution(),
-        ),
-        compression=scout_dataexport_api.CompressionFormat.GZIP if enable_gzip else None,
-    )
-    return request
