@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import datetime
 import logging
+from contextlib import nullcontext
 from types import TracebackType
 from typing import Mapping, Type
 
+from nominal.core._stream.write_stream import LogStream
 from nominal.core.dataset import Dataset
 from nominal.core.log import LogPoint
 
@@ -34,23 +36,24 @@ class NominalLogHandler(logging.Handler):
         """Initializes the handler.
 
         Args:
-            dataset: The dataset object with a `write_logs` method.
+            dataset: The dataset that receives the log entries.
             log_channel: The channel within the dataset to send logs to
             max_batch_size: The maximum number of records to hold in the queue before flushing.
             flush_interval: The maximum time to wait before flushing the queue.
             default_args: Default key-value pairs to use as arg in all log messages
         """
+        self._log_stream: LogStream | None = None
         super().__init__()
-        self._log_stream = dataset.get_log_stream(
-            batch_size=max_batch_size,
-            max_wait=flush_interval,
-        )
+        # A root handler must not send its own uploader's diagnostics back through the stream.
+        self.addFilter(ModuleFilter({"nominal.core._stream.write_stream", "urllib3.connectionpool"}))
+        self._log_stream = dataset.get_log_stream(batch_size=max_batch_size, max_wait=flush_interval)
         self._log_channel = log_channel
         self._default_args = default_args or {}
 
     def emit(self, record: logging.LogRecord) -> None:
         """Puts a log record into the queue"""
-        if not self.filter(record):
+        stream = self._log_stream
+        if stream is None or not self.filter(record):
             return
 
         extra_data = getattr(record, "nominal_args") if hasattr(record, "nominal_args") else {}
@@ -65,13 +68,26 @@ class NominalLogHandler(logging.Handler):
         log_entry = LogPoint(int(record.created * 1e9), message=self.format(record), args=args)
 
         try:
-            self._log_stream.enqueue(self._log_channel, log_entry.timestamp, log_entry.message, log_entry.args)
+            stream.enqueue(self._log_channel, log_entry.timestamp, log_entry.message, log_entry.args)
         except Exception:
             self.handleError(record)
 
     def close(self) -> None:
-        """Shutoff log handler from sending logs to Nominal"""
-        self._log_stream.close()
+        """Drain buffered logs and report delivery failures through the logging error handler."""
+        with self.lock or nullcontext():
+            if self._log_stream is None:
+                return
+            stream = self._log_stream
+            self._log_stream = None
+
+        super().close()
+        try:
+            stream.close()
+        except RuntimeError:
+            record = logging.LogRecord(
+                __name__, logging.ERROR, __file__, 0, "Failed to deliver buffered Nominal logs", (), None
+            )
+            self.handleError(record)
 
     def __exit__(
         self, exc_type: Type[BaseException] | None, exc_value: BaseException | None, traceback: TracebackType | None
@@ -131,10 +147,5 @@ def install_nominal_log_handler(
 
     handler = NominalLogHandler(dataset, log_channel=log_channel, default_args=default_args)
     handler.setLevel(level)
-    # Logs from urllib3 while uploading logs result in an infinite loop of producing logs
-    # while uploading logs to Nominal. They are typically pretty spammy logs anyways, so
-    # not particularly relevant to see in a log panel within Nominal.
-    handler.addFilter(ModuleFilter(set(["urllib3.connectionpool"])))
-
     logger.addHandler(handler)
     return handler
