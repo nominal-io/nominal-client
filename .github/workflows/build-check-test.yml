@@ -106,14 +106,14 @@ jobs:
       - if: fromJSON(needs.select.outputs.lint).workflows
         run: just _actionlint
       - if: fromJSON(needs.select.outputs.lint).toml
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: taplo@0.10.0
           fallback: none
       - if: fromJSON(needs.select.outputs.lint).toml
         run: just _lint-toml
       - if: fromJSON(needs.select.outputs.lint).machete
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-machete@0.9.1
           fallback: none
